@@ -69,7 +69,8 @@ std::optional<TimedChoice> timed_detour(
 
 std::optional<Time> confirmed_exit_time(const ProtectedRoute& owner, const ResourceMap& resources,
                                         std::uint32_t blocked_edge, std::uint32_t blocked_node,
-                                        const GrantWindow& window, std::size_t confirmed, Time time_left) {
+                                        const GrantWindow& window, std::size_t confirmed, Time time_left,
+                                        bool awaiting_arrival) {
     if (!confirmed) return std::nullopt;
 
     const auto nodes = std::span(owner.nodes).subspan(owner.reached);
@@ -85,7 +86,7 @@ std::optional<Time> confirmed_exit_time(const ProtectedRoute& owner, const Resou
     if (!leave_after || leave_after > confirmed || leave_after > edges.size()) return std::nullopt;
 
     // Считаем от последнего подтверждённого узла, целыми рёбрами.
-    const auto duration = window.remaining_time(edges.first(leave_after), {0, 1.0});
+    const auto duration = awaiting_arrival ? Time{0} : window.remaining_time(edges.first(leave_after), {0, 1.0});
     if (duration > time_left - DetourTiming::limits.release_margin) return std::nullopt;
     return duration + DetourTiming::limits.release_margin;
 }
@@ -595,9 +596,14 @@ GateResult FixedRouteGate::check_impl(
                                 : DetourTiming::max_exit_wait;
                             if (time_left <= 0) return std::nullopt;
                             const auto state = timing->observe(owner);
-                            if (clearance && !state.moving_order) return std::nullopt;
+                            // На последнем разрешённом ребре поза у стоянки
+                            // уточняет прогноз. Освобождение проверяет BaseGuard.
+                            const bool awaiting_arrival = clearance && clearance->awaiting_arrival &&
+                                owner.terminal_parking && owner.reached + 2 == owner.nodes.size();
+                            if (clearance && !state.moving_order && !awaiting_arrival) return std::nullopt;
                             const auto exit = confirmed_exit_time(owner, resources, edge, node,
-                                timing->planner.grant_window, state.confirmed_exit_edges, time_left);
+                                timing->planner.grant_window, awaiting_arrival ? 1 : state.confirmed_exit_edges,
+                                time_left, awaiting_arrival);
                             if (!exit) return std::nullopt;
 
                             const auto direct = detour_router->path_seconds(std::span(wanted.edges).subspan(old_size - 1));
@@ -609,8 +615,9 @@ GateResult FixedRouteGate::check_impl(
                                 return std::nullopt;
 
                             auto comparison = std::format(
-                                "{} (wait for confirmed exit, direct {:.2f}s, release ~{:.2f}s, detour {:.2f}s)",
-                                reason, direct, *exit / 1'000.0, detour->seconds);
+                                "{} ({}, direct {:.2f}s, release ~{:.2f}s, detour {:.2f}s)",
+                                reason, awaiting_arrival ? "wait for arrival confirmation" : "wait for confirmed exit",
+                                direct, *exit / 1'000.0, detour->seconds);
                             if (i > old_size)
                                 return GateResult{true, std::move(comparison), i, {}, {}, blocker, free_nodes};
                             // Смена узла или ревизии соседа не даёт нового срока.

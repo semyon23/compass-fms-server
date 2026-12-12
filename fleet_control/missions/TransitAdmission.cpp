@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <boost/asio/co_spawn.hpp>
+#include <cmath>
 #include <exception>
 #include <format>
 #include <random>
@@ -14,6 +15,34 @@ namespace {
 
 bool same_boundary(const TransitYieldContext& yield, const traffic::ProtectedRoute& base, std::uint32_t revision) {
     return yield.base == base.key && yield.revision == revision;
+}
+
+bool awaiting_parking_arrival(const Graph& graph, const traffic::ProtectedRoute& base,
+    const fms::v1::RobotStatus* robot, const std::string& mission, std::uint32_t revision) {
+    if (!robot || robot->driving() || robot->paused() || !robot->localized() || !robot->has_pose() ||
+        robot->pose().map_id() != graph.map_id || robot->safety().field_violation() ||
+        robot->safety().emergency_stop() != fms::v1::EMERGENCY_STOP_NONE ||
+        base.map != graph.map_id || base.version != graph.version || !base.terminal_parking ||
+        base.reached + 2 != base.nodes.size()) return false;
+
+    const auto& from = graph.nodes[base.nodes[base.reached]];
+    const auto& parking = graph.nodes[base.nodes.back()];
+    const auto& order = robot->observed_order();
+    const auto final_sequence = 2 * (base.nodes.size() - 1);
+    if (order.idle()) {
+        return robot->mission_id().empty() && order.order_id() == mission + "-s0" &&
+            order.update_id() == revision && order.node_sequence() == final_sequence &&
+            stopped_on_node(*robot, graph, parking.id);
+    }
+
+    if (!recovery_assessment::matches_order(*robot, mission, 0, revision) ||
+        !((order.node_sequence() == 2 * base.reached && robot->last_node_id() == from.id) ||
+          (order.node_sequence() == final_sequence && robot->last_node_id() == parking.id))) return false;
+
+    // State может сначала сообщить об остановке у стоянки, а потом обновить lastNodeId.
+    const auto& pose = robot->pose();
+    const auto to_parking = std::hypot(pose.x() - parking.x, pose.y() - parking.y);
+    return to_parking <= kOnNodeTolerance && to_parking < std::hypot(pose.x() - from.x, pose.y() - from.y);
 }
 
 } // namespace
@@ -81,7 +110,7 @@ const traffic::ProtectedRoute* MissionRunner::confirmed_transit_base(const Missi
 }
 
 std::optional<traffic::TransitClearance> MissionRunner::transit_clearance(
-    const GrantCandidate& candidate, const traffic::ProtectedRoute& current,
+    const GrantCandidate& candidate, const Graph& graph, const traffic::ProtectedRoute& current,
     std::span<const Mission* const> moves, std::int64_t now, std::chrono::steady_clock::time_point tick) const {
     const auto revision = candidate.plan->progress[candidate.step].revision();
     for (const auto* move : moves) {
@@ -90,7 +119,10 @@ std::optional<traffic::TransitClearance> MissionRunner::transit_clearance(
             !same_boundary(yield, current, revision)) continue;
         // Истёкший срок тоже передаём. Для этого выезда действует один предел.
         if (const auto* base = confirmed_transit_base(*move)) {
-            return traffic::TransitClearance{base->key, tick + std::chrono::milliseconds(yield.until_ms - now)};
+            const auto* robot = traffic_availability_->live_status(base->robot, mission_stream_instance_);
+            const auto confirmed = plans_.at(move->id).progress.front().confirmed_revision();
+            return traffic::TransitClearance{base->key, tick + std::chrono::milliseconds(yield.until_ms - now),
+                move->state == "RUNNING" && awaiting_parking_arrival(graph, *base, robot, move->id, confirmed)};
         }
     }
     return {};

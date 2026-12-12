@@ -1,0 +1,255 @@
+{
+  "map": {
+    "edges": [
+      [
+        "SA",
+        0,
+        1,
+        4.0,
+        0.0,
+        1.0
+      ],
+      [
+        "AJ",
+        1,
+        2,
+        8.0,
+        0.0,
+        1.0
+      ],
+      [
+        "JP",
+        2,
+        3,
+        4.0,
+        0.0,
+        1.0
+      ],
+      [
+        "PG",
+        3,
+        4,
+        18.0,
+        0.0,
+        1.0
+      ],
+      [
+        "PJ",
+        3,
+        2,
+        4.0,
+        0.0,
+        1.0
+      ],
+      [
+        "JQ",
+        2,
+        5,
+        4.0,
+        0.0,
+        1.0
+      ],
+      [
+        "QJ",
+        5,
+        2,
+        4.0,
+        0.0,
+        1.0
+      ],
+      [
+        "AD",
+        1,
+        6,
+        22.67156809750927,
+        0.0,
+        1.0
+      ],
+      [
+        "DG",
+        6,
+        4,
+        22.67156809750927,
+        0.0,
+        1.0
+      ]
+    ],
+    "map": "transit-exit",
+    "nodes": [
+      [
+        "S",
+        6.0,
+        20.0
+      ],
+      [
+        "A",
+        10.0,
+        20.0
+      ],
+      [
+        "J",
+        18.0,
+        20.0
+      ],
+      [
+        "P",
+        22.0,
+        20.0
+      ],
+      [
+        "G",
+        40.0,
+        20.0
+      ],
+      [
+        "Q",
+        18.0,
+        16.0
+      ],
+      [
+        "D",
+        25.0,
+        37.0
+      ]
+    ],
+    "schema": 1,
+    "speed": 1.0,
+    "version": 1
+  },
+  "frame": {
+    "allow_following_approach": true,
+    "at_ms": 1797093039428,
+    "attempt": 1,
+    "base_request": true,
+    "can_wait": {},
+    "clears_future": false,
+    "confirm": false,
+    "gate": {
+      "blocker": "",
+      "detour": {
+        "edges": [
+          7,
+          8
+        ],
+        "nodes": [
+          1,
+          6,
+          4
+        ],
+        "seconds": 45.34313619501854
+      },
+      "granted": true,
+      "nodes": 3,
+      "reason": "node J is reserved by robot amr-06 (free detour 45.34s)",
+      "wait": null
+    },
+    "held": [
+      {
+        "edges": [],
+        "key": "test-transit-continue/0/s1",
+        "map": "transit-exit",
+        "nodes": [
+          1
+        ],
+        "reached": 0,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 1
+      },
+      {
+        "edges": [
+          4,
+          5
+        ],
+        "key": "fms-yield-62d1f5cad9cc1854/0/s0",
+        "map": "transit-exit",
+        "nodes": [
+          3,
+          2,
+          5
+        ],
+        "reached": 1,
+        "robot": "amr-06",
+        "terminal_parking": true,
+        "version": 1
+      }
+    ],
+    "mission": "test-transit-continue",
+    "observations": {
+      "amr-06": {
+        "confirmed_exit_edges": 1,
+        "fresh": false,
+        "progress": null
+      }
+    },
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "transit-exit",
+        "node": "A",
+        "pose": {
+          "order": "test-transit-continue-s1",
+          "sequence": 0,
+          "x": 9.994268002862965,
+          "y": 20.0
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "transit-exit",
+        "node": "J",
+        "pose": {
+          "order": "fms-yield-62d1f5cad9cc1854-s0",
+          "sequence": 2,
+          "x": 17.999345584720377,
+          "y": 16.005143897243368
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ],
+    "opposing": [],
+    "parking": {
+      "2": true
+    },
+    "prior_wait": null,
+    "rank": 1,
+    "recheck_clear_tail": false,
+    "recheck_departure": false,
+    "remaining": 0,
+    "revision": 0,
+    "router": true,
+    "stage_first_base": true,
+    "stage_junction": true,
+    "step": 1,
+    "transit_clearance": {
+      "base": "fms-yield-62d1f5cad9cc1854/0/s0",
+      "left_ms": 16906
+    },
+    "wait_ms": 13094,
+    "wanted": {
+      "edges": [
+        1,
+        2,
+        3
+      ],
+      "key": "test-transit-continue/0/s1",
+      "map": "transit-exit",
+      "nodes": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "reached": 0,
+      "robot": "amr-04",
+      "terminal_parking": false,
+      "version": 1
+    },
+    "window_edges": 2
+  }
+}

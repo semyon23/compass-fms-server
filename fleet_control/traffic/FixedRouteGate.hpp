@@ -129,6 +129,8 @@ namespace traffic {
     struct TransitClearance {
         std::string_view base;
         std::chrono::steady_clock::time_point until;
+        // State уже помещает робота у разрешённой стоянки, последний резерв ещё удерживается.
+        bool awaiting_arrival = false;
     };
 
     struct DetourTiming {

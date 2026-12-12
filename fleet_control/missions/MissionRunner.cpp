@@ -2612,7 +2612,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         return queued;
                     },
                     at_boundary && !transit_moves.empty()
-                        ? transit_clearance(candidate, current, transit_moves, now_ms(), decision_tick)
+                        ? transit_clearance(candidate, *graph, current, transit_moves, now_ms(), decision_tick)
                         : std::nullopt};
                 const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
                     if (!i || i + 1 >= path.size()) return false;
@@ -2724,6 +2724,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     if (const auto& clearance = timing.transit_clearance) {
                         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(clearance->until - timing.tick);
                         f["transit_clearance"] = {{"base", clearance->base}, {"left_ms", left.count()}};
+                        if (clearance->awaiting_arrival) f["transit_clearance"]["awaiting_arrival"] = true;
                     }
                     f["gate"] = traffic::replay::gate_record(allowed, timing.tick);
                 });

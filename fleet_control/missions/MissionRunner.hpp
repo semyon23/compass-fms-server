@@ -332,7 +332,7 @@ private:
         std::optional<traffic::ProjectedStop> waiting = {});
     const traffic::ProtectedRoute* confirmed_transit_base(const Mission& move) const;
     std::optional<traffic::TransitClearance> transit_clearance(
-        const GrantCandidate& candidate, const traffic::ProtectedRoute& current,
+        const GrantCandidate& candidate, const Graph& graph, const traffic::ProtectedRoute& current,
         std::span<const Mission* const> moves, std::int64_t now, std::chrono::steady_clock::time_point tick) const;
     bool try_transit_yield(const GrantCandidate& candidate, const Graph& graph,
         std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,

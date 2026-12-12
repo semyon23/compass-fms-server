@@ -90,7 +90,8 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     std::optional<TransitClearance> transit_clearance;
     if (const auto saved = frame.find("transit_clearance"); saved != frame.end()) {
         transit_clearance = TransitClearance{saved->at("base").get_ref<const std::string&>(),
-            tick + std::chrono::milliseconds(saved->at("left_ms").get<std::int64_t>())};
+            tick + std::chrono::milliseconds(saved->at("left_ms").get<std::int64_t>()),
+            saved->value("awaiting_arrival", false)};
     }
     const DetourTiming timing{planner, observe, tick, wait ? &*wait : nullptr, std::move(ready_opposing), transit_clearance};
     const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
@@ -196,6 +197,31 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     return actual;
 }
 } // namespace
+
+TEST_CASE("A State at parking keeps waiting on the captured transit departure", "[transit-yield-arrival][decision-replay]") {
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures/transit_exit_arrival.json";
+    std::ifstream input(path);
+    REQUIRE(input.good());
+    const auto fixture = json::parse(input);
+    const auto graph = read_map(fixture.at("map"));
+    const auto speed = fixture.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto frame = fixture.at("frame");
+
+    // В журнале 9d268b2 State уже показывает остановку у Q, но lastNodeId ещё J.
+    const auto recorded = replay_frame(graph, router, planner, frame);
+    REQUIRE(recorded.detour);
+    CHECK(recorded.detour->nodes == std::vector<std::uint32_t>{1, 6, 4});
+
+    // Новый признак приходит из того же State. Сохранённые резервы ещё действуют.
+    frame["transit_clearance"]["awaiting_arrival"] = true;
+    const auto waiting = replay_frame(graph, router, planner, frame, false);
+    REQUIRE(waiting.wait);
+    CHECK_FALSE(waiting.granted);
+    CHECK(waiting.released_nodes == 1);
+    CHECK(waiting.wait->until == Clock::time_point{} + std::chrono::milliseconds(16906));
+}
 
 TEST_CASE("v10 short routes open after the parked robots yield", "[transit-yield][transit-yield-v10]") {
     const auto fixture = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_transit_yield.json";

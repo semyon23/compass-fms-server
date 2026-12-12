@@ -117,7 +117,8 @@ TEST_CASE("A parked robot must leave the neighbor's unreleased passage clear", "
     CHECK_FALSE(traffic::transit_parking_path(graph, router, window, {occupants, held, {}, exits}, "first", 1, 4));
 }
 
-TEST_CASE("A confirmed transit departure can finish after the ordinary short wait", "[transit-yield-wait]") {
+TEST_CASE("A confirmed transit departure can finish after the ordinary short wait",
+          "[transit-yield-wait][transit-yield-arrival]") {
     using namespace std::chrono_literals;
     auto graph = warehouse();
     // Как в m-k8tnh8il: 30,31 с по прямой, 45,48 с по объезду,
@@ -133,7 +134,7 @@ TEST_CASE("A confirmed transit departure can finish after the ordinary short wai
     };
     std::array held{
         traffic::ProtectedRoute{"waiting", "job/0/s0", "warehouse", 1, {0}, {}, 0},
-        traffic::ProtectedRoute{"yielding", "yield/0/s0", "warehouse", 1, {4, 1, 5}, {4, 5}, 0},
+        traffic::ProtectedRoute{"yielding", "yield/0/s0", "warehouse", 1, {4, 1, 5}, {4, 5}, 0, true},
     };
     const traffic::ProtectedRoute wanted{"waiting", held[0].key, "warehouse", 1, {0, 1, 3}, {0, 1}, 0};
     using Clock = std::chrono::steady_clock;
@@ -143,9 +144,9 @@ TEST_CASE("A confirmed transit departure can finish after the ordinary short wai
         .moving_order = traffic::DetourOrder{1, 1},
         .confirmed_exit_edges = 2,
     };
+    traffic::TransitClearance clearance{held[1].key, deadline};
     const auto plan = [&](Clock::time_point tick, const traffic::DetourWait* previous) {
-        const traffic::DetourTiming timing{planner, [&](const auto&) { return state; }, tick, previous, {},
-                                           traffic::TransitClearance{held[1].key, deadline}};
+        const traffic::DetourTiming timing{planner, [&](const auto&) { return state; }, tick, previous, {}, clearance};
         return traffic::FixedRouteGate{}.plan_extension(
             graph, occupants, held, wanted, [](auto) { return true; }, &router, &timing);
     };
@@ -172,6 +173,31 @@ TEST_CASE("A confirmed transit departure can finish after the ordinary short wai
         CHECK(clear.released_nodes == wanted.nodes.size());
     }
 
+    SECTION("arrival at the authorized parking can follow a State with driving false") {
+        state.moving_order.reset();
+        clearance.awaiting_arrival = true;
+        // Как на малом стенде, корпус уже у Q, но lastNodeId пока указывает B.
+        const auto settling = plan(start + 12900ms, &*first.wait);
+        REQUIRE(settling.wait);
+        CHECK_FALSE(settling.granted);
+        CHECK(settling.wait->until == deadline);
+        CHECK_FALSE(traffic::FixedRouteGate{}.check(graph, occupants, held, wanted).granted);
+
+        // State уже сообщил Q, отметка о завершении ещё идёт в потоке миссий.
+        state.confirmed_exit_edges = 0;
+        const auto pending_release = plan(start + 13000ms, &*settling.wait);
+        REQUIRE(pending_release.wait);
+        CHECK(pending_release.wait->until == deadline);
+
+        // Продолжение разрешается после фактического освобождения резерва.
+        held[1].reached = 2;
+        occupants[1].node = "Q";
+        const auto clear = plan(start + 13100ms, &*pending_release.wait);
+        CHECK(clear.granted);
+        CHECK_FALSE(clear.detour);
+        CHECK(clear.released_nodes == wanted.nodes.size());
+    }
+
     SECTION("a safe detour is used when the departure can no longer clear in time") {
         auto tick = start + 10490ms;
         SECTION("State says the yielding robot has stopped on B") {
@@ -183,6 +209,11 @@ TEST_CASE("A confirmed transit departure can finish after the ordinary short wai
         }
         SECTION("the hard deadline remains fixed even after progress") {
             tick = deadline;
+        }
+        SECTION("arrival at Q does not restart the common deadline") {
+            tick = deadline;
+            state.moving_order.reset();
+            clearance.awaiting_arrival = true;
         }
         const auto detour = plan(tick, &*first.wait);
         REQUIRE(detour.granted);
