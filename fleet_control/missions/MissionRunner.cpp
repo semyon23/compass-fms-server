@@ -657,10 +657,20 @@ void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, s
     auto plan = plans_.find(mission.id);
 
     if (!final_version && plan != plans_.end()) {
+        auto& current = plan->second;
         const auto extension = extensions_.find(mission.id);
-        update_plan(plan->second, status, extension == extensions_.end() ? nullptr : &extension->second);
+        const auto* departure = mission.transit_yield && status.current_node_id() == "s0" && !current.progress.empty()
+            ? &current.progress.front() : nullptr;
+        const auto before = departure ? departure->confirmed_revision() : 0U;
+        update_plan(current, status, extension == extensions_.end() ? nullptr : &extension->second);
+        // Первая подтверждённая выдача с движением. Повторы State сохраняют этот срок.
+        if (departure && status.state() == fms1::MISSION_STATE_RUNNING &&
+            departure->confirmed_revision() > before && departure->confirmed_revision() == departure->revision() &&
+            departure->released_nodes() > 1 && departure->last_node_index() == 0 && departure->update_rejected().empty()) {
+            current.transit_start.confirm(departure->confirmed_revision(), traffic::TransitStart::Clock::now());
+        }
         if (extension != extensions_.end() &&
-            extension->second.state() == ExtensionCommand::State::Confirmed && !plan->second.tail_write) {
+            extension->second.state() == ExtensionCommand::State::Confirmed && !current.tail_write) {
             schedule_extension(mission.id, ExtensionSchedule::Clock::now());
         }
     } else if (!final_version) {
@@ -2725,6 +2735,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(clearance->until - timing.tick);
                         f["transit_clearance"] = {{"base", clearance->base}, {"left_ms", left.count()}};
                         if (clearance->awaiting_arrival) f["transit_clearance"]["awaiting_arrival"] = true;
+                        if (clearance->start_until) {
+                            const auto start_left = std::chrono::ceil<std::chrono::milliseconds>(*clearance->start_until - timing.tick);
+                            f["transit_clearance"]["start_left_ms"] = start_left.count();
+                        }
                     }
                     f["gate"] = traffic::replay::gate_record(allowed, timing.tick);
                 });

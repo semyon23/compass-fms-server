@@ -17,6 +17,20 @@ bool same_boundary(const TransitYieldContext& yield, const traffic::ProtectedRou
     return yield.base == base.key && yield.revision == revision;
 }
 
+bool stopped_at_transit_origin(const Graph& graph, const traffic::ProtectedRoute& base,
+    const fms::v1::RobotStatus* robot, const std::string& mission, const fms::v1::MoveProgress& progress) {
+    if (!robot || base.reached != 0 || progress.last_node_index() != 0 || progress.waiting_for_release() ||
+        !progress.update_rejected().empty() ||
+        progress.released_nodes() != base.nodes.size() || robot->observed_order().node_sequence() != 0) return false;
+
+    // Поток миссий может подтвердить base раньше, чем дойдёт тот же State робота.
+    const auto revision = progress.confirmed_revision();
+    const auto observed = robot->observed_order().update_id();
+    return observed <= revision && revision - observed <= 1 &&
+        recovery_assessment::matches_order(*robot, mission, 0, observed) &&
+        stopped_on_node(*robot, graph, graph.nodes[base.nodes.front()].id);
+}
+
 bool awaiting_parking_arrival(const Graph& graph, const traffic::ProtectedRoute& base,
     const fms::v1::RobotStatus* robot, const std::string& mission, std::uint32_t revision) {
     if (!robot || robot->driving() || robot->paused() || !robot->localized() || !robot->has_pose() ||
@@ -111,7 +125,7 @@ const traffic::ProtectedRoute* MissionRunner::confirmed_transit_base(const Missi
 
 std::optional<traffic::TransitClearance> MissionRunner::transit_clearance(
     const GrantCandidate& candidate, const Graph& graph, const traffic::ProtectedRoute& current,
-    std::span<const Mission* const> moves, std::int64_t now, std::chrono::steady_clock::time_point tick) const {
+    std::span<const Mission* const> moves, std::int64_t now, std::chrono::steady_clock::time_point tick) {
     const auto revision = candidate.plan->progress[candidate.step].revision();
     for (const auto* move : moves) {
         const auto& yield = *move->transit_yield;
@@ -120,9 +134,18 @@ std::optional<traffic::TransitClearance> MissionRunner::transit_clearance(
         // Истёкший срок тоже передаём. Для этого выезда действует один предел.
         if (const auto* base = confirmed_transit_base(*move)) {
             const auto* robot = traffic_availability_->live_status(base->robot, mission_stream_instance_);
-            const auto confirmed = plans_.at(move->id).progress.front().confirmed_revision();
+            auto& plan = plans_.at(move->id);
+            const auto& progress = plan.progress.front();
+            const auto confirmed = progress.confirmed_revision();
+            const bool running = move->state == "RUNNING";
+            auto start_until = plan.transit_start.deadline(confirmed, tick);
+            if (start_until && (!running || !stopped_at_transit_origin(graph, *base, robot, move->id, progress))) {
+                // Движение, пауза или потеря подходящего State закрывают окно этой ревизии.
+                plan.transit_start.finish();
+                start_until.reset();
+            }
             return traffic::TransitClearance{base->key, tick + std::chrono::milliseconds(yield.until_ms - now),
-                move->state == "RUNNING" && awaiting_parking_arrival(graph, *base, robot, move->id, confirmed)};
+                running && awaiting_parking_arrival(graph, *base, robot, move->id, confirmed), start_until};
         }
     }
     return {};

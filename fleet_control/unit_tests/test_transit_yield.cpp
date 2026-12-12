@@ -30,6 +30,27 @@ Graph warehouse() {
 
 } // namespace
 
+TEST_CASE("The transit start window belongs to one confirmed base revision", "[transit-yield-start][transit-yield]") {
+    using namespace std::chrono_literals;
+    using Clock = traffic::TransitStart::Clock;
+    const Clock::time_point ack{};
+    traffic::TransitStart start;
+    CHECK_FALSE(start.deadline(1, ack));
+
+    // После первого ACK даём секунду. Поздние копии этой и старой ревизии её не продлевают.
+    start.confirm(1, ack);
+    start.confirm(1, ack + 700ms);
+    start.confirm(0, ack + 800ms);
+    CHECK(start.deadline(1, ack + 999ms) == ack + 1s);
+    CHECK_FALSE(start.deadline(1, ack + 1s));
+    CHECK_FALSE(start.deadline(2, ack));
+
+    // Получили движение или паузу. Та же base больше не считается запускающейся.
+    start.finish();
+    start.confirm(1, ack + 800ms);
+    CHECK_FALSE(start.deadline(1, ack + 801ms));
+}
+
 TEST_CASE("A transit yield opens the whole short route before committing the first move", "[transit-yield]") {
     const auto graph = warehouse();
     routing::Router router(graph, 1);

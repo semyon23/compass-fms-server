@@ -92,6 +92,8 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         transit_clearance = TransitClearance{saved->at("base").get_ref<const std::string&>(),
             tick + std::chrono::milliseconds(saved->at("left_ms").get<std::int64_t>()),
             saved->value("awaiting_arrival", false)};
+        if (saved->contains("start_left_ms"))
+            transit_clearance->start_until = tick + std::chrono::milliseconds(saved->at("start_left_ms").get<std::int64_t>());
     }
     const DetourTiming timing{planner, observe, tick, wait ? &*wait : nullptr, std::move(ready_opposing), transit_clearance};
     const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
@@ -197,6 +199,48 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     return actual;
 }
 } // namespace
+
+TEST_CASE("A confirmed transit departure can start before taking a long detour",
+          "[transit-yield-start][decision-replay]") {
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures/transit_exit_start.json";
+    std::ifstream input(path);
+    REQUIRE(input.good());
+    const auto fixture = json::parse(input);
+    const auto graph = read_map(fixture.at("map"));
+    const auto speed = fixture.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto frame = fixture.at("frame");
+
+    // Сохранённый кадр WSL. Робот принял P–J–Q, но ещё не сообщил driving=true.
+    const auto recorded = replay_frame(graph, router, planner, frame);
+    REQUIRE(recorded.detour);
+    CHECK(recorded.detour->nodes == std::vector<std::uint32_t>{1, 6, 4});
+
+    // Начало выезда может отложить объезд. Резерв J пока удерживается.
+    auto& clearance = frame["transit_clearance"];
+    clearance["start_left_ms"] = 900;
+    const auto waiting = replay_frame(graph, router, planner, frame, false);
+    REQUIRE(waiting.wait);
+    CHECK_FALSE(waiting.granted);
+    CHECK(waiting.released_nodes == 1);
+    CHECK(waiting.wait->until == Clock::time_point{} + std::chrono::milliseconds(29596));
+
+    // ACK в потоке миссий уже подтверждает эти рёбра, даже если поток State отстал.
+    auto states_lag = frame;
+    states_lag["observations"]["amr-06"].erase("confirmed_exit_edges");
+    CHECK(replay_frame(graph, router, planner, states_lag, false).wait.has_value());
+
+    SECTION("The robot misses the start deadline") {
+        clearance["start_left_ms"] = 0;
+    }
+    SECTION("The complete exit would exceed the original wait budget") {
+        clearance["left_ms"] = 9000;
+    }
+    const auto detour = replay_frame(graph, router, planner, frame, false);
+    REQUIRE(detour.detour);
+    CHECK(detour.detour->nodes == recorded.detour->nodes);
+}
 
 TEST_CASE("A State at parking keeps waiting on the captured transit departure", "[transit-yield-arrival][decision-replay]") {
     const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures/transit_exit_arrival.json";

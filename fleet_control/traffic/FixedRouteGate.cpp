@@ -600,24 +600,34 @@ GateResult FixedRouteGate::check_impl(
                             // уточняет прогноз. Освобождение проверяет BaseGuard.
                             const bool awaiting_arrival = clearance && clearance->awaiting_arrival &&
                                 owner.terminal_parking && owner.reached + 2 == owner.nodes.size();
-                            if (clearance && !state.moving_order && !awaiting_arrival) return std::nullopt;
+                            const bool awaiting_start = clearance && clearance->start_until && owner.reached == 0 &&
+                                !state.moving_order && !awaiting_arrival && *clearance->start_until > timing->tick;
+                            if (clearance && !state.moving_order && !awaiting_arrival && !awaiting_start) return std::nullopt;
+                            const auto start_delay = awaiting_start
+                                ? std::chrono::ceil<std::chrono::milliseconds>(*clearance->start_until - timing->tick).count()
+                                : Time{0};
+                            auto confirmed = state.confirmed_exit_edges;
+                            if (awaiting_arrival) confirmed = 1;
+                            // На старте диспетчер уже подтвердил всю удерживаемую base.
+                            if (awaiting_start) confirmed = owner.edges.size();
                             const auto exit = confirmed_exit_time(owner, resources, edge, node,
-                                timing->planner.grant_window, awaiting_arrival ? 1 : state.confirmed_exit_edges,
-                                time_left, awaiting_arrival);
+                                timing->planner.grant_window, confirmed, time_left - start_delay, awaiting_arrival);
                             if (!exit) return std::nullopt;
+                            const auto release = *exit + start_delay;
 
                             const auto direct = detour_router->path_seconds(std::span(wanted.edges).subspan(old_size - 1));
                             // В длину объезда входит и обратный ход по уже пройденному участку.
                             const auto budget_ms = std::min<double>((detour->seconds - direct) * 1'000.0,
                                 time_left);
-                            if (!(*exit <= budget_ms) ||
+                            if (!(release <= budget_ms) ||
                                 (opposed(std::span(wanted.nodes).subspan(old_size - 1)) && !opposed(detour->nodes)))
                                 return std::nullopt;
 
+                            const auto* detail = awaiting_arrival ? "wait for arrival confirmation" :
+                                awaiting_start ? "wait for transit departure start" : "wait for confirmed exit";
                             auto comparison = std::format(
                                 "{} ({}, direct {:.2f}s, release ~{:.2f}s, detour {:.2f}s)",
-                                reason, awaiting_arrival ? "wait for arrival confirmation" : "wait for confirmed exit",
-                                direct, *exit / 1'000.0, detour->seconds);
+                                reason, detail, direct, release / 1'000.0, detour->seconds);
                             if (i > old_size)
                                 return GateResult{true, std::move(comparison), i, {}, {}, blocker, free_nodes};
                             // Смена узла или ревизии соседа не даёт нового срока.

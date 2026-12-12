@@ -131,6 +131,8 @@ namespace traffic {
         std::chrono::steady_clock::time_point until;
         // State уже помещает робота у разрешённой стоянки, последний резерв ещё удерживается.
         bool awaiting_arrival = false;
+        // Разрешение на выезд подтверждено, робот ещё стоит у начала.
+        std::optional<std::chrono::steady_clock::time_point> start_until{};
     };
 
     struct DetourTiming {
