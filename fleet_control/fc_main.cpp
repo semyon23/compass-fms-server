@@ -75,6 +75,7 @@ int main() {
                                             const fms::v1::RobotStatus& after) {
             for (const auto& event : robot_status_events(before, after)) journal.add("ROBOT", event, robot_id);
             alarm_engine.on_robot(robot_id, &after);
+            runner.on_traffic_state(before, after);
             if (runner.waiting_for_point_departure() &&
                 (!before || before->last_node_id() != after.last_node_id() || before->driving() != after.driving())) assigner.wake();
         };

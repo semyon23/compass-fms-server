@@ -1696,6 +1696,13 @@ traffic::DetourObservation MissionRunner::detour_observation(
         progress.waiting_for_release()) return observation;
     if (robot->driving() || age <= traffic::DetourTiming::limits.max_sample_age)
         observation.confirmed_exit_edges = progress.released_nodes() - reached - 1;
+    if (observation.confirmed_exit_edges && age <= traffic::DetourTiming::max_state_review &&
+        !robot->paused() && !robot->safety().field_violation() &&
+        robot->safety().emergency_stop() == fms1::EMERGENCY_STOP_NONE &&
+        stopped_on_node(*robot, graph, progress.last_node_id()) &&
+        std::ranges::none_of(robot->errors(), [](const auto& error) {
+            return error.level() == fms1::ERROR_LEVEL_CRITICAL || error.level() == fms1::ERROR_LEVEL_FATAL;
+        })) observation.departure_state_ms = *sample;
     if (!observation.fresh) return observation;
 
     // Новый прогноз требует подтверждённого движения по текущему заказу.
@@ -2289,16 +2296,24 @@ void MissionRunner::track_traffic(
         mission.robot_id, std::move(next));
 }
 
+void MissionRunner::on_traffic_state(const fms1::RobotStatus* before, const fms1::RobotStatus& after) {
+    if (detour_state_deadlines_.contains(after.robot_id()) &&
+        (!before || millis(after.last_state_at()) > millis(before->last_state_at())))
+        traffic_timer_.cancel();
+}
+
 asio::awaitable<void> MissionRunner::traffic_loop() {
     traffic::replay::DecisionCapture capture(env_or("FMS_TRAFFIC_REPLAY_MISSIONS", ""));
     while (!stopped_) {
-        traffic_timer_.expires_after(
-            std::chrono::milliseconds(200));
+        auto wake_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        for (const auto& entry : detour_state_deadlines_) wake_at = std::min(wake_at, entry.second);
+        traffic_timer_.expires_at(wake_at);
 
         co_await traffic_timer_.async_wait(
             asio::as_tuple(asio::use_awaitable));
 
         if (stopped_) co_return;
+        detour_state_deadlines_.clear();
         try {
             const auto active = missions_.active();
             refresh_drop_documents(active);
@@ -2743,6 +2758,11 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     f["gate"] = traffic::replay::gate_record(allowed, timing.tick);
                 });
                 if (allowed.wait) {
+                    if (const auto& review = allowed.wait->review; review && review->until > decision_tick) {
+                        const auto [it, inserted] =
+                            detour_state_deadlines_.try_emplace(allowed.wait->blocker, review->until);
+                        if (!inserted) it->second = std::min(it->second, review->until);
+                    }
                     if (timing.transit_clearance && allowed.wait->blocker_key == timing.transit_clearance->base)
                         detour_waits_.erase(mission->id);
                     else

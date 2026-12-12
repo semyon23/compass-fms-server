@@ -64,6 +64,10 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         if (w.contains("blocker_order")) wait->blocker_order = w.at("blocker_order").get<DetourOrder>();
         if (w.contains("timed_path")) w.at("timed_path").get_to(wait->timed_path);
         wait->confirmed_exit = w.value("confirmed_exit", false);
+        if (const auto review = w.find("review"); review != w.end()) {
+            wait->review = DetourStateReview{review->at("state_at_ms").get<Time>(),
+                tick + std::chrono::milliseconds(review->at("left_ms").get<Time>())};
+        }
     }
     const auto observe = [&](const ProtectedRoute& peer) {
         const auto& o = frame.at("observations").at(peer.robot);
@@ -71,6 +75,7 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         if (!o.at("progress").is_null()) value.progress = o.at("progress").get<ForecastProgress>();
         if (o.contains("moving_order")) value.moving_order = o.at("moving_order").get<DetourOrder>();
         value.confirmed_exit_edges = o.value("confirmed_exit_edges", std::size_t{0});
+        if (o.contains("departure_state_ms")) value.departure_state_ms = o.at("departure_state_ms").get<Time>();
         return value;
     };
     const auto can_wait = [&](std::uint32_t node) {
@@ -641,6 +646,44 @@ TEST_CASE("v10 replay compares a short wait with the recorded detour", "[short-d
             CHECK(outcome.detour->nodes == frame.at("gate").at("detour").at("nodes").get<std::vector<std::uint32_t>>());
         }
     }
+}
+
+TEST_CASE("v10 waits for the recorded departure State before reversing at n024", "[detour-state-review][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_detour_state_review.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto frame = saved.at("frame");
+    const auto old_choice = replay_frame(graph, router, planner, frame, false);
+    REQUIRE(old_choice.detour);
+    CHECK(graph.nodes[old_choice.detour->nodes[0]].id == "n024");
+    CHECK(graph.nodes[old_choice.detour->nodes[1]].id == "n078");
+
+    // В MQTT уже есть подтверждённая base, следующий State сообщает начало движения.
+    auto& owner = frame["observations"].at(saved.at("blocker").get<std::string>());
+    owner["departure_state_ms"] = saved.at("accepted_state_ms");
+    const auto choice = replay_frame(graph, router, planner, frame, false);
+    REQUIRE(choice.wait);
+    REQUIRE(choice.wait->review);
+    CHECK_FALSE(choice.granted);
+    CHECK_FALSE(choice.detour);
+    CHECK(choice.wait->review->until - Clock::time_point{} == std::chrono::milliseconds(982));
+
+    const auto elapsed = std::chrono::milliseconds(saved.at("moving_elapsed_ms").get<Time>());
+    frame["prior_wait"] = replay::wait_record(&*choice.wait, Clock::time_point{} + elapsed);
+    owner.erase("departure_state_ms");
+    owner["fresh"] = true;
+    owner["moving_order"] = DetourOrder{graph.version, 1};
+    owner["progress"] = ForecastProgress{DetourTiming::now, 1.0, 0, 2};
+    // Этот робот начал движение, но выезд за 894 мс невозможен по выданному пути.
+    const auto after = replay_frame(graph, router, planner, frame, false);
+    CHECK_FALSE(after.wait);
+    REQUIRE(after.detour);
+    CHECK(after.detour->edges == old_choice.detour->edges);
 }
 
 TEST_CASE("v10 stalled fleet has a physically clear way out for mission 3", "[junction-stall]") {

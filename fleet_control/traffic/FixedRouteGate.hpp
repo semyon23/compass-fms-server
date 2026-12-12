@@ -61,6 +61,11 @@ namespace traffic {
         bool operator==(const DetourOrder&) const = default;
     };
 
+    struct DetourStateReview {
+        Time state_at_ms;
+        std::chrono::steady_clock::time_point until;
+    };
+
     struct DetourWait {
         std::string route_key;
         std::string blocker;
@@ -72,6 +77,8 @@ namespace traffic {
         // Путь SIPP, по которому мы решили ждать. Может отличаться от horizon.
         std::vector<std::uint32_t> timed_path{};
         bool confirmed_exit = false;  // Единый срок короткого ожидания на этой границе base.
+        // Запись остаётся до следующей выдачи, чтобы не открыть новое окно на той же границе.
+        std::optional<DetourStateReview> review{};
     };
 
     struct GateResult {
@@ -124,6 +131,8 @@ namespace traffic {
         std::optional<DetourOrder> moving_order{};
         // Рёбра от последнего узла, которые робот уже подтвердил в state.
         std::size_t confirmed_exit_edges = 0;
+        // Свежий State на узле подтверждает base, движение ещё не началось.
+        std::optional<Time> departure_state_ms{};
     };
 
     struct TransitClearance {
@@ -141,6 +150,7 @@ namespace traffic {
         static constexpr Time now = limits.max_sample_age;
         static constexpr Time state_interval = 30'000;
         static constexpr Time max_exit_wait = 10'000;
+        static constexpr Time max_state_review = 1'000;
 
         const TimedDetourPlanner& planner;
         std::function<DetourObservation(const ProtectedRoute&)> observe;

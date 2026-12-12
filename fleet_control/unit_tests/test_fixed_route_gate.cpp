@@ -97,6 +97,10 @@ TEST_CASE("A clear shortcut can replace an older detour before departure", "[dep
         g.edges[0].cost = 5;
         shortcut_expected = false;
     }
+    SECTION("a quarter-second advantage keeps the previously selected path") {
+        g.edges[0].cost = 4.75;
+        shortcut_expected = false;
+    }
     SECTION("replacement is unavailable without a confirmed stop") {
         confirmed = shortcut_expected = false;
     }
@@ -1808,6 +1812,115 @@ TEST_CASE("An accepted exit permits a bounded wait before a long detour", "[shor
         REQUIRE(result.detour);
         CHECK_FALSE(result.wait);
         CHECK(result.detour->nodes == std::vector<std::uint32_t>{0, 2, 3});
+    }
+}
+
+TEST_CASE("A return to the last node waits once for an accepted departure State", "[detour-state-review]") {
+    auto g = graph();
+    g.node_index.emplace("5", g.nodes.size());
+    g.nodes.push_back({.id = "5"});
+    // У A уже выдано 2→0. По короткому пути 0→1→3 мешает B, объезд возвращает в 2.
+    g.edges = {{"20", 2, 0, 5}, {"01", 0, 1, 1}, {"13", 1, 3, 1},
+               {"02", 0, 2, 5}, {"23", 2, 3, 7}, {"41", 4, 1, 1}, {"15", 1, 5, 5}};
+    std::array held{route("A", 2), route("B", 4)};
+    held[0].nodes = {2, 0};
+    held[0].edges = {0};
+    held[0].reached = 1;
+    auto& owner = held[1];
+    owner.nodes = {4, 1, 5};
+    owner.edges = {5, 6};
+    auto wanted = held[0];
+    wanted.nodes = {2, 0, 1, 3};
+    wanted.edges = {0, 1, 2};
+    auto robots = occupants();
+    robots[1].node = "4";
+
+    routing::Router router(g, 1.0);
+    const TimedDetourPlanner planner(g, 1.0);
+    DetourObservation state{.confirmed_exit_edges = 2, .departure_state_ms = 42};
+    DetourTiming timing{planner, [&](const ProtectedRoute&) { return state; }, {}};
+    const auto plan = [&] {
+        return FixedRouteGate{}.plan_extension(g, robots, held, wanted,
+            [](std::uint32_t) { return true; }, &router, &timing);
+    };
+    const auto expect_detour = [&] {
+        const auto result = plan();
+        REQUIRE(result.granted);
+        REQUIRE(result.detour);
+        CHECK_FALSE(result.wait);
+        CHECK(result.detour->nodes == std::vector<std::uint32_t>{0, 2, 3});
+    };
+
+    SECTION("the accepted base must actually clear the busy node") {
+        state.confirmed_exit_edges = 1;
+        expect_detour();
+    }
+    SECTION("a ready opposing robot on the short path makes the detour preferable") {
+        timing.ready_opposing = [](std::span<const std::uint32_t> path) { return path[1] == 1; };
+        expect_detour();
+    }
+    SECTION("the window uses the remaining budget of a previous wait") {
+        const DetourWait previous{held[0].key, "previous owner", "previous base", 0,
+            timing.tick + std::chrono::milliseconds(250), "confirmed exit", {}, {}, true};
+        timing.waiting = &previous;
+        const auto result = plan();
+        REQUIRE(result.wait);
+        REQUIRE(result.wait->review);
+        CHECK(result.wait->review->until == previous.until);
+        timing.waiting = &*result.wait;
+        timing.tick = previous.until;
+        expect_detour();
+    }
+    SECTION("the next State can change the choice without moving the deadline") {
+        const auto first = plan();
+        REQUIRE(first.wait);
+        REQUIRE(first.wait->review);
+        CHECK_FALSE(first.granted);
+        CHECK_FALSE(first.detour);
+        CHECK(first.wait->review->until - timing.tick == std::chrono::seconds(1));
+        CHECK_FALSE(FixedRouteGate{}.check(g, robots, held, wanted).granted);
+        timing.waiting = &*first.wait;
+        timing.tick += std::chrono::milliseconds(200);
+        SECTION("a duplicate State keeps the same deadline") {
+            const auto still = plan();
+            REQUIRE(still.wait);
+            REQUIRE(still.wait->review);
+            CHECK(still.wait->review->until == first.wait->review->until);
+        }
+        SECTION("confirmed motion permits an updated wait, actual clearance permits movement") {
+            state = {.fresh = true, .progress = ForecastProgress{DetourTiming::now, 0.9},
+                .moving_order = DetourOrder{1, 1}, .confirmed_exit_edges = 2};
+            const auto moving = plan();
+            REQUIRE(moving.wait);
+            CHECK(moving.wait->until == first.wait->until);
+            CHECK_FALSE(moving.granted);
+            timing.waiting = &*moving.wait;
+            timing.tick += std::chrono::seconds(6);
+            owner.reached = 2;
+            robots[1].node = "5";
+            const auto cleared = plan();
+            REQUIRE(cleared.granted);
+            CHECK_FALSE(cleared.detour);
+            CHECK(cleared.released_nodes == wanted.nodes.size());
+        }
+        SECTION("absence of the next State sends the detour at the review deadline") {
+            timing.tick = first.wait->review->until;
+            expect_detour();
+        }
+        SECTION("a paused blocker has no accepted departure evidence") {
+            state = {};
+            expect_detour();
+        }
+        SECTION("a new stopped State does not restart the review") {
+            state.departure_state_ms = 242;
+            expect_detour();
+        }
+        SECTION("a new blocker does not restart the review") {
+            owner.robot = robots[1].robot = "C";
+            owner.key = "C/s0";
+            state.departure_state_ms = 242;
+            expect_detour();
+        }
     }
 }
 

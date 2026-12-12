@@ -53,6 +53,7 @@ public:
     void stop();
 
     void configure_traffic(AvailabilityTracker& availability, AlarmEngine& alarms);
+    void on_traffic_state(const fms::v1::RobotStatus* before, const fms::v1::RobotStatus& after);
     std::function<void()> on_checkpoint_jobs_drained;
     std::function<void()> on_work_point_change;
     bool traffic_ready() const;
@@ -414,6 +415,7 @@ private:
     std::map<std::string, traffic::ProtectedRoute> traffic_routes_;
     std::map<std::string, std::string> traffic_wait_reason_;
     std::map<std::string, traffic::DetourWait> detour_waits_;
+    std::map<std::string, std::chrono::steady_clock::time_point> detour_state_deadlines_;
     std::map<std::string, Mission> drop_documents_;
     std::map<std::string, std::chrono::steady_clock::time_point> drop_lookup_due_;
     std::set<std::string> drop_lookups_;
