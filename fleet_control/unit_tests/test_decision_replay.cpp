@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -199,6 +200,115 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     return actual;
 }
 } // namespace
+
+TEST_CASE("v10 opposing leader receives the exit past n083", "[opposing-exit-grant][group-passage]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_opposing_exit.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto fixture = json::parse(input);
+    const auto graph = read_map(fixture.at("map"));
+    const GrantWindow window(graph, fixture.at("map").at("speed").get<double>());
+    const FixedRouteGate gate;
+    const auto paths = fixture.at("paths").get<std::array<std::vector<std::string>, 2>>();
+    const auto issued = fixture.at("issued").get<std::array<std::vector<std::string>, 2>>();
+    const auto missions = fixture.at("source").at("missions").get<std::array<std::string, 2>>();
+    const std::array robots{std::string{"amr-04"}, std::string{"amr-06"}};
+    const auto node = [&](const std::string& id) { return graph.find_node(id).value(); };
+    const auto route = [&](std::size_t member, const auto& ids) {
+        ProtectedRoute path{robots[member], missions[member] + "/0/s0", graph.map_id, graph.version};
+        for (const auto& id : ids) path.nodes.push_back(node(id));
+        for (std::size_t i = 1; i < path.nodes.size(); ++i) {
+            const auto edge = std::ranges::find_if(graph.edges, [&](const GraphEdge& e) {
+                return e.from == path.nodes[i - 1] && e.to == path.nodes[i];
+            });
+            REQUIRE(edge != graph.edges.end());
+            path.edges.push_back(static_cast<std::uint32_t>(edge - graph.edges.begin()));
+        }
+        return path;
+    };
+    const std::array tails{route(0, paths[0]), route(1, paths[1])};
+    std::array held{route(0, issued[0]), route(1, issued[1])};
+    for (auto& base : held) base.reached = base.edges.size();
+    const auto starts = held;
+    const auto prefix = [&](std::size_t member, std::size_t edges) {
+        auto base = starts[member];
+        const auto& tail = tails[member];
+        REQUIRE(base.nodes.back() == tail.nodes.front());
+        base.nodes.insert(base.nodes.end(), tail.nodes.begin() + 1, tail.nodes.begin() + edges + 1);
+        base.edges.insert(base.edges.end(), tail.edges.begin(), tail.edges.begin() + edges);
+        return base;
+    };
+    const std::array wanted{prefix(0, tails[0].edges.size()), prefix(1, tails[1].edges.size())};
+
+    const auto place_at = [&](TrafficOccupant& robot, std::uint32_t at) {
+        const auto& position = graph.nodes[at];
+        robot.node = position.id;
+        robot.pose = ObservedTrafficPose{position.x, position.y, {}, 0};
+    };
+    std::vector<TrafficOccupant> fleet;
+    for (const auto& [id, at] : fixture.at("positions").items()) {
+        const bool active = id == "amr-04" || id == "amr-06";
+        auto& robot = fleet.emplace_back(TrafficOccupant{id, graph.map_id, {}, !active, active, 0.55});
+        place_at(robot, node(at.get<std::string>()));
+    }
+    const auto state_at = [&](std::size_t member, std::size_t index) {
+        auto& robot = *std::ranges::find(fleet, robots[member], &TrafficOccupant::robot);
+        place_at(robot, held[member].nodes[index]);
+        robot.pose->order = missions[member] + "-s0";
+        robot.pose->sequence = static_cast<std::uint32_t>(2 * index);
+    };
+    state_at(0, held[0].reached);
+    state_at(1, held[1].reached);
+    const std::array stopped{
+        StoppedPassage{tails[0].nodes, {5, 153'712}, opposing_passage_edges(paths[0], paths[1]), true},
+        StoppedPassage{tails[1].nodes, {4, 130'847}, opposing_passage_edges(paths[1], paths[0]), true},
+    };
+    const auto choose = [&] {
+        std::array<PassageTiming, 2> timings;
+        for (std::size_t i = 0; i < wanted.size(); ++i) {
+            const auto edges = std::span(tails[i].edges);
+            // Остановка у цели на встречном ребре не освобождает проезд.
+            timings[i] = {window.remaining_time(edges.first(1), {0, 1}),
+                          window.remaining_time(edges.subspan(1), {0, 1}), stopped[i].rank,
+                          !stopped[i].shared[edges.size() - 1] && gate.check(graph, fleet, held, wanted[i]).granted};
+        }
+        return plan_opposing_passage(window, timings, stopped, [&](std::size_t i, std::size_t end) {
+            const auto& other = tails[1 - i].nodes;
+            return std::ranges::find(other, tails[i].nodes[end]) == other.end() &&
+                gate.check(graph, fleet, held, prefix(i, end)).granted;
+        });
+    };
+
+    SECTION("selecting a full route preserves the checked exit from the opposing road") {
+        REQUIRE(gate.check(graph, fleet, held, wanted[1]).granted);
+        const auto first = choose();
+        REQUIRE(first);
+        CHECK(first->member == 1);
+        REQUIRE(first->edges == 3); // n048 → n083 → n049 → n046.
+        CHECK(first->shared == stopped[1].shared);
+
+        auto grant = prefix(1, first->edges);
+        const auto anchor = held[1].reached;
+        // Повторная проверка перед записью журнала сохраняет проверенную границу.
+        CHECK(window.junction_end(std::span(held[1].nodes).subspan(anchor), std::span(grant.nodes).subspan(anchor),
+            first->edges, false, [&](auto i) { return i == first->edges; }, first->shared) == first->edges);
+        held[1] = std::move(grant);
+        held[1].reached = anchor + 2; // n049.
+        state_at(1, held[1].reached);
+        CHECK_FALSE(gate.check(graph, fleet, held, wanted[0]).granted);
+        held[1].reached = anchor + first->edges;
+        // Сначала обновился маршрутный прогресс. Для снятия защиты нужен State из n046.
+        CHECK_FALSE(gate.check(graph, fleet, held, wanted[0]).granted);
+        state_at(1, held[1].reached);
+        CHECK(gate.check(graph, fleet, held, wanted[0]).granted);
+    }
+
+    SECTION("a parked robot at n046 prevents a grant into the opposing road") {
+        auto& parked = *std::ranges::find(fleet, "amr-01", &TrafficOccupant::robot);
+        place_at(parked, node("n046"));
+        CHECK_FALSE(choose());
+    }
+}
 
 TEST_CASE("A confirmed transit departure can start before taking a long detour",
           "[transit-yield-start][decision-replay]") {

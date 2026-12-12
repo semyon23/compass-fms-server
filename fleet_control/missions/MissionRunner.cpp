@@ -2982,9 +2982,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     if (!peer) continue;
                 }
                 if (!grant_edges) {
-                    // Два подтверждённо остановившихся робота могут ждать друг
-                    // друга из-за встречных заявок на пока свободный участок.
-                    if ((!group || group->lead_robot.empty()) && at_boundary) {
+                    // При нулевой выдаче сохраняем зависимость от встречной заявки.
+                    // Наличие выпущенной команды проверим после обработки всех предложений.
+                    if (at_boundary) {
                         std::string_view blocker;
                         // Включаем ребро после последней допустимой точки.
                         for (std::size_t i = 0; i < std::min(next_edges.size(), clear + 1); ++i) {
@@ -3242,12 +3242,14 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             std::erase_if(deadlock_retry_, [&](const auto& entry) { return entry.second <= tick; });
             bool searched = false;
             for (const auto& cycle : cycles) {
+                if (std::ranges::any_of(cycle, [&](auto index) {
+                        return extensions_.contains(blocked[index].candidate.mission->id);
+                    })) continue;
                 for (auto index : cycle) cyclic[index] = true;
                 if (searched || cycle.size() != 2) continue;
                 const auto& a = blocked[cycle[0]];
                 const auto& b = blocked[cycle[1]];
                 if (!a.can_replace_tail || !b.can_replace_tail ||
-                    extensions_.contains(a.candidate.mission->id) || extensions_.contains(b.candidate.mission->id) ||
                     a.candidate.mission->map_id != b.candidate.mission->map_id) continue;
                 const auto* graph = maps_.find(a.candidate.mission->map_id);
                 const auto* timed = maps_.timed_detour(graph->map_id);

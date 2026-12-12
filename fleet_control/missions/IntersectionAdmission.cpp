@@ -5,6 +5,7 @@
 #include "traffic/GroupPassage.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <ranges>
@@ -338,47 +339,37 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
                            entry.rank, can_go_first});
     }
 
-    auto first = timings.size() == 2 ? traffic::first_stopped_pair(std::span(timings).first<2>())
-                                     : traffic::first_passage(timings);
-    std::size_t exit_edges = 0;
-    if (!first) {
-        // Занятая цель или выезд после действия не отменяют безопасный
-        // проезд до промежуточного узла, который освобождает общую полосу.
-        std::vector<bool> occupied(group.size());
-        const auto exit = traffic::first_stopped_exit(window, stopped, [&](std::size_t i, std::size_t end) {
-            if (occupied[i]) return false;
-            const auto& member = group[i];
-            const auto& entry = member.candidate;
-            const auto& mission = *entry.mission;
-            const bool finishes = end + 1 == member.path.size();
-            const auto node = member.path[end];
-            const bool replacing = detour && entry.mission == candidate.mission;
-            // Ближайший выход должен освобождать проезд и для заявки,
-            // чей объезд ещё не записан в действующий план.
-            if (detour && std::ranges::any_of(group, [&](const Member& other) {
-                    return &other != &member && std::ranges::find(other.nodes, member.nodes[end]) != other.nodes.end();
-                })) return false;
-            if (!finishes && !passages.can_wait(graph.map_id, node, mission.robot_id) &&
-                (replacing || !passages.can_wait_following(graph.map_id, node, mission.robot_id,
-                    {member.path[end - 1], member.path[end + 1]}))) return false;
-            // Если префикс занят, более длинный путь по той же дороге тоже занят.
-            occupied[i] = !traffic_gate_.check(graph, occupants, held, proposed(member, end)).granted;
-            return !occupied[i] &&
-                stop_admitted(mission, *entry.plan, entry.step, member.nodes[end], finishes, false);
-        });
-        if (exit) {
-            first = exit->member;
-            exit_edges = exit->edges;
-        }
-    }
-    if (!first) return std::nullopt;
-    const auto& winner = group[*first];
-    const auto granted = exit_edges ? exit_edges : winner.edges.size();
+    // Проверяем выход на том же снимке резервов, на котором считали очередь.
+    std::array<bool, traffic::max_passage_group> occupied{};
+    const auto passage = traffic::plan_opposing_passage(window, timings, stopped, [&](std::size_t i, std::size_t end) {
+        if (occupied[i]) return false;
+        const auto& member = group[i];
+        const auto& entry = member.candidate;
+        const auto& mission = *entry.mission;
+        const bool finishes = end + 1 == member.path.size();
+        const auto node = member.path[end];
+        const bool replacing = detour && entry.mission == candidate.mission;
+        // Ближайший выход должен освобождать проезд и для заявки,
+        // чей объезд ещё не записан в действующий план.
+        if (detour && std::ranges::any_of(group, [&](const Member& other) {
+                return &other != &member && std::ranges::find(other.nodes, member.nodes[end]) != other.nodes.end();
+            })) return false;
+        if (!finishes && !passages.can_wait(graph.map_id, node, mission.robot_id) &&
+            (replacing || !passages.can_wait_following(graph.map_id, node, mission.robot_id,
+                {member.path[end - 1], member.path[end + 1]}))) return false;
+        // Если префикс занят, более длинный путь по той же дороге тоже занят.
+        occupied[i] = !traffic_gate_.check(graph, occupants, held, proposed(member, end)).granted;
+        return !occupied[i] &&
+            stop_admitted(mission, *entry.plan, entry.step, member.nodes[end], finishes, false);
+    });
+    if (!passage) return std::nullopt;
+    const auto& winner = group[passage->member];
+    const auto granted = passage->edges;
     const auto& self = *std::ranges::find_if(group, [&](const Member& member) {
         return member.candidate.mission == candidate.mission;
     });
     if (&self == &winner) return GroupPassage{true, granted, winner.candidate.mission->robot_id,
-        exit_edges ? stopped[*first].shared : traffic::GrantWindow::PassageEdges{}};
+        passage->shared};
 
     // Уступающий может подъехать до точки перед первым общим узлом.
     // Действующие проверки дальше выберут, можно ли на этой точке ждать.
@@ -387,7 +378,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     const auto index = static_cast<std::size_t>(conflict - self.nodes.begin());
     GroupPassage result{false, index == 0 ? 0 : index - 1, winner.candidate.mission->robot_id};
     if (detour)
-        result.peer = GroupPassage::PeerGrant{winner.candidate, proposed(winner, granted), stopped[*first].shared};
+        result.peer = GroupPassage::PeerGrant{winner.candidate, proposed(winner, granted), passage->shared};
     return result;
 }
 

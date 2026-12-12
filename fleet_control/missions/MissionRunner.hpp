@@ -278,7 +278,7 @@ private:
         bool first;
         std::size_t edge_limit;
         std::string_view lead_robot;
-        traffic::GrantWindow::PassageEdges shared{}; // Если выбран ближайший выход, а не цель шага.
+        traffic::GrantWindow::PassageEdges shared{}; // Встречные рёбра при выдаче до проверенного выхода.
         // Если рассматривается объезд, победитель на основном маршруте должен
         // получить выбранный выход по тому же снимку, где сравнили обе заявки.
         struct PeerGrant {

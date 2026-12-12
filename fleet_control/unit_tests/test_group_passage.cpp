@@ -102,6 +102,37 @@ TEST_CASE("A passage ends before a second independent conflict", "[group-progres
     CHECK(window.shared_exit(path, 4, shared, [](auto i) { return i == 6; }) == 0);
 }
 
+TEST_CASE("Only a confirmed leader gets an immediate exit in an opposing group", "[opposing-exit-grant][group-passage]") {
+    Graph graph;
+    graph.nodes.resize(10);
+    const GrantWindow window(graph, 1.0);
+    constexpr std::array lead{0U, 2U, 3U, 4U, 5U};
+    constexpr std::array near{1U, 3U, 2U, 6U};
+    constexpr std::array far{7U, 3U, 2U, 8U, 9U};
+    const GrantWindow::PassageEdges shared{0b10};
+    const std::array<PassageTiming, 3> timings{{
+        {0, 6'000, {1, 0}, true}, {500, 7'000, {1, 0}, false}, {2'000, 6'000, {1, 0}, false},
+    }};
+    std::array approaches{
+        StoppedPassage{lead, timings[0].rank, shared, true},
+        StoppedPassage{near, timings[1].rank, shared, true},
+        StoppedPassage{far, timings[2].rank, shared, false},
+    };
+    const auto can_stop = [](std::size_t member, std::size_t i) { return member == 0 && i == 3; };
+    const auto confirmed = plan_opposing_passage(window, timings, approaches, can_stop);
+    REQUIRE(confirmed);
+    CHECK(confirmed->member == 0);
+    CHECK(confirmed->edges == 3);
+    CHECK(confirmed->shared == shared);
+
+    // У будущего участника есть место в расчёте очереди. Решение о выдаче ждёт его State.
+    approaches[0].ready = false;
+    const auto future = plan_opposing_passage(window, timings, approaches, can_stop);
+    REQUIRE(future);
+    CHECK(future->member == 0);
+    CHECK_FALSE(future->shared.any());
+}
+
 TEST_CASE("A detour and the current route compete for the same passage", "[alternate-group-passage]") {
     Graph graph;
     graph.map_id = "test";

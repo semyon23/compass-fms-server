@@ -127,6 +127,7 @@ inline GrantWindow::PassageEdges opposing_passage_edges(
 struct PassageExit {
     std::size_t member;
     std::size_t edges;
+    GrantWindow::PassageEdges shared{};
 };
 
 // Когда нет проезда до цели шага, ищем первый ход, который освобождает
@@ -152,11 +153,28 @@ inline std::optional<PassageExit> first_stopped_exit(const GrantWindow& window,
         });
         const auto score = std::tuple{static_cast<std::size_t>(released), member.rank};
         if (!first || score > best) {
-            first = PassageExit{i, end};
+            first = PassageExit{i, end, member.shared};
             best = score;
         }
     }
     return first;
+}
+
+inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& window,
+    std::span<const PassageTiming> timings, std::span<const StoppedPassage> stopped,
+    const std::function<bool(std::size_t, std::size_t)>& can_stop) {
+    const auto first = timings.size() == 2 ? first_stopped_pair(timings.first<2>()) : first_passage(timings);
+    if (!first) return first_stopped_exit(window, stopped, can_stop);
+
+    const auto& leader = stopped[*first];
+    const auto edges = leader.nodes.size() - 1;
+    if (leader.ready) {
+        // Сохраняем встречную полосу и ближайшую безопасную остановку, даже если свободен весь путь.
+        const auto exit = window.shared_exit(leader.nodes, edges, leader.shared,
+            [&](auto at) { return can_stop(*first, at); });
+        if (exit) return PassageExit{*first, exit, leader.shared};
+    }
+    return PassageExit{*first, edges};
 }
 
 struct JunctionBid {
