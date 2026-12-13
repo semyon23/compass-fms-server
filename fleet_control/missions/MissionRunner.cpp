@@ -1481,7 +1481,7 @@ bool MissionRunner::queue_extension(
         return (final || claims->can_wait(graph->map_id, graph->nodes[node].id, mission->robot_id)) &&
             stop_admitted(*mission, plan->second, step, node, final, false);
     };
-    if (held->second.edges.empty() && !shared[0] && !shared[1]) {
+    if (held->second.edges.empty() && !before_conflict && !shared[0] && !shared[1]) {
         const auto* timed = maps_.timed_detour(mission->map_id);
         if (!timed) return false;
         if (const auto end = timed->grant_window.approach_end(reserved.nodes)) {
@@ -1518,10 +1518,11 @@ bool MissionRunner::queue_extension(
         }, shared);
     if (rolling_junction && !limit) return false;
     if (before_conflict) {
-        // Разрешение подъехать относится к одному ребру и к этому снимку группы.
-        if (tail.size() != 2 || !planner->grant_window.can_stage_before_group(
-                issued, tail, 1, before_conflict, [&](auto node) { return can_hold(node, false); })) return false;
-        limit = 1;
+        // Перепроверяем выбранную остановку перед общим участком.
+        const auto stop = tail.size() - 1;
+        if (planner->grant_window.stage_before_group(issued, tail, stop, before_conflict,
+                [&](auto i) { return i == stop && can_hold(tail[i], false); }) != stop) return false;
+        limit = stop;
     }
     if (limit) {
         if (!*limit || (!scope && *limit + 1 != tail.size())) return false;
@@ -2844,8 +2845,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 auto group = detour ? std::move(detour_group) : entry_group;
                 if (!group && !allowed.first_approach && !detour && (!needs_uncontested_path || ordinary_entry))
                     group = choose_group();
-                const bool group_exit = group && group->first && group->shared.any();
-                const bool at_entry = ordinary_entry || group_exit;
+                bool group_exit = group && group->first && group->shared.any();
+                bool at_entry = ordinary_entry || group_exit;
                 // За X может быть несколько точек до следующего перекрёстка.
                 // Проверяем их до первого физически занятого ресурса.
                 const auto free_nodes = at_entry && !detour ? allowed.free_nodes : 0;
@@ -2920,19 +2921,25 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         rolling_junction = true;
                     }
                 }
-                if (!group_exit && boundary == 0 && at_entry && issued.size() == 1 && !detour && !allowed.first_approach &&
+                if (!group_exit && boundary == 0 && (at_entry || (group && !group->first)) &&
+                    issued.size() == 1 && !detour && !allowed.first_approach &&
                     progress.waiting_for_release() && ready_to_cross(*mission, plan, step, *graph, current)) {
                     if (group && group->first) {
                         for (std::size_t i = 0; i < std::min(shared.size(), next_edges.size()); ++i)
                             shared.set(i, opposite(i).shared);
                         if (shared.any()) boundary = window.junction_end(issued, next_nodes, clear, true, safe_stop, shared);
                     } else if (group) {
-                        // P может быть развилкой, на которую никто больше не претендует.
-                        // Общий участок начинается позже. В P можно ждать своего хода.
-                        if (window.can_stage_before_group(issued, next_nodes, clear, group->edge_limit,
-                                [&](auto node) { return can_wait(node) && can_stop(1); })) {
-                            boundary = 1;
-                            before_conflict = group->edge_limit;
+                        auto cap = std::min(clear, group->edge_limit);
+                        // Подъезд уступающего не захватывает ни одно встречное ребро.
+                        for (std::size_t i = 0; i < cap; ++i) {
+                            if (!opposite(i).shared) continue;
+                            cap = i;
+                            break;
+                        }
+                        if (const auto stop = window.stage_before_group(issued, next_nodes, clear, cap,
+                                [&](auto i) { return can_wait(next_nodes[i]) && can_stop(i); })) {
+                            boundary = stop;
+                            before_conflict = cap;
                         }
                     } else {
                         // Проверяем общий попутный проезд, когда остановка внутри
@@ -2953,11 +2960,28 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 }
                 auto grant_edges = boundary ? *boundary :
                     window.limit(next_nodes.first(clear + 1), next_edges.first(clear), remaining, can_wait, can_stop);
+                if (!grant_edges && at_boundary && !group && !detour && !allowed.first_approach &&
+                    progress.waiting_for_release() && ready_to_cross(*mission, plan, step, *graph, current)) {
+                    // Сравниваем проезд до открытого выхода с самым ранним
+                    // подходом соседей, включая заявки за пределом встречного индекса.
+                    if (!passages) passages.emplace(traffic_passages(active));
+                    group = early_passage(*graph, *timed, candidate, {next_nodes, next_edges, 0},
+                                          clear, *passages, opposing, safe_stop, now);
+                    if (group) {
+                        grant_edges = group->edge_limit;
+                        shared = group->shared;
+                        group_exit = at_entry = true;
+                        capture.observe([](json& f) { f["early_clearance"] = true; });
+                    }
+                }
                 capture.observe([&](json& f) {
                     f["clears_future"] = distant_opponent != nullptr;
                     f["window_edges"] = grant_edges;
                     if (shared.any()) f["shared_edges"] = shared.to_ullong();
-                    if (before_conflict) f["staged_before_group"] = true;
+                    if (before_conflict) {
+                        f["staged_before_group"] = true;
+                        f["staging_limit"] = before_conflict;
+                    }
                     if (rolling_candidate) f["rolling_candidate"] = true;
                     if (group) f["group_stop"] = {{"first", group->first}, {"edge_limit", group->edge_limit},
                                                    {"lead_robot", group->lead_robot}, {"clearance", group_exit}};

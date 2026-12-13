@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -97,6 +98,19 @@ public:
             return owner.robot.empty() || owner.robot == robot ||
                 (!owner.retained && owner.direction == direction);
         });
+    }
+
+    // Для раннего проезда нужно знать каждого претендента на узел.
+    // Если список переполнен, обычная очередь сохраняет право выбора.
+    std::optional<std::array<std::string_view, 2>> other_owners(
+        std::string_view map, std::string_view node, std::string_view robot) const {
+        std::array<std::string_view, 2> owners{};
+        const auto found = claims_.find({map, node});
+        if (found == claims_.end()) return owners;
+        if (found->second.has_third_robot) return std::nullopt;
+        for (std::size_t i = 0; i < owners.size(); ++i)
+            if (found->second.owners[i].robot != robot) owners[i] = found->second.owners[i].robot;
+        return owners;
     }
 
 private:

@@ -2328,13 +2328,27 @@ TEST_CASE("A yielding robot can wait at a free junction outside the common route
     const GrantWindow window(g, 1);
     constexpr std::array nodes{0U,1U,2U};
     const auto path = std::span(nodes);
-    const auto free_p = [](auto node) { return node == 1; };
-    CHECK(window.can_stage_before_group(path.first(1), path, 2, 1, free_p));
-    CHECK(window.can_stage_before_group(path.first(1), path.first(2), 1, 1, free_p)); // Перед журналом.
-    CHECK_FALSE(window.can_stage_before_group(path.first(1), path, 0, 1, free_p));    // Ребро занято.
-    CHECK_FALSE(window.can_stage_before_group(path.first(1), path, 2, 0, free_p));    // P нужна победителю.
-    CHECK_FALSE(window.can_stage_before_group(path.first(1), path, 2, 1, [](auto) { return false; }));
-    CHECK_FALSE(window.can_stage_before_group(path.first(2), path.subspan(1), 1, 1, free_p));
+    const auto free_p = [](auto index) { return index == 1; };
+    CHECK(window.stage_before_group(path.first(1), path, 2, 1, free_p) == 1);
+    CHECK(window.stage_before_group(path.first(1), path.first(2), 1, 1, free_p) == 1); // Перед журналом.
+    CHECK(window.stage_before_group(path.first(1), path, 0, 1, free_p) == 0); // Ребро занято.
+    CHECK(window.stage_before_group(path.first(1), path, 2, 0, free_p) == 0); // P нужна победителю.
+    CHECK(window.stage_before_group(path.first(1), path, 2, 1, [](auto) { return false; }) == 0);
+    CHECK(window.stage_before_group(path.first(2), path.subspan(1), 1, 1, free_p) == 0);
+}
+
+TEST_CASE("A yielding robot can use two clear edges without entering the common road", "[first-clear-passage]") {
+    // До развилки X есть две точки. Дальше начинается проезд победителя.
+    Graph graph;
+    graph.nodes = {{"A"}, {"P"}, {"Q"}, {"X"}, {"B"}, {"C"}};
+    graph.edges = {{"AP",0,1,1}, {"PQ",1,2,1}, {"QX",2,3,1}, {"XB",3,4,1}, {"XC",3,5,1}};
+    const GrantWindow window(graph, 1);
+    constexpr std::array nodes{0U, 1U, 2U, 3U, 4U};
+    const auto path = std::span(nodes);
+    CHECK(window.stage_before_group(path.first(1), path, 4, 2, [](auto) { return true; }) == 2);
+    CHECK(window.stage_before_group(path.first(1), path, 4, 2, [](auto i) { return i == 1; }) == 1);
+    CHECK(window.stage_before_group(path.first(1), path, 4, 2, [](auto) { return false; }) == 0);
+    CHECK(window.stage_before_group(path.first(1), path, 4, 4, [](auto) { return true; }) == 3);
 }
 
 TEST_CASE("A new opposing arrival respects the promoted waiting robot", "[junction-stall][group-passage]") {

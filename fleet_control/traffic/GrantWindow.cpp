@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <queue>
 #include <ranges>
 #include <stdexcept>
 
@@ -13,11 +14,12 @@ constexpr Time crossing_margin = 3'000;
 }
 
 GrantWindow::GrantWindow(const Graph& graph, double default_speed)
-    : outgoing_(graph.nodes.size()), corridor_nodes_(graph.nodes.size()),
+    : outgoing_(graph.nodes.size()), incoming_time_(graph.nodes.size()), corridor_nodes_(graph.nodes.size()),
       single_access_nodes_(graph.nodes.size()), junctions_(graph.nodes.size()) {
     durations_.reserve(graph.edges.size());
     for (const auto& edge : graph.edges) {
         durations_.push_back(travel_time(edge, default_speed));
+        incoming_time_.at(edge.to).emplace_back(edge.from, durations_.back() - 1);
         outgoing_.at(edge.from).push_back(edge.to);
     }
     // Несколько параллельных рёбер к одному соседу считаются одним выездом.
@@ -163,11 +165,15 @@ std::optional<GrantWindow::FollowingPassage> GrantWindow::following_passage(
     return FollowingPassage{end, shared};
 }
 
-bool GrantWindow::can_stage_before_group(std::span<const std::uint32_t> issued,
+std::size_t GrantWindow::stage_before_group(std::span<const std::uint32_t> issued,
     std::span<const std::uint32_t> path, std::size_t clear, std::size_t before_conflict,
-    const std::function<bool(std::uint32_t)>& can_hold) const {
-    return issued.size() == 1 && path.size() > 1 && issued.back() == path.front() &&
-        clear > 0 && before_conflict > 0 && is_junction(path[1]) && can_hold(path[1]);
+    const std::function<bool(std::size_t)>& can_hold) const {
+    if (issued.size() != 1 || path.size() < 2 || issued.back() != path.front()) return 0;
+    // Доходим до первой развилки или останавливаемся раньше общего участка.
+    const auto last = std::min({clear, before_conflict, path.size() - 1});
+    for (std::size_t i = 1; i <= last; ++i)
+        if (is_junction(path[i])) return last_usable_stop(i, can_hold);
+    return last_usable_stop(last, can_hold);
 }
 
 Time GrantWindow::remaining_time(std::span<const std::uint32_t> edges,
@@ -210,6 +216,36 @@ std::optional<Time> GrantWindow::state_renewal_time(std::span<const std::uint32_
 bool GrantWindow::clears_before_arrival(std::span<const std::uint32_t> edges, Time peer_arrival) const {
     return !edges.empty() && peer_arrival >= crossing_margin && peer_arrival < kForever &&
         remaining_time(edges, {0, 1.0}) <= peer_arrival - crossing_margin;
+}
+
+bool GrantWindow::clears_before_peers(std::span<const std::uint32_t> path,
+    std::span<const std::uint32_t> edges, std::span<const PeerApproach> peers) const {
+    if (peers.empty() || edges.empty() || path.size() != edges.size() + 1) return false;
+    const auto crossing = remaining_time(edges, {0, 1.0});
+    if (crossing >= kForever - crossing_margin) return false;
+    const auto deadline = crossing + crossing_margin;
+    // Одна обратная волна до ближайшего узла проезда для всех соседей.
+    // Вес ребра не включает штрафы маршрутизации и округлён вниз.
+    using Visit = std::pair<Time, std::uint32_t>;
+    std::priority_queue<Visit, std::vector<Visit>, std::greater<>> queue;
+    std::vector<Time> distance(incoming_time_.size(), kForever);
+    for (auto node : path) {
+        distance.at(node) = 0;
+        queue.emplace(0, node);
+    }
+    while (!queue.empty()) {
+        const auto [time, node] = queue.top();
+        queue.pop();
+        if (time != distance[node]) continue;
+        for (const auto& peer : peers)
+            if (peer.base_end == node && peer.to_base_end < deadline - time) return false;
+        for (const auto& [from, duration] : incoming_time_[node]) {
+            if (duration >= deadline - time || time + duration >= distance[from]) continue;
+            distance[from] = time + duration;
+            queue.emplace(distance[from], from);
+        }
+    }
+    return true;
 }
 
 std::optional<IntersectionOrder> GrantWindow::intersection_order(

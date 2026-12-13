@@ -192,10 +192,10 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     if (frame.value("staged_before_group", false)) {
         REQUIRE(boundary == 0);
         REQUIRE_FALSE(frame.at("group_stop").at("first").get<bool>());
-        REQUIRE(planner.grant_window.can_stage_before_group(std::span(owner->nodes).subspan(owner->reached),
-            nodes, clear, frame.at("group_stop").at("edge_limit").get<std::size_t>(),
-            [&](auto node) { return can_wait(node) && stop(1); }));
-        boundary = 1;
+        const auto cap = frame.value("staging_limit", frame.at("group_stop").at("edge_limit").get<std::size_t>());
+        boundary = planner.grant_window.stage_before_group(std::span(owner->nodes).subspan(owner->reached),
+            nodes, clear, cap, [&](auto i) { return can_wait(nodes[i]) && stop(i); });
+        REQUIRE(boundary.value() > 0);
     }
     const auto result = boundary ? *boundary : actual.first_approach
         ? GrantWindow::last_usable_stop(clear, safe_stop)
@@ -801,6 +801,100 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
     }
     REQUIRE(log.eof());
     REQUIRE(count > 0);
+}
+
+TEST_CASE("v10 crosses n050 while the next claimant is still on its released approach",
+          "[first-clear-passage][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_first_clear_passage.json";
+    std::ifstream input(file);
+    REQUIRE(input.is_open());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const TimedDetourPlanner planner(graph, saved.at("map").at("speed").get<double>());
+    const auto& window = planner.grant_window;
+    const auto& frame = saved.at("first");
+    const auto wanted = frame.at("wanted").get<ProtectedRoute>();
+    auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto own = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    const auto peer = std::ranges::find(held, "amr-02", &ProtectedRoute::robot);
+    REQUIRE(own != held.end());
+    REQUIRE(peer != held.end());
+    const auto path = std::span(wanted.nodes).subspan(own->edges.size());
+    const auto edges = std::span(wanted.edges).subspan(own->edges.size());
+    REQUIRE(graph.nodes[path.front()].id == "n050");
+    REQUIRE(graph.nodes[path.back()].id == "n057");
+
+    // У №11 подтверждена base до n029. После неё учитываем и более короткий
+    // путь, который №11 могла бы выбрать при следующем продлении.
+    const auto& sample = saved.at("motion");
+    REQUIRE(sample.at("sequence") == peer->reached * 2);
+    constexpr auto state_interval = DetourTiming::state_interval;
+    auto motion = planner.forecast.progress_at(graph, peer->edges, peer->reached,
+        {state_interval - sample.at("age_ms").get<Time>(), sample.at("x").get<double>(),
+         sample.at("y").get<double>(), sample.at("theta").get<double>()}, 0.5);
+    REQUIRE(motion);
+    motion->confirmed_edges = sample.at("confirmed_edges").get<std::size_t>();
+    const auto issued = std::span(peer->edges).subspan(peer->reached);
+    const auto arrival = window.confirmed_approach_time(issued, *motion, state_interval);
+    REQUIRE(arrival);
+    std::array peers{GrantWindow::PeerApproach{peer->nodes.back(),
+        *arrival - static_cast<Time>(issued.size() + 1)}};
+
+    GrantWindow::PassageEdges shared;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        const auto key = std::to_string(path[i + 1]);
+        if (frame.at("can_wait").contains(key)) shared.set(i, !frame.at("can_wait").at(key).get<bool>());
+    }
+    const auto exit = window.shared_exit(path, edges.size(), shared, [&](auto i) {
+        return graph.nodes[path[i]].id == "n057";
+    });
+    REQUIRE(exit == 5);
+    CHECK(window.junction_end(path.first(1), path, exit, true,
+        [&](auto i) { return i == exit; }, shared) == exit);
+    CHECK(FixedRouteGate{}.check(graph, occupants, held, wanted).granted);
+    CHECK(window.clears_before_peers(path, edges, peers));
+
+    SECTION("a rival already at the entry has no spare window") {
+        peers[0] = {graph.find_node("n051").value(), 0};
+        CHECK_FALSE(window.clears_before_peers(path, edges, peers));
+    }
+    SECTION("a third robot close to the route also prevents early passage") {
+        const std::array three_way{peers[0], GrantWindow::PeerApproach{graph.find_node("n008").value(), 0}};
+        CHECK_FALSE(window.clears_before_peers(path, edges, three_way));
+    }
+    SECTION("a parked robot at the exit still blocks the grant") {
+        const auto parked = std::ranges::find(occupants, "amr-03", &TrafficOccupant::robot);
+        REQUIRE(parked != occupants.end());
+        parked->node = "n057";
+        parked->pose.reset();
+        CHECK_FALSE(FixedRouteGate{}.check(graph, occupants, held, wanted).granted);
+    }
+}
+
+TEST_CASE("v10 cannot stage at a contested point even when the approach has no hard reservation",
+          "[first-clear-passage][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_first_clear_passage.json";
+    std::ifstream input(file);
+    REQUIRE(input.is_open());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const GrantWindow window(graph, saved.at("map").at("speed").get<double>());
+    const auto& frame = saved.at("staging");
+    auto wanted = frame.at("wanted").get<ProtectedRoute>();
+    const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    const auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto own = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    REQUIRE(own != held.end());
+    wanted.nodes.resize(own->nodes.size() + 3);
+    wanted.edges.resize(wanted.nodes.size() - 1);
+    const auto path = std::span(wanted.nodes).last(4);
+    REQUIRE(graph.nodes[path.front()].id == "n071");
+    REQUIRE(graph.nodes[path.back()].id == "n083");
+    CHECK(FixedRouteGate{}.check(graph, occupants, held, wanted).granted);
+    CHECK(window.stage_before_group(path.first(1), path, 3, 3, [&](std::size_t i) {
+        return frame.at("can_wait").at(std::to_string(path[i])).get<bool>();
+    }) == 0);
 }
 
 TEST_CASE("v10 replay compares a short wait with the recorded detour", "[short-detour-wait][short-detour-replay]") {

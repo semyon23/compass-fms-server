@@ -4,6 +4,7 @@
 
 #include <bitset>
 #include <functional>
+#include <utility>
 
 namespace traffic {
 
@@ -86,11 +87,11 @@ public:
         const std::function<bool(std::size_t)>& opposing_edge,
         const std::function<bool(std::size_t)>& safe_exit) const;
 
-    // Уступающий может подъехать на один узел к свободной развилке до общего пути.
-    // before_conflict — число рёбер перед первым узлом маршрута победителя.
-    bool can_stage_before_group(std::span<const std::uint32_t> issued,
+    // Уступающий может приблизиться до первого перекрёстка и до общего пути.
+    // before_conflict — число разрешённых рёбер до конфликта.
+    std::size_t stage_before_group(std::span<const std::uint32_t> issued,
         std::span<const std::uint32_t> path, std::size_t clear, std::size_t before_conflict,
-        const std::function<bool(std::uint32_t)>& can_hold) const;
+        const std::function<bool(std::size_t)>& can_hold) const;
 
     // end уже ограничен свободным участком. Ноль оставляет робота на старте.
     static std::size_t last_usable_stop(std::size_t end, const std::function<bool(std::size_t)>& can_stop);
@@ -106,6 +107,16 @@ public:
                                            bool base_requested) const;
 
     bool clears_before_arrival(std::span<const std::uint32_t> edges, Time peer_arrival) const;
+
+    struct PeerApproach {
+        std::uint32_t base_end;
+        Time to_base_end;
+    };
+
+    // Проверяем самый ранний приезд по любому направленному пути после
+    // текущей base каждого соседа. Резервы по этому прогнозу не освобождаем.
+    bool clears_before_peers(std::span<const std::uint32_t> path,
+        std::span<const std::uint32_t> edges, std::span<const PeerApproach> peers) const;
 
     // На конце проезда учитываем встречную заявку и на следующем ребре за границей выдачи.
     template<class Shared>
@@ -139,6 +150,7 @@ private:
     static constexpr Time target = 15'000;
     std::vector<Time> durations_;
     std::vector<std::vector<std::uint32_t>> outgoing_;
+    std::vector<std::vector<std::pair<std::uint32_t, Time>>> incoming_time_;
     std::vector<bool> corridor_nodes_;
     std::vector<bool> single_access_nodes_;
     std::vector<bool> junctions_;

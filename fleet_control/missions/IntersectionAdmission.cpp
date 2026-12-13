@@ -9,6 +9,7 @@
 #include <cmath>
 #include <format>
 #include <ranges>
+#include <set>
 #include <utility>
 #include <google/protobuf/util/time_util.h>
 #include <spdlog/spdlog.h>
@@ -397,6 +398,72 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     if (detour)
         result.peer = GroupPassage::PeerGrant{winner.candidate, proposed(winner, granted), passage->shared};
     return result;
+}
+
+std::optional<MissionRunner::GroupPassage> MissionRunner::early_passage(
+    const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
+    const traffic::IntersectionApproach& route, std::size_t clear, const traffic::TrafficPassages& passages,
+    const OpposingRequests& opposing, const std::function<bool(std::size_t)>& safe_stop, std::int64_t now) {
+    const auto& mission = *candidate.mission;
+    const auto& window = planner.grant_window;
+    const auto limit = std::min(clear, traffic::GrantWindow::intersection_lookahead);
+    traffic::GrantWindow::PassageEdges shared;
+    const auto owners = [&](std::size_t i) {
+        return passages.other_owners(graph.map_id, graph.nodes[route.nodes[i]].id, mission.robot_id);
+    };
+    const auto against = [&](std::size_t i) {
+        return opposing_lane(opposing, graph.map_id, graph.nodes[route.nodes[i]].id,
+                             graph.nodes[route.nodes[i + 1]].id, mission.robot_id);
+    };
+    for (std::size_t i = 0; i < limit; ++i) {
+        const auto next = owners(i + 1);
+        shared.set(i, !next || !next->front().empty() || !next->back().empty() || against(i).shared);
+    }
+
+    const auto exit = window.shared_exit(route.nodes, limit, shared, [&](std::size_t end) {
+        const auto there = owners(end);
+        return there && there->front().empty() && there->back().empty() && safe_stop(end);
+    });
+    if (!exit || (exit < route.edges.size() && against(exit).shared)) return std::nullopt;
+
+    // Собираем владельцев только у выбранного проезда. Встречная заявка
+    // будущего шага может быть в индексе до появления в текущем маршруте.
+    std::set<std::string_view> robots;
+    for (std::size_t i = 0; i < exit; ++i) {
+        const auto next = owners(i + 1);
+        if (!next) return std::nullopt;
+        for (auto robot : *next) if (!robot.empty()) robots.insert(robot);
+        const auto lane = against(i);
+        if (!lane.shared) continue;
+        if (!lane.peer) return std::nullopt;
+        robots.insert(lane.peer->mission->robot_id);
+    }
+    if (robots.empty() || robots.size() >= traffic::max_passage_group) return std::nullopt;
+
+    std::vector<traffic::GrantWindow::PeerApproach> peers;
+    for (auto robot : robots) {
+        const auto entry = traffic_routes_.find(std::string(robot));
+        if (entry == traffic_routes_.end()) return std::nullopt;
+        const auto& base = entry->second;
+        const auto* status = traffic_availability_->live_status(base.robot, mission_stream_instance_);
+        if (!status || status->paused() || status->safety().field_violation() ||
+            status->safety().emergency_stop() != fms::v1::EMERGENCY_STOP_NONE ||
+            base.reached >= base.edges.size()) return std::nullopt;
+        constexpr auto age_limit = traffic::DetourTiming::state_interval;
+        const auto motion = detour_observation(graph, base, planner.forecast, now, age_limit).progress;
+        if (!motion) return std::nullopt;
+        const auto remaining = std::span(base.edges).subspan(base.reached);
+        const auto arrival = window.confirmed_approach_time(remaining, *motion, age_limit);
+        if (!arrival || *arrival == 0) return std::nullopt;
+        // Убираем запас от округления длительностей вверх. Соседа считаем
+        // способным выбрать самый быстрый путь сразу после конца base.
+        peers.push_back({base.nodes.back(), std::max<traffic::Time>(0,
+            *arrival - static_cast<traffic::Time>(remaining.size() + 1))});
+    }
+    if (!window.clears_before_peers(route.nodes.first(exit + 1), route.edges.first(exit), peers))
+        return std::nullopt;
+    for (auto i = exit; i < shared.size(); ++i) shared.reset(i);
+    return GroupPassage{true, exit, mission.robot_id, shared};
 }
 
 bool MissionRunner::clears_before_next_step(const Graph& graph, const traffic::TimedDetourPlanner& planner,

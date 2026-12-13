@@ -295,6 +295,10 @@ private:
         std::span<const traffic::TrafficOccupant> occupants,
         std::span<const traffic::ProtectedRoute> held, std::int64_t now,
         const routing::Route* detour = nullptr, std::size_t detour_clear = 0);
+    std::optional<GroupPassage> early_passage(
+        const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
+        const traffic::IntersectionApproach& route, std::size_t clear, const traffic::TrafficPassages& passages,
+        const OpposingRequests& opposing, const std::function<bool(std::size_t)>& safe_stop, std::int64_t now);
     bool clears_before_next_step(const Graph& graph, const traffic::TimedDetourPlanner& planner,
                                  const GrantCandidate& peer, std::span<const std::uint32_t> edges,
                                  std::int64_t now) const;
