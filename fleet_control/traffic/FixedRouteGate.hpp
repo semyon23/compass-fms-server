@@ -64,6 +64,7 @@ namespace traffic {
     struct DetourStateReview {
         Time state_at_ms;
         std::chrono::steady_clock::time_point until;
+        bool awaiting_extension = false;
     };
 
     struct DetourWait {
@@ -79,6 +80,8 @@ namespace traffic {
         bool confirmed_exit = false;  // Единый срок короткого ожидания на этой границе base.
         // Запись остаётся до следующей выдачи, чтобы не открыть новое окно на той же границе.
         std::optional<DetourStateReview> review{};
+        // Верхняя граница, рассчитанная при первом сравнении с дорогим объездом.
+        std::optional<std::chrono::steady_clock::time_point> continuation_deadline{};
     };
 
     struct GateResult {
@@ -133,6 +136,8 @@ namespace traffic {
         std::size_t confirmed_exit_edges = 0;
         // Свежий State на узле подтверждает base, движение ещё не началось.
         std::optional<Time> departure_state_ms{};
+        // Робот подтвердил прибытие на границу и ожидает продолжения base.
+        std::optional<Time> boundary_state_ms{};
     };
 
     struct TransitClearance {

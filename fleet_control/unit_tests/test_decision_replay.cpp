@@ -66,9 +66,12 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         if (w.contains("blocker_order")) wait->blocker_order = w.at("blocker_order").get<DetourOrder>();
         if (w.contains("timed_path")) w.at("timed_path").get_to(wait->timed_path);
         wait->confirmed_exit = w.value("confirmed_exit", false);
+        if (w.contains("continuation_left_ms"))
+            wait->continuation_deadline = tick + std::chrono::milliseconds(w.at("continuation_left_ms").get<Time>());
         if (const auto review = w.find("review"); review != w.end()) {
             wait->review = DetourStateReview{review->at("state_at_ms").get<Time>(),
-                tick + std::chrono::milliseconds(review->at("left_ms").get<Time>())};
+                tick + std::chrono::milliseconds(review->at("left_ms").get<Time>()),
+                review->value("awaiting_extension", false)};
         }
     }
     const auto observe = [&](const ProtectedRoute& peer) {
@@ -78,6 +81,7 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         if (o.contains("moving_order")) value.moving_order = o.at("moving_order").get<DetourOrder>();
         value.confirmed_exit_edges = o.value("confirmed_exit_edges", std::size_t{0});
         if (o.contains("departure_state_ms")) value.departure_state_ms = o.at("departure_state_ms").get<Time>();
+        if (o.contains("boundary_state_ms")) value.boundary_state_ms = o.at("boundary_state_ms").get<Time>();
         return value;
     };
     const auto can_wait = [&](std::uint32_t node) {
@@ -140,7 +144,12 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         actual = FixedRouteGate{}.check(graph, occupants, held, prefix);
         REQUIRE(actual.granted);
     }
-    REQUIRE(replay::gate_record(actual, tick).dump() == frame.at("gate").dump());
+    auto actual_record = replay::gate_record(actual, tick);
+    // В ранних журналах есть основной дедлайн, а общий предел продолжения
+    // ожидания ещё не записывался. Остальные поля сравниваем по-прежнему.
+    if (actual.wait && !frame.at("gate").at("wait").contains("continuation_left_ms"))
+        actual_record["wait"].erase("continuation_left_ms");
+    REQUIRE(actual_record.dump() == frame.at("gate").dump());
     if (frame.value("wait_for_transit_yield", false)) return actual;
 
     const bool has_window = actual.granted && actual.released_nodes > old;
@@ -1117,6 +1126,133 @@ TEST_CASE("v10 waits for the confirmed exit when reversing would take much longe
         const auto fresh_decision = replay_frame(graph, router, planner, later, false);
         CHECK_FALSE(fresh_decision.wait);
         REQUIRE(fresh_decision.detour);
+    }
+}
+
+TEST_CASE("v10 allows one confirmation window when the same blocker reaches its base end",
+          "[detour-exit-continuation][decision-replay]") {
+    const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    std::ifstream map_input(fixtures / "v10_opposing_exit.json");
+    std::ifstream input(fixtures / "v10_reverse_handoff.json");
+    REQUIRE(map_input.good());
+    REQUIRE(input.good());
+    const auto map = json::parse(map_input).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    const auto saved = json::parse(input);
+    const auto plan = [&](const json& frame) {
+        return replay_frame(graph, router, planner, frame, false);
+    };
+    const auto first = plan(saved.at("initial"));
+    REQUIRE(first.wait);
+    CHECK(first.blocking_robot == "amr-04");
+    REQUIRE(first.wait->continuation_deadline);
+
+    const auto set_wait = [](json& frame, const DetourWait& wait, Time age) {
+        frame["prior_wait"] = replay::wait_record(&wait, Clock::time_point{} + std::chrono::milliseconds(age));
+    };
+    auto arrival = saved.at("boundary");
+    const auto elapsed = arrival.at("at_ms").get<Time>() - saved.at("initial").at("at_ms").get<Time>();
+    set_wait(arrival, *first.wait, elapsed);
+    const auto review = plan(arrival);
+    REQUIRE(review.wait);
+    CHECK_FALSE(review.detour);
+    CHECK_FALSE(review.granted);
+    CHECK(review.blocking_robot == first.blocking_robot);
+    REQUIRE(review.wait->review);
+    CHECK(review.wait->review->awaiting_extension);
+    CHECK(review.wait->review->until == Clock::time_point{} + std::chrono::seconds(1));
+    CHECK(review.wait->until + std::chrono::milliseconds(elapsed) == *first.wait->continuation_deadline);
+
+    SECTION("duplicate or missing State cannot extend the confirmation window") {
+        set_wait(arrival, *review.wait, 200);
+        const auto repeated = plan(arrival);
+        REQUIRE(repeated.wait);
+        REQUIRE(repeated.wait->review);
+        CHECK(repeated.wait->review->until + std::chrono::milliseconds(200) == review.wait->review->until);
+        set_wait(arrival, *review.wait, 1'000);
+        const auto expired = plan(arrival);
+        CHECK_FALSE(expired.wait);
+        REQUIRE(expired.detour);
+    }
+    const auto motion_frame = [&] {
+        auto motion = saved.at("motion");
+        const auto since_arrival = motion.at("at_ms").get<Time>() - arrival.at("at_ms").get<Time>();
+        set_wait(motion, *review.wait, since_arrival);
+        return motion;
+    };
+    const auto clear_distant_detour = [](json& frame) {
+        // Оставляем того, кто ждёт, и владельца выезда, открывая дальний объезд.
+        for (auto field : {"held", "occupants"}) {
+            std::erase_if(frame.at(field).get_ref<json::array_t&>(), [](const auto& peer) {
+                return peer.at("robot") != "amr-04" && peer.at("robot") != "amr-06";
+            });
+        }
+    };
+    SECTION("the recorded extension leaves only the original approach and then opens the route") {
+        const auto motion = motion_frame();
+        const auto continuing = plan(motion);
+        CHECK_FALSE(continuing.detour);
+        REQUIRE(continuing.granted);
+        CHECK(continuing.released_nodes == 5); // Подъезд до n081, без въезда в n082.
+
+        auto cleared = saved.at("clear");
+        set_wait(cleared, *review.wait, cleared.at("at_ms").get<Time>() - arrival.at("at_ms").get<Time>());
+        const auto direct = plan(cleared);
+        REQUIRE(direct.granted);
+        CHECK_FALSE(direct.wait);
+        CHECK_FALSE(direct.detour);
+        CHECK(direct.released_nodes == cleared.at("wanted").at("nodes").size());
+    }
+
+    SECTION("a confirmed new base continues under the original limit when the detour stays open") {
+        auto motion = motion_frame();
+        clear_distant_detour(motion);
+        const auto continuing = plan(motion);
+        REQUIRE(continuing.wait);
+        CHECK_FALSE(continuing.granted);
+        CHECK(continuing.wait->blocker_order == DetourOrder{10, 2});
+        const auto since_arrival = std::chrono::milliseconds(
+            motion.at("at_ms").get<Time>() - arrival.at("at_ms").get<Time>());
+        CHECK(continuing.wait->until + since_arrival == review.wait->until);
+
+        motion["observations"]["amr-04"] = {{"fresh", false}, {"progress", nullptr}};
+        set_wait(motion, *continuing.wait, 200);
+        const auto stopped = plan(motion);
+        CHECK_FALSE(stopped.wait);
+        REQUIRE(stopped.detour);
+    }
+    SECTION("an arrival without the corresponding State does not start the window") {
+        arrival["observations"]["amr-04"].erase("boundary_state_ms");
+        const auto unconfirmed = plan(arrival);
+        CHECK_FALSE(unconfirmed.wait);
+        REQUIRE(unconfirmed.detour);
+    }
+    SECTION("a locally reserved extension still waits for the robot to confirm it") {
+        arrival["held"] = saved.at("motion").at("held");
+        clear_distant_detour(arrival);
+        const auto reserved = plan(arrival);
+        REQUIRE(reserved.wait);
+        REQUIRE(reserved.wait->review);
+        CHECK(reserved.wait->review->until == review.wait->review->until);
+        CHECK_FALSE(reserved.granted);
+    }
+    SECTION("arrival on a different step does not extend the earlier wait") {
+        for (auto& owner : arrival.at("held")) {
+            if (owner.at("robot") == "amr-04") owner["key"] = "next-step";
+        }
+        const auto other_step = plan(arrival);
+        CHECK_FALSE(other_step.wait);
+        REQUIRE(other_step.detour);
+    }
+    SECTION("a new owner after the original deadline still selects the recorded detour") {
+        const auto late = saved.at("expired_other_owner");
+        const auto detour = plan(late);
+        CHECK_FALSE(detour.wait);
+        REQUIRE(detour.detour);
+        CHECK(detour.detour->edges == late.at("gate").at("detour").at("edges").get<std::vector<std::uint32_t>>());
     }
 }
 

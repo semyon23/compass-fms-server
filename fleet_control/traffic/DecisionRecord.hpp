@@ -51,6 +51,7 @@ inline json observation(const DetourObservation& o) {
     if (o.moving_order) record["moving_order"] = *o.moving_order;
     if (o.confirmed_exit_edges) record["confirmed_exit_edges"] = o.confirmed_exit_edges;
     if (o.departure_state_ms) record["departure_state_ms"] = *o.departure_state_ms;
+    if (o.boundary_state_ms) record["boundary_state_ms"] = *o.boundary_state_ms;
     return record;
 }
 
@@ -63,9 +64,14 @@ inline json wait_record(const DetourWait* w, Clock::time_point tick) {
     if (w->blocker_order) record["blocker_order"] = *w->blocker_order;
     if (!w->timed_path.empty()) record["timed_path"] = w->timed_path;
     if (w->confirmed_exit) record["confirmed_exit"] = true;
+    if (w->continuation_deadline) {
+        record["continuation_left_ms"] =
+            std::chrono::ceil<std::chrono::milliseconds>(*w->continuation_deadline - tick).count();
+    }
     if (w->review) {
         const auto review_left = std::chrono::ceil<std::chrono::milliseconds>(w->review->until - tick);
         record["review"] = {{"state_at_ms", w->review->state_at_ms}, {"left_ms", review_left.count()}};
+        if (w->review->awaiting_extension) record["review"]["awaiting_extension"] = true;
     }
     return record;
 }

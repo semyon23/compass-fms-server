@@ -1656,7 +1656,7 @@ traffic::DetourObservation MissionRunner::detour_observation(
     const traffic::TrafficForecast& forecast, std::int64_t wall_now,
     traffic::Time max_sample_age) const {
     if (base.map != graph.map_id || base.version != graph.version ||
-        base.reached >= base.edges.size()) return {};
+        base.reached >= base.nodes.size()) return {};
     const auto* robot = traffic_availability_->live_status(base.robot, mission_stream_instance_);
     if (!robot || !robot->localized() || !robot->has_pose() ||
         robot->pose().map_id() != graph.map_id) return {};
@@ -1679,11 +1679,27 @@ traffic::DetourObservation MissionRunner::detour_observation(
     const auto sequence = robot->observed_order().node_sequence();
     const auto reached = sequence / 2;
     const auto revision = progress.confirmed_revision();
-    if (progress.revision() != revision || !progress.update_rejected().empty() ||
-        progress.released_nodes() > base.nodes.size() || progress.released_nodes() <= reached + 1 ||
+    if (!progress.update_rejected().empty() ||
+        progress.released_nodes() > base.nodes.size() || progress.released_nodes() <= reached ||
         sequence % 2 != 0 || reached < base.reached ||
         robot->last_node_id() != graph.nodes[base.nodes[reached]].id ||
         !recovery_assessment::matches_order(*robot, mission->id, step, revision)) return {};
+
+    const bool at_reported_node = reached == base.reached && progress.last_node_index() == reached &&
+        progress.last_node_id() == robot->last_node_id();
+    const auto healthy_stop = [&] {
+        return age <= traffic::DetourTiming::max_state_review && !robot->paused() &&
+            !robot->safety().field_violation() && robot->safety().emergency_stop() == fms1::EMERGENCY_STOP_NONE &&
+            stopped_on_node(*robot, graph, progress.last_node_id()) &&
+            std::ranges::none_of(robot->errors(), [](const auto& error) {
+                return error.level() == fms1::ERROR_LEVEL_CRITICAL || error.level() == fms1::ERROR_LEVEL_FATAL;
+            });
+    };
+    // Ещё один локальный резерв может уже появиться. Для прибытия
+    // достаточно State с последней подтверждённой ревизией.
+    if (at_reported_node && progress.waiting_for_release() && healthy_stop())
+        return {.boundary_state_ms = *sample};
+    if (progress.revision() != revision || progress.released_nodes() == reached + 1) return {};
 
     traffic::DetourObservation observation{};
     if (robot->driving() && !robot->paused()) {
@@ -1692,18 +1708,10 @@ traffic::DetourObservation MissionRunner::detour_observation(
     }
     // Учитываем только подтверждённую часть base. Свежий state может
     // подтвердить выезд ещё до того, как робот начнёт движение.
-    if (reached != base.reached ||
-        progress.last_node_index() != reached || progress.last_node_id() != robot->last_node_id() ||
-        progress.waiting_for_release()) return observation;
+    if (!at_reported_node || progress.waiting_for_release()) return observation;
     if (robot->driving() || age <= traffic::DetourTiming::limits.max_sample_age)
         observation.confirmed_exit_edges = progress.released_nodes() - reached - 1;
-    if (observation.confirmed_exit_edges && age <= traffic::DetourTiming::max_state_review &&
-        !robot->paused() && !robot->safety().field_violation() &&
-        robot->safety().emergency_stop() == fms1::EMERGENCY_STOP_NONE &&
-        stopped_on_node(*robot, graph, progress.last_node_id()) &&
-        std::ranges::none_of(robot->errors(), [](const auto& error) {
-            return error.level() == fms1::ERROR_LEVEL_CRITICAL || error.level() == fms1::ERROR_LEVEL_FATAL;
-        })) observation.departure_state_ms = *sample;
+    if (observation.confirmed_exit_edges && healthy_stop()) observation.departure_state_ms = *sample;
     if (!observation.fresh) return observation;
 
     // Новый прогноз требует подтверждённого движения по текущему заказу.
