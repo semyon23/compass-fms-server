@@ -836,6 +836,99 @@ TEST_CASE("v10 replay compares a short wait with the recorded detour", "[short-d
     }
 }
 
+TEST_CASE("v10 waits for the confirmed exit when reversing would take much longer",
+          "[expensive-detour-wait][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_expensive_detour_wait.json";
+    std::ifstream input(file);
+    REQUIRE(input.is_open());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto frame = saved.at("at_n080");
+
+    // У №10 подтверждён выезд из n081. Ожидание и прямой остаток
+    // выгоднее разворота на 100,5 с. Сохраняем текущую границу base.
+    const auto decision = replay_frame(graph, router, planner, frame, false);
+    REQUIRE(decision.wait);
+    CHECK(decision.wait->blocker == "amr-01");
+    CHECK(decision.wait->until == Clock::time_point{} + std::chrono::seconds(30));
+    CHECK_FALSE(decision.granted);
+    CHECK_FALSE(decision.detour);
+
+    SECTION("the next planning cycle consumes the same deadline") {
+        const auto elapsed = std::chrono::seconds(5);
+        frame["prior_wait"] = replay::wait_record(&*decision.wait, Clock::time_point{} + elapsed);
+        auto& blocker = frame["observations"]["amr-01"];
+        blocker["fresh"] = false;
+        blocker["progress"] = nullptr;
+        const auto next = replay_frame(graph, router, planner, frame, false);
+        REQUIRE(next.wait);
+        CHECK(next.wait->until == Clock::time_point{} + std::chrono::seconds(25));
+    }
+
+    SECTION("the blocker stops before clearing the released lane") {
+        frame["prior_wait"] = replay::wait_record(&*decision.wait, Clock::time_point{} + std::chrono::seconds(1));
+        frame["observations"]["amr-01"] = {{"fresh", false}, {"progress", nullptr}};
+        const auto stopped = replay_frame(graph, router, planner, frame, false);
+        CHECK_FALSE(stopped.wait);
+        REQUIRE(stopped.detour);
+    }
+
+    SECTION("the deadline expires on the same boundary") {
+        frame["prior_wait"] = replay::wait_record(&*decision.wait, decision.wait->until);
+        const auto expired = replay_frame(graph, router, planner, frame, false);
+        CHECK_FALSE(expired.wait);
+        REQUIRE(expired.detour);
+    }
+
+    SECTION("the blocker has permission to stop at n081 but has not confirmed the exit") {
+        auto& blocker = frame["observations"]["amr-01"];
+        blocker["confirmed_exit_edges"] = 4;
+        blocker["progress"]["confirmed_edges"] = 4;
+        const auto unconfirmed = replay_frame(graph, router, planner, frame, false);
+        CHECK_FALSE(unconfirmed.wait);
+        REQUIRE(unconfirmed.detour);
+    }
+
+    SECTION("waiting at the boundary would obstruct the blocker's exit") {
+        for (auto& robot : frame["occupants"]) {
+            if (robot.at("robot") == "amr-02") robot["radius"] = 2.1;
+        }
+        const auto obstructed = replay_frame(graph, router, planner, frame, false);
+        CHECK_FALSE(obstructed.wait);
+    }
+
+    SECTION("a ready opposing robot would still block the direct route") {
+        const auto wanted = frame.at("wanted").get<ProtectedRoute>();
+        const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+        const auto current = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+        REQUIRE(current != held.end());
+        frame["ready_opposing"] = json::array({
+            {{"path", std::vector(wanted.nodes.begin() + current->edges.size(), wanted.nodes.end())}, {"queued", true}},
+            {{"path", frame.at("gate").at("detour").at("nodes")}, {"queued", false}}
+        });
+        const auto opposing = replay_frame(graph, router, planner, frame, false);
+        CHECK_FALSE(opposing.wait);
+        REQUIRE(opposing.detour);
+    }
+
+    SECTION("the alternative at n017 is faster than waiting for its own blocker") {
+        auto later = saved.at("at_n017");
+        const auto detour = replay_frame(graph, router, planner, later, false);
+        CHECK_FALSE(detour.wait);
+        REQUIRE(detour.detour);
+        CHECK(detour.detour->edges == later.at("gate").at("detour").at("edges").get<std::vector<std::uint32_t>>());
+
+        // Даже при новом расчёте без старого дедлайна ожидание здесь проигрывает.
+        later["prior_wait"] = nullptr;
+        const auto fresh_decision = replay_frame(graph, router, planner, later, false);
+        CHECK_FALSE(fresh_decision.wait);
+        REQUIRE(fresh_decision.detour);
+    }
+}
+
 TEST_CASE("v10 waits for the recorded departure State before reversing at n024", "[detour-state-review][decision-replay]") {
     const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_detour_state_review.json";
     std::ifstream input(file);
