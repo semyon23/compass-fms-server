@@ -582,12 +582,21 @@ TEST_CASE("The last edge of base can roll into an uncontested junction", "[rolli
         CHECK(window.rolling_junction_end(base, path, 4, safe, uncontested) == 0);
     }
 
-    SECTION("a longer issued route and a reached boundary use the usual rule") {
+    SECTION("use the usual rule before entering the previous junction or at the boundary") {
         constexpr std::array longer_base{6U, 0U, 1U};
         const auto reached = std::span(base).last(1);
         CHECK(window.rolling_junction_end(longer_base, path, 4, safe, uncontested) == 0);
         CHECK(window.rolling_junction_end(reached, path, 4, safe, uncontested) == 0);
         CHECK(window.junction_end(reached, path, 4, true, safe) == 2);
+    }
+
+    SECTION("keep the limit when another junction remains in the issued base") {
+        // Теперь B и A — два перекрёстка в выданном B–A–P. Ждём State из A.
+        g.edges.push_back({"CB",7,6,1});
+        const GrantWindow two_junctions(g, 1.0);
+        constexpr std::array issued{6U, 0U, 1U};
+        REQUIRE(two_junctions.is_junction(issued.front()));
+        CHECK(two_junctions.rolling_junction_end(issued, path, 4, safe, uncontested) == 0);
     }
 }
 
@@ -665,7 +674,7 @@ TEST_CASE("Grant renewal includes position on the issued edge", "[rolling-base]"
 TEST_CASE("A moving robot can renew from the last released edge without asking", "[last-edge-base]") {
     Graph g;
     g.nodes.resize(3);
-    g.edges = {{"AB", 0, 1, 4}, {"BC", 1, 2, 12}};
+    g.edges = {{"AB", 0, 1, 4}, {"BC", 1, 2, 12}, {"BC-short", 1, 2, 1}};
     const GrantWindow window(g, 1.0);
     constexpr std::array issued{0U, 1U};
     const auto edges = std::span(issued);
@@ -673,9 +682,12 @@ TEST_CASE("A moving robot can renew from the last released edge without asking",
     // B подтверждён в state. Для бюджета считаем всё ребро B–C.
     CHECK(window.state_renewal_time(edges.last(1), false) == 12'000);
 
-    // Пока до границы два ребра, ранняя выдача требует явного запроса.
+    // Длинный остаток требует явного запроса. Для короткого остатка
+    // достаточно обычного State, даже если впереди два ребра.
     CHECK_FALSE(window.state_renewal_time(edges, false));
     CHECK(window.state_renewal_time(edges, true) == 16'000);
+    constexpr std::array short_approach{0U, 2U};
+    CHECK(window.state_renewal_time(short_approach, false) == GrantWindow::renew_before);
 
     // Робот у границы обрабатывается обычной веткой продления из остановки.
     CHECK_FALSE(window.state_renewal_time(edges.last(0), false));

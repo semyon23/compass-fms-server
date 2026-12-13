@@ -106,10 +106,13 @@ std::size_t GrantWindow::rolling_junction_end(std::span<const std::uint32_t> iss
     std::span<const std::uint32_t> path, std::size_t clear,
     const std::function<bool(std::size_t)>& safe_stop,
     const std::function<bool(std::size_t)>& uncontested) const {
-    if (issued.size() != 2 || path.size() < 2 || !is_junction(issued.front()) ||
-        is_junction(issued.back()) || !is_junction(path[1])) return 0;
+    if (issued.size() < 2 || path.size() < 2 || !is_junction(issued.front()) ||
+        !is_junction(path[1])) return 0;
+    // В действующей base остаётся одно пересечение, подтверждённое State.
+    // Пока впереди ещё одно выданное пересечение, следующую выдачу не наращиваем.
+    if (std::ranges::any_of(issued.subspan(1), [this](auto node) { return is_junction(node); })) return 0;
 
-    // Считаем границу от подхода. Предыдущее пересечение и ребро остаются в резерве.
+    // Считаем границу от подхода. Весь ранее выданный участок остаётся в резерве.
     // Требуем точку за перекрёстком даже при завершении шага.
     const auto end = junction_end(issued.last(1), path, std::min(clear, intersection_lookahead),
                                   false, safe_stop);
@@ -195,10 +198,13 @@ std::optional<Time> GrantWindow::confirmed_approach_time(std::span<const std::ui
 
 std::optional<Time> GrantWindow::state_renewal_time(std::span<const std::uint32_t> edges,
                                                    bool base_requested) const {
-    if (edges.empty() || (!base_requested && edges.size() != 1)) return std::nullopt;
+    if (edges.empty()) return std::nullopt;
 
-    // Берём полную длину выданного остатка для ограничения размера новой выдачи.
-    return remaining_time(edges, {.observed_at = 0, .remaining_fraction = 1.0});
+    // Берём полную длину рёбер от последнего узла в State. Расчёт определяет
+    // момент проверки и размер выдачи. Защиту снимает подтверждённый прогресс.
+    const auto remaining = remaining_time(edges, {.observed_at = 0, .remaining_fraction = 1.0});
+    if (!base_requested && edges.size() > 1 && remaining > renew_before) return std::nullopt;
+    return remaining;
 }
 
 bool GrantWindow::clears_before_arrival(std::span<const std::uint32_t> edges, Time peer_arrival) const {

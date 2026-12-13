@@ -23,10 +23,14 @@ bool MissionRunner::ready_to_cross(const Mission& mission, const Plan& plan, std
         progress.revision() != progress.confirmed_revision() || !progress.update_rejected().empty() ||
         progress.released_nodes() != base.nodes.size() || progress.last_node_index() != base.reached ||
         !recovery_assessment::matches_move(*robot, mission.id, step, progress)) return false;
-    // Учитываем только текущий заказ. На последнем ребре обычного state
-    // достаточно; явный запрос также позволяет проверить более длинный подход.
-    if (base.reached < base.edges.size())
-        return robot->driving() && (base.edges.size() - base.reached == 1 || progress.base_requested());
+    if (base.reached < base.edges.size()) {
+        // Используем только подтверждённый State текущего заказа. Один и тот же
+        // предел действует при выборе выдачи и при постановке её в журнал.
+        if (!robot->driving() || progress.waiting_for_release()) return false;
+        const auto* timed = maps_.timed_detour(mission.map_id);
+        return timed && timed->grant_window.state_renewal_time(
+            std::span(base.edges).subspan(base.reached), progress.base_requested()).has_value();
+    }
     return progress.waiting_for_release() || robot->driving() || stopped_on_node(*robot, graph, progress.last_node_id());
 }
 

@@ -63,7 +63,7 @@ public:
         std::span<const std::uint32_t> path, std::size_t clear, bool ends_step,
         const std::function<bool(std::size_t)>& safe_stop, const PassageEdges& shared = {}) const;
 
-    // Вызов после подтверждения движения на последнем ребре base. Проверяем
+    // Вызов после подтверждения движения от предыдущего перекрёстка. Проверяем
     // каждый индекс нового участка, включая подход и выход. Ноль оставляет base прежней.
     std::size_t rolling_junction_end(std::span<const std::uint32_t> issued,
         std::span<const std::uint32_t> path, std::size_t clear,
@@ -100,8 +100,8 @@ public:
     std::optional<Time> confirmed_approach_time(std::span<const std::uint32_t> edges,
                                                const ForecastProgress& progress, Time now) const;
 
-    // Рёбра от последнего узла в подтверждённом state движущегося робота.
-    // При отсутствии запроса рассматриваем только последнее ребро base.
+    // Рёбра от последнего узла в подтверждённом State движущегося робота.
+    // Без запроса достаточно последнего ребра или короткого остатка в пределах renew_before.
     std::optional<Time> state_renewal_time(std::span<const std::uint32_t> edges,
                                            bool base_requested) const;
 

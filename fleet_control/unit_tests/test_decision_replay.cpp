@@ -729,6 +729,50 @@ TEST_CASE("Replay keeps a moving approach when a peer claims the crossing",
     replay_frame(g, router, TimedDetourPlanner(g, 1), frame);
 }
 
+TEST_CASE("Replay renews a confirmed approach with two released edges",
+          "[rolling-junction][decision-replay]") {
+    const auto [long_approach, requested, exit_ready, peer_claim] = GENERATE(
+        table<bool, bool, bool, bool>({
+            {false, false, true, false},
+            {true,  false, true, false},
+            {true,  true,  true, false},
+            {false, false, false, false},
+            {true,  true,  false, false},
+            {false, false, true, true},
+            {true,  true,  true, true},
+        }));
+
+    Graph g;
+    g.map_id = "test";
+    g.version = 1;
+    g.nodes = {{"A"}, {"B"}, {"P"}, {"X"}, {"Q"}, {"Y"}, {"G"}, {"C"}, {"D"}};
+    // State подтверждает движение от A по выданному A–B–P. Продление
+    // включает X и выход Q. Следующее пересечение Y остаётся в horizon.
+    g.edges = {{"AB",0,1,long_approach ? 10.0 : 2.0}, {"BP",1,2,2},
+               {"PX",2,3,1}, {"XQ",3,4,1}, {"QY",4,5,1}, {"YG",5,6,1},
+               {"CA",7,0,1}, {"DA",8,0,1}, {"CX",7,3,1}, {"DY",8,5,1}};
+    g = read_map(replay::map_record(g, 1));
+    const ProtectedRoute base{"r", "m/s0", "test", 1, {0, 1, 2}, {0, 1}, 0};
+    const ProtectedRoute wanted{"r", "m/s0", "test", 1, {0, 1, 2, 3, 4, 5, 6}, {0, 1, 2, 3, 4, 5}, 0};
+    const TimedDetourPlanner planner(g, 1);
+    const auto remaining = planner.grant_window.state_renewal_time(base.edges, requested);
+    REQUIRE(remaining.has_value() == (!long_approach || requested));
+    if (!remaining) return;
+
+    // Проверяем ту же границу выдачи, что в журнале. Отклонённый выход
+    // или заявка другого робота на X оставляют прежнюю base до P.
+    json frame{{"wanted", wanted}, {"held", std::vector{base}},
+               {"occupants", std::vector<TrafficOccupant>{{"r", "test", "A", true, false}}},
+               {"router", false}, {"confirm", false}, {"prior_wait", nullptr},
+               {"base_request", requested}, {"stage_junction", true}, {"rolling_candidate", true},
+               {"can_wait", {{"2", true}, {"3", !peer_claim}, {"4", true}}}, {"parking", {{"2", exit_ready}}},
+               {"opposing", json::array()}, {"clears_future", false}, {"remaining", *remaining},
+               {"gate", replay::gate_record(GateResult{true, "", wanted.nodes.size()}, {})},
+               {"window_edges", exit_ready && !peer_claim ? 2 : 0}};
+    routing::Router router(g, 1);
+    replay_frame(g, router, planner, frame);
+}
+
 // Явный запуск по сохранённому control.log. Обычный прогон не требует файла.
 TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]") {
     const char* path = std::getenv("FMS_TRAFFIC_REPLAY_LOG");

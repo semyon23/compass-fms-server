@@ -1509,7 +1509,7 @@ bool MissionRunner::queue_extension(
     const auto issued = std::span(base.nodes).subspan(base.reached);
     // Для уже проверенного предложения считаем границу от конца base.
     // Маршрут в резерве и индекс достигнутого узла остаются прежними.
-    if (rolling_junction && (scope || issued.size() != 2)) return false;
+    if (rolling_junction && (scope || issued.size() < 2)) return false;
     const auto window_start = rolling_junction ? issued.last(1) : issued;
     auto limit = planner->grant_window.junction_end(window_start,
         tail, tail.size() - 1, terminal, [&](auto i) {
@@ -2906,11 +2906,11 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 } else {
                     boundary = window.junction_end(issued, next_nodes, clear, true, safe_stop);
                 }
-                const bool rolling_candidate = boundary == 0 && at_entry && issued.size() == 2 && !group &&
+                const bool rolling_candidate = boundary == 0 && at_entry && issued.size() > 1 && !group &&
                     !detour && !allowed.first_approach && ready_to_cross(*mission, plan, step, *graph, current);
                 if (rolling_candidate) {
-                    // Движение на последнем ребре подтверждено действующим заказом в state.
-                    // При любой чужой заявке оставляем обычную очередь на проезд.
+                    // Движение по выданному подходу подтверждено текущим State.
+                    // При чужой заявке на этот проезд оставляем обычную очередность.
                     const auto end = window.rolling_junction_end(issued, next_nodes, clear, safe_stop,
                         [&](std::size_t i) {
                             return can_wait(next_nodes[i]) && (i == 0 || !opposite(i - 1).shared);
