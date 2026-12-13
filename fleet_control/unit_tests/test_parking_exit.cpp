@@ -217,3 +217,48 @@ TEST_CASE("A shared visit can use a free departure around a blocked route", "[se
         CHECK(departure->nodes == expected);
     }
 }
+
+TEST_CASE("A shared point departure preserves access for two waiting robots", "[shared-point-clearance]") {
+    using namespace traffic;
+    enum Node : std::uint32_t { Point, Access, Stop, Busy, Goal, West, North };
+    enum Edge : std::uint32_t { Egress, Enter, Side, Onward, ToGoal, WestIn, NorthIn };
+    Graph graph{.map_id = "queue", .version = 1};
+    graph.nodes = {{"P", 0, -4}, {"J", 0, 0}, {"S", 4, 0}, {"B", 8, 0},
+                   {"G", 12, 0}, {"W", -4, 0}, {"N", 0, 4}};
+    for (std::uint32_t i = 0; i < graph.nodes.size(); ++i)
+        graph.node_index.emplace(graph.nodes[i].id, i);
+    graph.edges = {{"PJ", Point, Access, 4}, {"JP", Access, Point, 4},
+                   {"JS", Access, Stop, 4}, {"SB", Stop, Busy, 4}, {"BG", Busy, Goal, 4},
+                   {"WJ", West, Access, 4}, {"NJ", North, Access, 4}};
+    const std::vector<TrafficOccupant> fleet{
+        {"first", "queue", "P", true, true, 0.6}, {"late-west", "queue", "W", true, true, 0.6},
+        {"late-north", "queue", "N", true, true, 0.6}, {"blocker", "queue", "B", true, true, 0.6}};
+    std::map<std::string, ProtectedRoute> held;
+    for (const auto& robot : fleet)
+        held.emplace(robot.robot, ProtectedRoute{robot.robot, "test/0/s0", "queue", 1,
+                                                {graph.node_index.at(robot.node)}, {}, 0});
+    const ProtectedRoute planned{"first", "test/0/s1", "queue", 1,
+                                 {Point, Access, Stop, Busy, Goal}, {Egress, Side, Onward, ToGoal}, 0};
+    const std::array waiters{ParkingContinuation{West, Point, true, "late-west"},
+                             ParkingContinuation{North, Point, true, "late-north"}};
+    std::vector<std::uint32_t> parked;
+    bool expect_exit = true;
+
+    SECTION("both waiters retain a path to the common point") {}
+    SECTION("the projected body reaches into the only entrance") {
+        graph.nodes[Stop].x = 0.8;
+        // Ребро J–S свободно, но корпус в S перекроет въезд из W и N.
+        expect_exit = false;
+    }
+    SECTION("a permanent stop further ahead would trap the first robot") {
+        parked.push_back(Busy);
+        expect_exit = false;
+    }
+
+    routing::Router router(graph, 1);
+    const GrantWindow window(graph, 1);
+    const ServiceDepartureLimits limits{window, parked, waiters, [](auto node) { return node == Stop; }};
+    const auto departure = service_departure_route(graph, router, planned, Access, fleet, held, true, &limits);
+    REQUIRE(departure.has_value() == expect_exit);
+    if (departure) CHECK(departure->nodes == std::vector<std::uint32_t>{Point, Access, Stop});
+}

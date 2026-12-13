@@ -1,5 +1,6 @@
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/GroupPassage.hpp"
+#include "traffic/ParkingExit.hpp"
 #include "traffic/TransitYield.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -895,6 +896,67 @@ TEST_CASE("v10 cannot stage at a contested point even when the approach has no h
     CHECK(window.stage_before_group(path.first(1), path, 3, 3, [&](std::size_t i) {
         return frame.at("can_wait").at(std::to_string(path[i])).get<bool>();
     }) == 0);
+}
+
+TEST_CASE("v10 can leave the shared point before a distant reservation clears", "[shared-point-clearance]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_shared_point_departure.json";
+    std::ifstream input(file);
+    REQUIRE(input.is_open());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const auto planned = saved.at("planned").get<ProtectedRoute>();
+    auto occupants = saved.at("occupants").get<std::vector<TrafficOccupant>>();
+    std::map<std::string, ProtectedRoute> held;
+    for (auto base : saved.at("held").get<std::vector<ProtectedRoute>>()) {
+        const auto robot = base.robot;
+        held.emplace(robot, std::move(base));
+    }
+
+    const auto access = graph.find_node("n070");
+    const GrantWindow window(graph, speed);
+    const auto wait_at = graph.find_node("n069");
+    REQUIRE(access);
+    REQUIRE(wait_at);
+    bool can_hold = true;
+    bool expect_exit = true;
+    SECTION("the distant reserve at n012 allows a stop beyond n070") {}
+    SECTION("the only entrance is still protected by a different robot") {
+        const auto owner = std::ranges::find(occupants, "amr-01", &TrafficOccupant::robot);
+        REQUIRE(owner != occupants.end());
+        owner->node = "n070";
+        owner->pose.reset();
+        auto& base = held.at("amr-01");
+        base.nodes = {*access};
+        base.edges.clear();
+        base.reached = 0;
+        expect_exit = false;
+    }
+    SECTION("another robot has a claim on the only usable stop") {
+        can_hold = false;
+        expect_exit = false;
+    }
+    // №3 тоже ждёт n058. Проверяем его путь к точке из конца выданной base.
+    const std::array waiters{ParkingContinuation{held.at("amr-04").nodes.back(),
+                                                 planned.nodes.front(), true, "amr-04"}};
+    const ServiceDepartureLimits limits{window, {}, waiters, [&](auto node) { return can_hold && node == *wait_at; }};
+    const auto exit = service_departure_route(graph, router, planned, access, occupants, held, true, &limits);
+    REQUIRE(exit.has_value() == expect_exit);
+    if (exit) {
+        CHECK(exit->nodes == std::vector<std::uint32_t>{planned.nodes.front(), *access, *wait_at});
+
+        // После прибытия обычная выдача следующего шага тоже находит n069.
+        std::vector<ProtectedRoute> next_held;
+        for (const auto& [robot, base] : held)
+            if (robot != planned.robot) next_held.push_back(base);
+        next_held.push_back({planned.robot, planned.key, graph.map_id, graph.version,
+                             {planned.nodes.front()}, {}, 0});
+        const auto grant = FixedRouteGate{}.plan_extension(graph, occupants, next_held, planned,
+            limits.can_wait, nullptr, nullptr, false, &window, true, [](auto) { return false; });
+        CHECK(grant.granted);
+        CHECK(grant.released_nodes == exit->nodes.size());
+    }
 }
 
 TEST_CASE("v10 replay compares a short wait with the recorded detour", "[short-detour-wait][short-detour-replay]") {

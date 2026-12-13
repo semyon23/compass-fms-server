@@ -237,10 +237,30 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
             if (edge == graph->edge_index.end()) return unavailable();
             departure.edges.push_back(edge->second);
         }
-        // Здесь проверяем возможность выезда. Выдача начнётся на следующем шаге.
+        // Здесь доказываем возможность выезда. Резерв создаст следующий шаг
+        // после подтверждения State и повторной проверки обстановки.
         const bool allow_detour = can_replan_actions(mission.steps[next].actions);
+        const auto protection = planner && allow_detour
+            ? departure_protection(*graph, active, mission.robot_id) : DepartureProtection{};
+        std::optional<traffic::TrafficPassages> passages;
+        const auto can_wait = [&](std::uint32_t node) {
+            if (std::ranges::find(protection.goals, node) != protection.goals.end()) return false;
+            if (!passages) {
+                auto on_map = active;
+                std::erase_if(on_map, [&](auto* peer) { return peer->map_id != graph->map_id; });
+                if (std::ranges::any_of(on_map, [&](auto* peer) {
+                        return peer->state != "QUEUED" && !is_next(peer->id) && !plans_.contains(peer->id);
+                    })) return false;
+                passages.emplace(traffic_passages(on_map));
+            }
+            return passages->can_wait(graph->map_id, graph->nodes[node].id, mission.robot_id);
+        };
+        std::optional<traffic::ServiceDepartureLimits> limits;
+        if (planner && allow_detour)
+            limits.emplace(traffic::ServiceDepartureLimits{planner->grant_window, parked, protection.exits, can_wait});
         if (!traffic::service_departure_route(*graph, *router, departure, access, occupants,
-                                              traffic_routes_, allow_detour)) return unavailable();
+                                              traffic_routes_, allow_detour, limits ? &*limits : nullptr))
+            return unavailable();
     }
     if (const auto blocked = traffic::parking_blocks_exit(*router, position, parked, continuations)) {
         const auto& continuation = continuations[*blocked];
