@@ -206,6 +206,150 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
 }
 } // namespace
 
+TEST_CASE("v10 can clear n019 before the opposing robot arrives", "[opposing-approach-window][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_n019_approach.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    const TimedDetourPlanner planner(graph, speed);
+    const auto& window = planner.grant_window;
+    routing::Router router(graph, speed);
+    const FixedRouteGate gate;
+    const auto& frame = saved.at("frame");
+    // В исходном кадре физический проезд есть, а команда не получает ни одного ребра.
+    REQUIRE(replay_frame(graph, router, planner, frame).granted);
+    REQUIRE(frame.at("window_edges") == 0);
+
+    const auto wanted = frame.at("wanted").get<ProtectedRoute>();
+    auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    auto& leader = *std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    const auto& opponent = saved.at("opponent");
+    auto& peer = *std::ranges::find(held, opponent.at("robot").get<std::string>(), &ProtectedRoute::robot);
+    const auto anchor = leader.edges.size();
+    const auto path = std::span(wanted.nodes).subspan(anchor);
+    const auto edges = std::span(wanted.edges).subspan(anchor);
+    const auto ids = [&](auto nodes) {
+        std::vector<std::string> result;
+        for (auto node : nodes) result.push_back(graph.nodes[node].id);
+        return result;
+    };
+
+    const auto& sample = opponent.at("motion");
+    REQUIRE(sample.at("sequence") == 2 * peer.reached);
+    const auto age = sample.at("age_ms").get<Time>();
+    auto motion = planner.forecast.progress_at(graph, peer.edges, peer.reached,
+        {DetourTiming::now - age, sample.at("x").get<double>(),
+         sample.at("y").get<double>(), sample.at("theta").get<double>()}, 0.5);
+    REQUIRE(motion);
+    motion->confirmed_edges = sample.at("confirmed_edges").get<std::size_t>();
+    const auto peer_arrival = window.confirmed_approach_time(
+        std::span(peer.edges).subspan(peer.reached), *motion, DetourTiming::now);
+    REQUIRE(peer_arrival);
+    CHECK(*peer_arrival > window.remaining_time(edges, {0, 1.0}) + 3'000);
+
+    auto peer_wanted = peer;
+    for (const auto& part : opponent.at("plan")) {
+        if (part.at("seq").get<std::size_t>() <= 2 * peer.edges.size()) continue;
+        peer_wanted.nodes.push_back(graph.find_node(part.at("id").get<std::string>()).value());
+    }
+    const auto peer_edges = opponent.at("edges").get<std::vector<std::string>>();
+    for (const auto& id : std::span(peer_edges).subspan(peer.edges.size() - peer.reached)) {
+        peer_wanted.edges.push_back(graph.edge_index.at(id));
+    }
+    const auto peer_path = std::span(peer_wanted.nodes).subspan(peer.edges.size());
+    const auto shared = opposing_passage_edges(ids(path), ids(peer_path));
+    REQUIRE(shared[1]);
+    REQUIRE(shared[2]);
+    const std::array stopped{
+        StoppedPassage{path, {1, 0}, shared, true},
+        StoppedPassage{peer_path, {2, 0}, opposing_passage_edges(ids(peer_path), ids(path)), false},
+    };
+    const auto choose = [&](std::optional<Time> arrival) {
+        return plan_opposing_passage(window, {}, stopped, [&](std::size_t member, std::size_t stop) {
+            REQUIRE(member == 0);
+            auto prefix = wanted;
+            prefix.nodes.resize(anchor + stop + 1);
+            prefix.edges.resize(anchor + stop);
+            return std::ranges::find(peer_path, path[stop]) == peer_path.end() &&
+                gate.check(graph, occupants, held, prefix).granted;
+        }, OpposingApproachWindow{0, edges, arrival});
+    };
+    const auto state_at = [&](const ProtectedRoute& base, std::size_t index) {
+        auto& robot = *std::ranges::find(occupants, base.robot, &TrafficOccupant::robot);
+        const auto& position = graph.nodes[base.nodes[index]];
+        robot.node = position.id;
+        robot.pose->x = position.x;
+        robot.pose->y = position.y;
+        robot.pose->sequence = static_cast<std::uint32_t>(2 * index);
+    };
+
+    SECTION("the confirmed distance allows the full exit to n066") {
+        const auto first = choose(peer_arrival);
+        REQUIRE(first); // AMR 04 ещё едет к n041 по уже выданной base.
+        CHECK(first->member == 0);
+        REQUIRE(first->edges == 4);
+        CHECK(first->shared == shared);
+        CHECK(ids(path.first(first->edges + 1)) == std::vector<std::string>{"n042", "n019", "n085", "n012", "n066"});
+
+        // Проверка границы перед командой тоже видит всю общую полосу.
+        CHECK(window.junction_end(std::span(leader.nodes).subspan(leader.reached), path, first->edges,
+            true, [&](auto i) { return i == first->edges; }, first->shared) == first->edges);
+        leader = wanted;
+        peer.reached = peer.edges.size();
+        peer_wanted.reached = peer.reached;
+        state_at(peer, peer.reached);
+        CHECK_FALSE(gate.check(graph, occupants, held, peer_wanted).granted);
+
+        // Встречная заявка остаётся закрытой до актуального State за общим участком.
+        leader.reached = leader.edges.size();
+        CHECK_FALSE(gate.check(graph, occupants, held, peer_wanted).granted);
+        state_at(leader, leader.reached);
+        CHECK(gate.check(graph, occupants, held, peer_wanted).granted);
+    }
+
+    SECTION("the opposing robot already reached its boundary at n041") {
+        peer.reached = peer.edges.size();
+        peer_wanted.reached = peer.reached;
+        state_at(peer, peer.reached);
+        REQUIRE(gate.check(graph, occupants, held, wanted).granted);
+        CHECK_FALSE(choose(0)); // Въезд через окно уступает обычной очереди.
+
+        auto ready = stopped;
+        ready[1].ready = true;
+        const auto peer_tail = std::span(peer_wanted.edges).subspan(peer.reached);
+        const auto timing = [&](std::size_t member, auto tail, const ProtectedRoute& full) {
+            return PassageTiming{window.remaining_time(tail.first(1), {0, 1.0}),
+                window.remaining_time(tail.subspan(1), {0, 1.0}), ready[member].rank,
+                gate.check(graph, occupants, held, full).granted};
+        };
+        const std::array timings{timing(0, edges, wanted), timing(1, peer_tail, peer_wanted)};
+        const auto first = plan_opposing_passage(window, timings, ready, [&](std::size_t member, std::size_t end) {
+            auto prefix = member == 0 ? wanted : peer_wanted;
+            const auto count = (member == 0 ? anchor : peer.reached) + end;
+            prefix.nodes.resize(count + 1);
+            prefix.edges.resize(count);
+            return gate.check(graph, occupants, held, prefix).granted;
+        });
+        REQUIRE(first); // У готового встречного старший приоритет и свободный выход.
+        CHECK(first->member == 1);
+    }
+
+    SECTION("the remaining time must cover the exit and the clearance margin") {
+        CHECK_FALSE(choose(window.remaining_time(edges, {0, 1.0}) + 2'999));
+        --motion->confirmed_edges;
+        CHECK_FALSE(choose(window.confirmed_approach_time(
+            std::span(peer.edges).subspan(peer.reached), *motion, DetourTiming::now)));
+    }
+
+    SECTION("an occupied exit closes the early grant despite the long approach") {
+        occupants.push_back({"parked", graph.map_id, "n066", true, false, 0.55});
+        CHECK_FALSE(choose(peer_arrival));
+    }
+}
+
 TEST_CASE("v10 opposing leader receives the exit past n083", "[opposing-exit-grant][group-passage]") {
     const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_opposing_exit.json";
     std::ifstream input(file);

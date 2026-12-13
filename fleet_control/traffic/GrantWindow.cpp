@@ -183,6 +183,16 @@ Time GrantWindow::remaining_time(std::span<const std::uint32_t> edges,
     return remaining < static_cast<long double>(kForever) ? static_cast<Time>(remaining) : kForever;
 }
 
+std::optional<Time> GrantWindow::confirmed_approach_time(std::span<const std::uint32_t> edges,
+    const ForecastProgress& progress, Time now) const {
+    if (edges.empty() || progress.confirmed_edges != edges.size() ||
+        progress.observed_at < 0 || progress.observed_at > now) return std::nullopt;
+    const auto remaining = remaining_time(edges, progress);
+    if (remaining == kForever) return std::nullopt;
+    // Встречный мог продолжить движение за время между State и расчётом.
+    return std::max<Time>(0, remaining - (now - progress.observed_at));
+}
+
 std::optional<Time> GrantWindow::state_renewal_time(std::span<const std::uint32_t> edges,
                                                    bool base_requested) const {
     if (edges.empty() || (!base_requested && edges.size() != 1)) return std::nullopt;
@@ -191,9 +201,9 @@ std::optional<Time> GrantWindow::state_renewal_time(std::span<const std::uint32_
     return remaining_time(edges, {.observed_at = 0, .remaining_fraction = 1.0});
 }
 
-bool GrantWindow::clears_before_future_step(std::span<const std::uint32_t> edges, Time to_future_step) const {
-    return !edges.empty() && to_future_step >= crossing_margin && to_future_step < kForever &&
-        remaining_time(edges, {0, 1.0}) <= to_future_step - crossing_margin;
+bool GrantWindow::clears_before_arrival(std::span<const std::uint32_t> edges, Time peer_arrival) const {
+    return !edges.empty() && peer_arrival >= crossing_margin && peer_arrival < kForever &&
+        remaining_time(edges, {0, 1.0}) <= peer_arrival - crossing_margin;
 }
 
 std::optional<IntersectionOrder> GrantWindow::intersection_order(

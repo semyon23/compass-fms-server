@@ -130,6 +130,12 @@ struct PassageExit {
     GrantWindow::PassageEdges shared{};
 };
 
+struct OpposingApproachWindow {
+    std::size_t waiting;
+    std::span<const std::uint32_t> edges;
+    std::optional<Time> peer_at_base_end;
+};
+
 // Когда нет проезда до цели шага, ищем первый ход, который освобождает
 // ближайший общий участок. Выдачу и пригодность остановки проверяет can_stop.
 inline std::optional<PassageExit> first_stopped_exit(const GrantWindow& window,
@@ -162,7 +168,22 @@ inline std::optional<PassageExit> first_stopped_exit(const GrantWindow& window,
 
 inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& window,
     std::span<const PassageTiming> timings, std::span<const StoppedPassage> stopped,
-    const std::function<bool(std::size_t, std::size_t)>& can_stop) {
+    const std::function<bool(std::size_t, std::size_t)>& can_stop,
+    const std::optional<OpposingApproachWindow>& approach = std::nullopt) {
+    if (approach) {
+        const auto& waiting = stopped[approach->waiting];
+        if (!waiting.ready || !approach->peer_at_base_end ||
+            approach->edges.size() + 1 != waiting.nodes.size()) return std::nullopt;
+
+        // Берём только проезд с проверенной остановкой за общей дорогой.
+        // Встречный получает свой проезд после подтверждённого освобождения.
+        const auto exit = window.shared_exit(waiting.nodes, approach->edges.size(), waiting.shared, [&](auto end) {
+            return window.clears_before_arrival(approach->edges.first(end), *approach->peer_at_base_end) &&
+                can_stop(approach->waiting, end);
+        });
+        if (!exit) return std::nullopt;
+        return PassageExit{approach->waiting, exit, waiting.shared};
+    }
     const auto first = timings.size() == 2 ? first_stopped_pair(timings.first<2>()) : first_passage(timings);
     if (!first) return first_stopped_exit(window, stopped, can_stop);
 

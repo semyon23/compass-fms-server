@@ -192,25 +192,38 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         }
     }
     if (group.size() < 2) return std::nullopt;
-    if (group.size() == 2 && !detour) {
-        // Пара уже на встречных входах. Будущие шаги и движущиеся роботы
-        // по-прежнему проходят обычное сравнение времени подъезда.
-        for (const auto& member : group) {
+    // У стоящей пары действует обычная очередь. Если один ещё едет,
+    // проезд возможен только в доказанном остатке его подтверждённой base.
+    const bool approaching_pair = group.size() == 2 && !detour &&
+        std::ranges::any_of(group, [&](const Member& member) {
             const auto& c = member.candidate;
             const auto& base = traffic_routes_.at(c.mission->robot_id);
             const auto entry = graph.find_node(member.path[1]);
-            if (c.step != static_cast<std::size_t>(*c.mission->current_step) || !entry ||
+            return c.step != static_cast<std::size_t>(*c.mission->current_step) || !entry ||
                 (!planner.grant_window.is_junction(*entry) && !at_opposing_entry(opposing, *c.mission, member.path)) ||
                 base.reached != base.edges.size() ||
                 !c.plan->progress[c.step].waiting_for_release() ||
-                !ready_to_cross(*c.mission, *c.plan, c.step, graph, base)) return std::nullopt;
-        }
-    }
+                !ready_to_cross(*c.mission, *c.plan, c.step, graph, base);
+        });
     std::ranges::sort(group, {}, [](const Member& member) { return member.candidate.mission->id; });
 
     auto* router = maps_.router(graph.map_id);
     if (!router) return std::nullopt;
     const auto& window = planner.grant_window;
+    std::optional<traffic::OpposingApproachWindow> approach_window;
+    if (approaching_pair) {
+        const std::size_t waiting = group.front().candidate.mission == candidate.mission ? 0 : 1;
+        const auto& own = traffic_routes_.at(candidate.mission->robot_id);
+        if (own.reached != own.edges.size() || !candidate.plan->progress[candidate.step].waiting_for_release())
+            return std::nullopt;
+        const auto& peer = traffic_routes_.at(group[1 - waiting].candidate.mission->robot_id);
+        const auto motion = detour_observation(graph, peer, planner.forecast, now).progress;
+        if (!motion) return std::nullopt;
+        const auto arrival = window.confirmed_approach_time(std::span(peer.edges).subspan(peer.reached),
+                                                             *motion, traffic::DetourTiming::now);
+        if (!arrival || *arrival == 0) return std::nullopt;
+        approach_window = traffic::OpposingApproachWindow{waiting, {}, arrival};
+    }
     std::vector<std::uint32_t> parked;
     for (const auto& occupant : occupants) {
         if (occupant.map != graph.map_id || occupant.has_mission || !occupant.stationary) continue;
@@ -244,6 +257,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         if (!std::ranges::equal(member.nodes, member.path.first(count + 1),
                 [&](auto node, const auto& id) { return graph.nodes[node].id == id; })) return std::nullopt;
     }
+    if (approach_window) approach_window->edges = group[approach_window->waiting].edges;
 
     const auto proposed = [&](const Member& member, std::size_t count) {
         auto base = traffic_routes_.at(member.candidate.mission->robot_id);
@@ -279,7 +293,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         stopped.push_back({member.nodes, entry.rank, opposing_edges, at_stop});
         // При замене хвоста порядком управляет ближайший проверенный выход.
         // Подъезжающий участвует в группе, но получает проезд с подтверждённого входа.
-        if (detour) continue;
+        if (detour || approach_window) continue;
 
         traffic::Time approach = 0;
         if (base.reached < base.edges.size()) {
@@ -349,9 +363,8 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         const bool finishes = end + 1 == member.path.size();
         const auto node = member.path[end];
         const bool replacing = detour && entry.mission == candidate.mission;
-        // Ближайший выход должен освобождать проезд и для заявки,
-        // чей объезд ещё не записан в действующий план.
-        if (detour && std::ranges::any_of(group, [&](const Member& other) {
+        // Остановка после раннего проезда или объезда оставляет путь встречному.
+        if ((detour || approach_window) && std::ranges::any_of(group, [&](const Member& other) {
                 return &other != &member && std::ranges::find(other.nodes, member.nodes[end]) != other.nodes.end();
             })) return false;
         if (!finishes && !passages.can_wait(graph.map_id, node, mission.robot_id) &&
@@ -361,7 +374,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         occupied[i] = !traffic_gate_.check(graph, occupants, held, proposed(member, end)).granted;
         return !occupied[i] &&
             stop_admitted(mission, *entry.plan, entry.step, member.nodes[end], finishes, false);
-    });
+    }, approach_window);
     if (!passage) return std::nullopt;
     const auto& winner = group[passage->member];
     const auto granted = passage->edges;
@@ -390,14 +403,13 @@ bool MissionRunner::clears_before_next_step(const Graph& graph, const traffic::T
         extensions_.contains(mission.id)) return false;
     const auto& base = traffic_routes_.at(mission.robot_id);
     const auto motion = detour_observation(graph, base, planner.forecast, now).progress;
-    if (!motion || motion->confirmed_edges != base.edges.size() - base.reached) return false;
+    if (!motion) return false;
 
     // Считаем до начала следующего шага, даже если его общий участок дальше.
     // За время между кадром и расчётом сосед мог уже успеть подъехать ближе.
-    const auto approach = planner.grant_window.remaining_time(std::span(base.edges).subspan(base.reached), *motion);
-    const auto age = traffic::DetourTiming::now - motion->observed_at;
-    return approach < traffic::kForever && age >= 0 &&
-        planner.grant_window.clears_before_future_step(edges, approach - age);
+    const auto approach = planner.grant_window.confirmed_approach_time(
+        std::span(base.edges).subspan(base.reached), *motion, traffic::DetourTiming::now);
+    return approach && planner.grant_window.clears_before_arrival(edges, *approach);
 }
 
 std::optional<std::vector<traffic::IntersectionDependency>> MissionRunner::intersection_dependencies(
