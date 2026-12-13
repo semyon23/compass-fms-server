@@ -3123,18 +3123,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     if (grants == kMaxGrantsPerTick) break;
                     if (!grant_edges) continue;
                 }
-                traffic::JunctionBid bid{mission->map_id, {}, {}};
-                if (at_entry) {
-                    if (!ready_to_cross(*mission, plan, step, *graph, current)) continue;
-                    const auto entry = window.remaining_time(next_edges.first(1), {0, 1.0});
-                    const auto crossing = window.remaining_time(next_edges.subspan(1, grant_edges - 1), {0, 1.0});
-                    if (entry >= traffic::kForever - remaining) continue;
-                    bid.timing = {remaining + entry, crossing, candidate.rank, true};
-                    for (auto node : next_nodes.subspan(1, grant_edges)) {
-                        if (window.is_junction(node) || (entry_group && node == next_nodes[1])) bid.junctions.push_back(node);
-                        else if (shared.none()) break;
-                    }
-                }
+                const bool ready = ready_to_cross(*mission, plan, step, *graph, current);
+                if (at_entry && !ready) continue;
+                // В общую очередь попадает только проверенная часть base.
+                // Учитываем и перекрёсток за подходом, где встретятся заявки.
+                auto bid = traffic::junction_bid(window, mission->map_id,
+                    {next_nodes.first(grant_edges + 1), next_edges.first(grant_edges), remaining},
+                    candidate.rank, ready, entry_group.has_value());
                 auto route = current;
                 route.nodes.insert(route.nodes.end(), next_nodes.begin() + 1, next_nodes.begin() + grant_edges + 1);
                 route.edges.insert(route.edges.end(), next_edges.begin(), next_edges.begin() + grant_edges);
@@ -3225,10 +3220,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     spdlog::info("[traffic] following passage: {} clears to {}", mission.id, graph->nodes[stop].id);
                 else if (proposal.rolling_junction)
                     spdlog::info("[traffic] rolling junction: {} extends to {}", mission.id, graph->nodes[stop].id);
-                if (!junctions.empty())
+                if (!junctions.empty()) {
+                    const auto& first = junctions.front();
                     spdlog::info("[traffic] junction {}: {} released to {} for mission {} (entry {} ms, crossing {} ms)",
-                                 graph->nodes[junctions.front()].id, mission.robot_id, graph->nodes[stop].id, mission.id,
-                                 bids[i].timing.entry, bids[i].timing.crossing);
+                                 graph->nodes[first.node].id, mission.robot_id, graph->nodes[stop].id, mission.id,
+                                 first.entry, bids[i].stop_at - first.entry);
+                }
                 spdlog::info("[traffic] mission {}: reserved {} nodes for {} (score {}, wait {} ms)",
                     mission.id, count, proposal.detour ? "detour" : "extension", candidate.rank.score, candidate.rank.wait_ms);
                 if (++grants == kMaxGrantsPerTick) break;

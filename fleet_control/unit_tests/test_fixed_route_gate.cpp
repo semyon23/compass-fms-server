@@ -602,25 +602,105 @@ TEST_CASE("The last edge of base can roll into an uncontested junction", "[rolli
 
 TEST_CASE("Only ready contenders at a shared junction change order", "[junction-passage]") {
     std::vector<JunctionBid> bids{
-        {"map", {2,3}, {20'000, 2'000, {1,0}, true}},
-        {"other-map", {3}, {0, 1'000, {1,0}, true}},
-        {"map", {3}, {0, 2'000, {1,0}, true}},
-        {"map", {}, {}}};
+        {"map", {{2,20'000},{3,20'000}}, 22'000, {1,0}, true},
+        {"other-map", {{3,0}}, 1'000, {1,0}, true},
+        {"map", {{3,0}}, 2'000, {1,0}, true},
+        {"map", {}, 0, {}, false}};
     CHECK(junction_order(bids) == std::vector<std::size_t>{2,1,0,3});
     // При одинаковом времени проезда выбираем по приоритету, затем по ожиданию.
-    bids[0].timing.entry = 0;
-    bids[0].timing.rank = {2,0};
+    bids[0].junctions = {{2,0},{3,0}};
+    bids[0].stop_at = 2'000;
+    bids[0].rank = {2,0};
     CHECK(junction_order(bids).front() == 0);
-    bids[2].timing.rank = {2,5'000};
+    bids[2].rank = {2,5'000};
     CHECK(junction_order(bids).front() == 2);
     // Маршруты 0 и 4 связаны через 2, хотя въезжают с разных сторон.
-    bids[2].junctions = {3,4};
-    bids.push_back({"map", {4}, {0, 2'000, {3,0}, true}});
+    bids[2].junctions = {{3,0},{4,0}};
+    bids.push_back({"map", {{4,0}}, 2'000, {3,0}, true});
     CHECK(junction_order(bids) == std::vector<std::size_t>{4,1,0,3,2});
     // Семь претендентов сохраняют исходную очередь без перебора перестановок.
     const auto same = bids.front();
     bids.assign(7, same);
     CHECK(junction_order(bids) == std::vector<std::size_t>{0,1,2,3,4,5,6});
+}
+
+TEST_CASE("A free exit can pass before a grant reaches a later shared junction", "[queued-exit-before-base]") {
+    Graph g;
+    g.map_id = "test";
+    g.version = 1;
+    g.nodes = {{"F"}, {"J"}, {"A"}, {"X"}, {"G"}, {"P"}, {"S"}, {"D"}, {"C"}, {"T"}, {"B"}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    g.edges = {{"FJ",0,1,1}, {"JA",1,2,10}, {"AX",2,3,10}, {"XG",3,4,1},
+               {"PX",5,3,3}, {"XS",3,6,3}, {"SD",6,7,5}, {"CX",8,3,1},
+               {"XT",3,9,1}, {"BJ",10,1,1}, {"XP",3,5,3}};
+    const GrantWindow window(g, 1.0);
+    const FixedRouteGate gate;
+    const ProtectedRoute far{"far", "far/s0", "test", 1, {0,1,2,3,4}, {0,1,2,3}, 0};
+    const ProtectedRoute exit{"exit", "exit/s0", "test", 1, {5,3,6}, {4,5}, 0};
+    const ProtectedRoute third{"third", "third/s0", "test", 1, {8,3,9}, {7,8}, 0};
+    std::vector held{route("far", 0), route("exit", 5)};
+    std::vector<TrafficOccupant> fleet{{"far", "test", "F", true, true},
+                                      {"exit", "test", "P", true, true},
+                                      {"parked", "test", "D", true, false}};
+    const auto bid = [&](const ProtectedRoute& grant, GrantRank rank) {
+        return junction_bid(window, g.map_id, {grant.nodes, grant.edges, 0}, rank, true);
+    };
+    const auto order = [&](bool with_third = false) {
+        std::vector bids{bid(far, {2,0})};
+        if (gate.check(g, fleet, held, exit).granted) bids.push_back(bid(exit, {1,0}));
+        if (with_third && gate.check(g, fleet, held, third).granted) bids.push_back(bid(third, {1,0}));
+        return junction_order(bids);
+    };
+
+    REQUIRE(window.single_access(5) == 3);
+    REQUIRE(gate.check(g, fleet, held, far).granted);
+    SECTION("let the ready robot leave P even though its final destination is blocked") {
+        auto full = exit;
+        full.nodes.push_back(7);
+        full.edges.push_back(6);
+        CHECK_FALSE(gate.check(g, fleet, held, full).granted);
+        const auto grant = gate.plan_extension(g, fleet, held, full,
+            [](auto node) { return node == 6; }, nullptr, nullptr, false, &window, true,
+            [](auto) { return false; });
+        REQUIRE(grant.granted);
+        REQUIRE(grant.released_nodes == 3); // P → X → S.
+        CHECK(order() == std::vector<std::size_t>{1,0});
+
+        // Проигравший может получить подход до X, пока за выезжающим
+        // сохраняется base через X. На X он заедет только после State из S.
+        held[1] = exit;
+        auto approach = far;
+        approach.nodes.resize(3);
+        approach.edges.resize(2);
+        CHECK(gate.check(g, fleet, held, approach).granted);
+        CHECK_FALSE(gate.check(g, fleet, held, far).granted);
+        held[1].reached = 1;
+        fleet[1].node = "X";
+        CHECK_FALSE(gate.check(g, fleet, held, far).granted);
+        held[1].reached = 2;
+        fleet[1].node = "S";
+        CHECK(gate.check(g, fleet, held, far).granted);
+    }
+
+    SECTION("do not prefer a short exit with an occupied stop") {
+        fleet.back().node = "S";
+        CHECK_FALSE(gate.check(g, fleet, held, exit).granted);
+        CHECK(order() == std::vector<std::size_t>{0});
+    }
+    SECTION("include a third ready robot already at its approach") {
+        held.push_back(route("third", 8));
+        fleet.push_back({"third", "test", "C", true, true});
+        REQUIRE(gate.check(g, fleet, held, third).granted);
+        CHECK(order(true).front() == 2);
+        held.back() = third; // Третий уже получил X. Повторяем проверку резерва.
+        CHECK_FALSE(gate.check(g, fleet, held, exit).granted);
+        CHECK_FALSE(gate.check(g, fleet, held, far).granted);
+    }
+    SECTION("keep a grant that already includes X") {
+        held.front() = far;
+        CHECK_FALSE(gate.check(g, fleet, held, exit).granted);
+        CHECK(order() == std::vector<std::size_t>{0});
+    }
 }
 
 TEST_CASE("A blocked later junction does not hide a free exit", "[junction-passage]") {

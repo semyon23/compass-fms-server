@@ -75,8 +75,7 @@ public:
     std::optional<ExtensionCommand::State> extension_state(const std::string& mission_id) const;
 
     traffic::AssignmentTraffic assignment_traffic(const Graph& graph) const;
-    bool work_point_assignment(const Mission& mission, const Graph& graph,
-                               const std::string& robot, std::uint32_t from);
+    bool work_point_assignment(const Mission& mission, const Graph& graph, const std::string& robot, std::uint32_t from);
     bool transit_yield_current(const Mission& move);
     std::optional<routing::Route> transit_yield_route(const Mission& move, const Graph& graph,
                                                      const std::string& robot, std::uint32_t from);

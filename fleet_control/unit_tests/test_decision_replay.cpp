@@ -1,6 +1,7 @@
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/ParkingExit.hpp"
+#include "traffic/TrafficPassages.hpp"
 #include "traffic/TransitYield.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -895,6 +896,40 @@ TEST_CASE("v10 cannot stage at a contested point even when the approach has no h
     CHECK(FixedRouteGate{}.check(graph, occupants, held, wanted).granted);
     CHECK(window.stage_before_group(path.first(1), path, 3, 3, [&](std::size_t i) {
         return frame.at("can_wait").at(std::to_string(path[i])).get<bool>();
+    }) == 0);
+}
+
+TEST_CASE("v10 cannot end a departure from n061 in the opposing lane", "[queued-exit-before-base]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_opposing_exit.json";
+    std::ifstream input(file);
+    REQUIRE(input.is_open());
+    const auto graph = read_map(json::parse(input).at("map"));
+    const GrantWindow window(graph, 1.0);
+    const auto node = [&](const char* id) { return graph.find_node(id).value(); };
+    const auto edge = [&](const char* id) { return graph.edge_index.at(id); };
+    const auto own = ProtectedRoute{"waiting", "waiting/s1", graph.map_id, graph.version,
+                                    {node("n061")}, {}, 0};
+    const auto peer = ProtectedRoute{"opposing", "opposing/s0", graph.map_id, graph.version,
+                                     {node("n047")}, {}, 0};
+    const std::array held{own, peer};
+    const std::array fleet{TrafficOccupant{own.robot, graph.map_id, "n061", true, true},
+                           TrafficOccupant{peer.robot, graph.map_id, "n047", true, true}};
+    const std::array path{node("n061"), node("n049"), node("n046"), node("n072"), node("n047")};
+    const std::array edges{edge("n061_n049"), edge("n049_n046"), edge("n046_n072"), edge("n072_n047")};
+
+    auto short_base = own;
+    short_base.nodes.insert(short_base.nodes.end(), path.begin() + 1, path.begin() + 3);
+    short_base.edges.insert(short_base.edges.end(), edges.begin(), edges.begin() + 2);
+    REQUIRE(FixedRouteGate{}.check(graph, fleet, held, short_base).granted);
+    CHECK(window.single_access(path.front()) == path[1]);
+    CHECK(window.inside_corridor(path[2]));
+
+    // У встречного ещё нет base в n046, но там проходит его единственный
+    // подход к n049. Остановка в n046 физически закроет это продолжение.
+    TrafficPassages passages;
+    passages.add(graph.map_id, "n046", peer.robot, TrafficPassages::Part::UnreleasedTail);
+    CHECK(window.junction_end(own.nodes, path, 2, false, [&](auto index) {
+        return passages.can_wait(graph.map_id, graph.nodes[path[index]].id, own.robot);
     }) == 0);
 }
 

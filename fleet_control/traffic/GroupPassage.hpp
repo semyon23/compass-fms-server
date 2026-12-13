@@ -198,21 +198,56 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
     return PassageExit{*first, edges};
 }
 
+struct JunctionVisit {
+    std::uint32_t node;
+    Time entry;
+};
+
 struct JunctionBid {
     std::string_view map;
-    std::vector<std::uint32_t> junctions;
-    PassageTiming timing;
+    std::vector<JunctionVisit> junctions;
+    Time stop_at;
+    GrantRank rank;
+    bool can_go_first;
 };
+
+inline JunctionBid junction_bid(const GrantWindow& window, std::string_view map,
+    const IntersectionApproach& route, GrantRank rank, bool ready, bool shared_entry = false) {
+    const auto arrival = [&](std::size_t edges) {
+        const auto drive = window.remaining_time(route.edges.first(edges), {0, 1.0});
+        return route.to_boundary + std::min(drive, kForever - route.to_boundary);
+    };
+    JunctionBid bid{map, {}, arrival(route.edges.size()), rank, ready};
+    // Учитываем и дальние пересечения уже проверенной выдачи. До них
+    // робот доберётся позже, чем до первого перекрёстка в этом же base.
+    for (std::size_t i = 1; i < route.nodes.size() && i <= GrantWindow::intersection_lookahead; ++i) {
+        if (window.is_junction(route.nodes[i]) || (i == 1 && shared_entry))
+            bid.junctions.push_back({route.nodes[i], arrival(i)});
+    }
+    return bid;
+}
 
 // Вход уже упорядочен по приоритету и возрасту. Меняем только порядок
 // кандидатов с общим пересечением. Фактический резерв проверяет вызывающий.
 inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids) {
     using Key = std::pair<std::string_view, std::uint32_t>;
-    std::map<Key, std::vector<std::size_t>> at;
+    using Visit = std::pair<std::size_t, Time>;
+    std::map<Key, std::vector<Visit>> at;
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     for (auto i : order)
-        for (auto node : bids[i].junctions) at[{bids[i].map, node}].push_back(i);
+        for (const auto& visit : bids[i].junctions) at[{bids[i].map, visit.node}].emplace_back(i, visit.entry);
+
+    std::vector<Time> entry(bids.size(), kForever);
+    std::vector<bool> clears(bids.size(), true);
+    for (const auto& [key, peers] : at) {
+        // Повторный проезд того же робота через узел не образует очередь.
+        if (peers.front().first == peers.back().first) continue;
+        for (const auto& [i, arrival] : peers) {
+            entry[i] = std::min(entry[i], arrival);
+            if (arrival >= bids[i].stop_at) clears[i] = false;
+        }
+    }
 
     std::vector<bool> seen(bids.size());
     for (std::size_t i = 0; i < bids.size(); ++i) {
@@ -221,10 +256,10 @@ inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids
         seen[i] = true;
         for (std::size_t j = 0; j < group.size(); ++j) {
             const auto& bid = bids[group[j]];
-            for (auto node : bid.junctions) {
-                auto peers = at.extract(Key{bid.map, node});
+            for (const auto& visit : bid.junctions) {
+                auto peers = at.extract(Key{bid.map, visit.node});
                 if (!peers) continue;
-                for (auto peer : peers.mapped()) {
+                for (const auto& [peer, arrival] : peers.mapped()) {
                     if (seen[peer]) continue;
                     seen[peer] = true;
                     group.push_back(peer);
@@ -234,7 +269,12 @@ inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids
         if (group.size() < 2 || group.size() > max_passage_group) continue;
         std::ranges::sort(group);
         std::vector<PassageTiming> timing;
-        for (auto index : group) timing.push_back(bids[index].timing);
+        for (auto index : group) {
+            const auto& bid = bids[index];
+            // Считаем от первого общего узла до проверенной остановки.
+            // Стоянка на общем узле не освобождает его следующим роботам.
+            timing.push_back({entry[index], bid.stop_at - entry[index], bid.rank, bid.can_go_first && clears[index]});
+        }
         if (const auto first = first_passage(timing)) {
             for (auto j = *first; j > 0; --j) order[group[j]] = group[j - 1];
             order[group.front()] = group[*first];
