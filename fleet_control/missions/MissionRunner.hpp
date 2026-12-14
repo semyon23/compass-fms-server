@@ -75,7 +75,8 @@ public:
     std::optional<ExtensionCommand::State> extension_state(const std::string& mission_id) const;
 
     traffic::AssignmentTraffic assignment_traffic(const Graph& graph) const;
-    bool work_point_assignment(const Mission& mission, const Graph& graph, const std::string& robot, std::uint32_t from);
+    bool work_point_assignment(const Mission& mission, const Graph& graph, const std::string& robot,
+                               std::uint32_t from, std::optional<routing::Route>* follow_up = nullptr);
     bool transit_yield_current(const Mission& move);
     std::optional<routing::Route> transit_yield_route(const Mission& move, const Graph& graph,
                                                      const std::string& robot, std::uint32_t from);
@@ -130,6 +131,7 @@ public:
     std::vector<RobotRoute> routes(const std::string& map_id);   // map_id "" — все карты
 
 private:
+    bool traffic_ready(std::string_view planning_mission) const;
     using StreamRPC = agrpc::ClientRPC<&fms::dispatch::v1::FleetDispatch::Stub::PrepareAsyncStreamMissionStatus>;
 
     // Маршрут отправленной миссии
@@ -364,7 +366,7 @@ private:
 
     // Миссия для dispatch. nullopt и why — маршрута нет
     std::optional<fms::v1::Mission> build(const Mission& mission, const std::string& start_node, std::string& why,
-                                         const InitialRoute* initial);
+                                         const InitialRoute* initial, const routing::Route* follow_up);
     static void copy_status(Mission& mission, const fms::v1::MissionStatus& status);
     void apply(Mission& mission, const fms::v1::MissionStatus& status, std::uint64_t final_version = 0);   // статус из dispatch → документ
     void back_to_queue(Mission& mission, const std::string& why);

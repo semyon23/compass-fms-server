@@ -168,7 +168,8 @@ bool MissionRunner::point_entry(const Mission& mission, const Plan& plan, std::s
 }
 
 bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& graph,
-                                          const std::string& robot, std::uint32_t from) {
+                                          const std::string& robot, std::uint32_t from,
+                                          std::optional<routing::Route>* follow_up) {
     const auto* status = traffic_availability_->live_status(robot);
     if (!status || !work_point::load_fits(mission, *status)) return false;
     for (std::size_t i = 0; i < mission.steps.size(); ++i) {
@@ -185,10 +186,27 @@ bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& g
         const auto arrivals = graph.arrival_nodes(*target);
         if (std::ranges::find(arrivals, from) == arrivals.end()) break;
         if (!stopped_on_node(*status, graph, graph.nodes[from].id) || !point_ready(mission, i) ||
-            !drop_departed(mission, graph, i) ||
-            work_point::already_served(mission, i, missions_.last_visit(robot), missions_.active())) return false;
-        if (work_point::move_only(mission) && point_queue(mission, i, missions_.active()).first != &mission)
+            !drop_departed(mission, graph, i)) return false;
+        const auto active = missions_.active();
+        const auto* visit = missions_.last_visit(robot);
+        const bool move_only = work_point::move_only(mission);
+        if (move_only && point_queue(mission, i, active).first != &mission)
             return false;
+        if (!work_point::already_served(mission, i, visit, active)) continue;
+        if (i != 0 || !move_only || !traffic_ready(mission.id) || status->paused() ||
+            !traffic_availability_->live_status(robot, mission_stream_instance_)) return false;
+
+        // Тот же робот может взять следующую поездку с текущей точки,
+        // если он первый в очереди и может начать её с безопасного выезда.
+        auto* router = maps_.router(graph.map_id);
+        const auto* planner = maps_.timed_detour(graph.map_id);
+        if (!router || !planner) return false;
+        const auto occupants = traffic_availability_->traffic_occupants();
+        const auto protection = departure_protection(graph, active, robot);
+        auto route = work_point::follow_up_route(mission, graph, *router, planner->grant_window, from, robot,
+            {occupants, traffic_routes_, protection.goals, protection.exits});
+        if (!route) return false;
+        if (follow_up) *follow_up = std::move(route);
     }
     return true;
 }

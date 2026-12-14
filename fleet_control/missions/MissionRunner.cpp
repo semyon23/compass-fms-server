@@ -281,14 +281,16 @@ asio::awaitable<void> MissionRunner::send(std::string mission_id, std::string st
     }
     const auto* graph = maps_.find(mission->map_id);
     const auto from = graph ? graph->find_node(start_node) : std::nullopt;
-    if (from && !work_point_assignment(*mission, *graph, mission->robot_id, *from)) {
+    std::optional<routing::Route> follow_up;
+    if (from && !work_point_assignment(*mission, *graph, mission->robot_id, *from, &follow_up)) {
         sending_.erase(mission_id);
         local_adds_.erase(mission_id);
         back_to_queue(*mission, "work point or robot state changed before AddMission");
         co_return;
     }
     std::string why;
-    std::optional<fms1::Mission> built = build(*mission, start_node, why, initial ? &*initial : nullptr);
+    std::optional<fms1::Mission> built = build(*mission, start_node, why,
+        initial ? &*initial : nullptr, follow_up ? &*follow_up : nullptr);
     if (!built) {
         sending_.erase(mission_id);
         finish(*mission, "FAILED", MissionError{"NO_ROUTE", why});
@@ -449,7 +451,8 @@ asio::awaitable<void> MissionRunner::send(std::string mission_id, std::string st
 }
 
 std::optional<fms1::Mission> MissionRunner::build(const Mission& mission, const std::string& start_node,
-                                                 std::string& why, const InitialRoute* initial) {
+                                                 std::string& why, const InitialRoute* initial,
+                                                 const routing::Route* follow_up) {
     const Graph* graph = maps_.find(mission.map_id);
     routing::Router* router = maps_.router(mission.map_id);
     if (!graph) {
@@ -478,8 +481,11 @@ std::optional<fms1::Mission> MissionRunner::build(const Mission& mission, const 
         }
 
         std::optional<routing::Route> calculated;
-        const auto* assigned = i == 0 ? initial : nullptr;
-        const auto* route = assigned ? &assigned->path : nullptr;
+        // Первый шаг находится под роботом. Сохранённый выезд — маршрут
+        // второго шага; разрешение на движение выдаст обычный трафик.
+        const auto* assigned = i == 0 && !follow_up ? initial : nullptr;
+        const auto* departure = i == 1 ? follow_up : nullptr;
+        const auto* route = assigned ? &assigned->path : departure;
         if (!route) {
             calculated = router->route(*from, graph->arrival_nodes(*node));
             if (calculated) route = &*calculated;
@@ -517,7 +523,7 @@ std::optional<fms1::Mission> MissionRunner::build(const Mission& mission, const 
 
         plan.routes.push_back(std::move(ids));
         plan.edges.push_back(std::move(edge_ids));
-        plan.traffic_detours.push_back(assigned && assigned->traffic_detour);
+        plan.traffic_detours.push_back(departure || (assigned && assigned->traffic_detour));
         plan.seconds.push_back(route->seconds);
 
         // Пока трафик не подключён, control разрешает весь шаг.
@@ -2126,7 +2132,10 @@ bool MissionRunner::queue_recovery_extension(const Mission& mission) {
 }
 
 bool MissionRunner::traffic_ready() const {
+    return traffic_ready({});
+}
 
+bool MissionRunner::traffic_ready(std::string_view planning_mission) const {
     if (!journal_loaded_ ||
         traffic_fault_ ||
         !checkpoint_jobs_.empty() ||
@@ -2140,7 +2149,8 @@ bool MissionRunner::traffic_ready() const {
     }
 
     for (Mission* mission : missions_.active()) {
-        if (mission->state != "QUEUED" &&
+        // При подготовке AddMission у самой заявки план появится после этой проверки.
+        if (mission->id != planning_mission && mission->state != "QUEUED" &&
             !is_next(mission->id) &&
             !plans_.contains(mission->id)) {
             return false;

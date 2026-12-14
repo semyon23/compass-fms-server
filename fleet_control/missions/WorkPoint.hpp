@@ -105,4 +105,11 @@ std::optional<routing::Route> departure_with_traffic(
     std::uint32_t from, std::string_view robot, const DepartureTraffic& traffic,
     std::optional<traffic::ProjectedStop> waiting = {});
 
+// Маршрут второго шага новой поездки от уже занятой первым шагом точки.
+// Вызывающий код отдельно проверяет очередь и подтверждённую остановку.
+std::optional<routing::Route> follow_up_route(
+    const Mission& mission, const Graph& graph, routing::Router& router,
+    const traffic::GrantWindow& window, std::uint32_t from, const std::string& robot,
+    const DepartureTraffic& traffic);
+
 } // namespace work_point

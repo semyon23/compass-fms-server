@@ -1,3 +1,4 @@
+#include "missions/WorkPoint.hpp"
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/ParkingExit.hpp"
@@ -1380,6 +1381,79 @@ TEST_CASE("Wait for the final State of a confirmed exit already at the target",
         const auto other_order = plan(arrival);
         CHECK_FALSE(other_order.wait);
         REQUIRE(other_order.detour);
+    }
+}
+
+TEST_CASE("v10 starts the next trip from n059 using the available departure",
+          "[work-point-handoff][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_local_mission_handoff.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const GrantWindow window(graph, speed);
+    const auto node = [&](const std::string& id) { return graph.find_node(id).value(); };
+    auto occupants = saved.at("occupants").get<std::vector<TrafficOccupant>>();
+    std::map<std::string, ProtectedRoute> held;
+    for (auto base : saved.at("held").get<std::vector<ProtectedRoute>>()) {
+        auto robot = base.robot;
+        held.emplace(std::move(robot), std::move(base));
+    }
+    const auto goals = saved.at("goals").get<std::vector<std::string>>();
+    std::vector<std::uint32_t> protected_goals;
+    for (const auto& id : goals) protected_goals.push_back(node(id));
+    std::vector<ParkingContinuation> continuations;
+    for (const auto& entry : saved.at("continuations")) {
+        continuations.push_back({node(entry[1].get_ref<const std::string&>()),
+            node(entry[2].get_ref<const std::string&>()), false, entry[0].get_ref<const std::string&>()});
+    }
+
+    Mission mission;
+    mission.id = "follow-up";
+    mission.map_id = graph.map_id;
+    mission.steps = {{"n059"}, {"n062"}};
+    mission.created_at_ms = 1;
+    const work_point::Visit previous{graph.map_id, "n059", 2};
+    const auto route = [&] {
+        return work_point::follow_up_route(mission, graph, router, window, node("n059"), "amr-01",
+            {occupants, held, protected_goals, continuations});
+    };
+
+    SECTION("the known departure serves the next mission without a separate relocation") {
+        // Короткое продолжение закрыто, но прежний служебный выезд ведёт дальше к цели.
+        REQUIRE(work_point::already_served(mission, 0, &previous));
+        const auto next = route();
+        REQUIRE(next);
+        const std::array expected{node("n059"), node("n040"), node("n008"), node("n070"), node("n058")};
+        REQUIRE(next->nodes.size() >= expected.size());
+        CHECK(std::ranges::equal(std::span(next->nodes).first(expected.size()), expected));
+        CHECK(next->nodes.back() == node("n062"));
+        CHECK(std::ranges::count(next->nodes, node("n040")) == 1);
+    }
+
+    SECTION("an occupied only exit prevents the handoff") {
+        // Физическая занятость общего подъезда исключает местное назначение.
+        occupants.push_back({"parked", graph.map_id, "n040", true, false, 0.3});
+        CHECK_FALSE(route());
+    }
+
+    SECTION("a second visit with no onward movement is still a visit") {
+        // Новая заявка в ту же точку должна дождаться обычной очереди.
+        mission.steps.resize(1);
+        CHECK_FALSE(route());
+        mission.steps.push_back({"n059"});
+        CHECK_FALSE(route());
+    }
+
+    SECTION("cargo and explicit robot selection keep their own rules") {
+        // Совпадения координат мало, если шаг содержит действие или указан другой робот.
+        mission.steps[1].actions.push_back({{"actionType", "pick"}});
+        CHECK_FALSE(route());
+        mission.steps[1].actions.clear();
+        mission.requested_robot_id = "amr-02";
+        CHECK_FALSE(route());
     }
 }
 

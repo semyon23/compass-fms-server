@@ -4,6 +4,7 @@
 #include "traffic/FixedRouteGate.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <unordered_set>
 
 namespace work_point {
@@ -298,6 +299,45 @@ std::optional<routing::Route> departure_with_traffic(
     if (geometry.unknown_geometry()) return {};
     return departure(graph, router, window, from, occupied, traffic_state.goals,
         continuations, parked, [&](auto edge, auto to) { return geometry.clear(robot, edge, to); });
+}
+
+std::optional<routing::Route> follow_up_route(
+    const Mission& mission, const Graph& graph, routing::Router& router,
+    const traffic::GrantWindow& window, std::uint32_t from, const std::string& robot,
+    const DepartureTraffic& traffic_state) {
+    if (mission.map_id != graph.map_id || mission.steps.size() < 2 || !move_only(mission) ||
+        (!mission.requested_robot_id.empty() && mission.requested_robot_id != robot) ||
+        std::ranges::any_of(mission.steps, [](const auto& step) { return !drop_source(step).empty(); })) return {};
+
+    const auto first = graph.find_node(mission.steps.front().node_id);
+    const auto next = graph.find_node(mission.steps[1].node_id);
+    if (!first || !next || !std::ranges::contains(graph.arrival_nodes(*first), from)) return {};
+    const auto targets = graph.arrival_nodes(*next);
+    if (std::ranges::contains(targets, from)) return {};
+    const auto nominal = router.route(from, targets);
+    if (!nominal) return {};
+
+    const auto access = window.single_access(from);
+    const auto checked_departure = [&](const routing::Route& route, bool detour) {
+        const traffic::ProtectedRoute proposed{robot, mission.id + "/local-departure",
+            graph.map_id, graph.version, route.nodes, route.edges, 0};
+        return traffic::service_departure_route(graph, router, proposed, access,
+            traffic_state.occupants, traffic_state.held, detour);
+    };
+    if (auto clear = checked_departure(*nominal, true)) return clear;
+
+    // Если весь следующий шаг пока закрыт, используем штатный безопасный
+    // выезд с точки как начало этого шага. От его конца должен быть путь к цели.
+    auto departure = departure_with_traffic(graph, router, window, from, robot, traffic_state);
+    if (!departure || !checked_departure(*departure, false)) return {};
+    const auto remaining = router.route(departure->nodes.back(), targets,
+        [&](std::uint32_t, std::uint32_t to) { return to != from && to != access; });
+    if (!remaining) return {};
+
+    departure->nodes.insert(departure->nodes.end(), std::next(remaining->nodes.begin()), remaining->nodes.end());
+    departure->edges.insert(departure->edges.end(), remaining->edges.begin(), remaining->edges.end());
+    departure->seconds += remaining->seconds;
+    return departure;
 }
 
 } // namespace work_point
