@@ -141,9 +141,9 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
         if ((occupied_goal || first_robot || !work_point::drop_source(mission.steps[step]).empty()) && !preserves_exit()) {
             return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id));
         }
-        // Сравниваем выезд до и после новой остановки ожидающего. Ранее
-        // выданные base остальных роботов учитываем в обоих снимках.
-        if (first_robot && point_departure_path(*graph, *goal_here, *first_robot, active, occupants) &&
+        // Допускаем подъезд, только когда после новой остановки первому
+        // остаётся проверенный выезд. Уже занятый выезд тоже требует ожидания.
+        if (first_robot &&
             !point_departure_path(*graph, *goal_here, *first_robot, active, occupants,
                                   traffic::ProjectedStop{mission.robot_id, position})) {
             return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id));

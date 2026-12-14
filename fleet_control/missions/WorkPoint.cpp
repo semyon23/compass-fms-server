@@ -1,6 +1,7 @@
 #include "missions/WorkPoint.hpp"
 
 #include "fms_types.pb.h"
+#include "traffic/FixedRouteGate.hpp"
 
 #include <algorithm>
 #include <unordered_set>
@@ -246,6 +247,57 @@ std::optional<routing::Route> departure(
         std::erase(destinations, end);
     }
     return {};
+}
+
+std::optional<routing::Route> departure_with_traffic(
+    const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
+    std::uint32_t from, std::string_view robot, const DepartureTraffic& traffic_state,
+    std::optional<traffic::ProjectedStop> waiting) {
+    auto occupants = traffic_state.occupants;
+    auto continuations = traffic_state.continuations;
+    std::vector<traffic::TrafficOccupant> projected_occupants;
+    std::vector<traffic::ParkingContinuation> projected_continuations;
+    if (waiting) {
+        if (waiting->robot == robot || waiting->node == from || waiting->node >= graph.nodes.size()) return {};
+        projected_occupants.assign(occupants.begin(), occupants.end());
+        const auto follower = std::ranges::find(projected_occupants, waiting->robot, &traffic::TrafficOccupant::robot);
+        if (follower == projected_occupants.end() || follower->map != graph.map_id) return {};
+        // Здесь подъезд уже закончен. Старую позу и старую base этого
+        // робота убираем только из снимка для проверки будущего выезда.
+        follower->node = graph.nodes[waiting->node].id;
+        follower->pose.reset();
+        follower->stationary = true;
+        occupants = projected_occupants;
+
+        projected_continuations.assign(continuations.begin(), continuations.end());
+        for (auto& continuation : projected_continuations) {
+            if (continuation.robot == waiting->robot) continuation.from = waiting->node;
+        }
+        continuations = projected_continuations;
+    }
+    std::vector<std::uint32_t> occupied, parked;
+    for (const auto& other : occupants) {
+        if (other.robot == robot || other.map != graph.map_id) continue;
+        if (const auto node = graph.find_node(other.node)) {
+            occupied.push_back(*node);
+            if ((other.stationary && !other.has_mission) || (waiting && other.robot == waiting->robot))
+                parked.push_back(*node);
+        }
+    }
+    std::vector<const traffic::ProtectedRoute*> issued;
+    for (const auto& [id, base] : traffic_state.held) {
+        if (id == robot || base.map != graph.map_id) continue;
+        if (base.version != graph.version || base.reached >= base.nodes.size()) return {};
+        if (waiting && id == waiting->robot) continue;
+        const auto live = std::span(base.nodes).subspan(base.reached);
+        occupied.insert(occupied.end(), live.begin(), live.end());
+        issued.push_back(&base);
+        if (base.terminal_parking) parked.push_back(base.nodes.back());
+    }
+    const traffic::PointPassage geometry(graph, occupants, issued);
+    if (geometry.unknown_geometry()) return {};
+    return departure(graph, router, window, from, occupied, traffic_state.goals,
+        continuations, parked, [&](auto edge, auto to) { return geometry.clear(robot, edge, to); });
 }
 
 } // namespace work_point

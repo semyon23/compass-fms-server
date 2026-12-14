@@ -2,6 +2,7 @@
 
 #include "fms_types.pb.h"
 #include "missions/WorkPoint.hpp"
+#include "traffic/FixedRouteGate.hpp"
 
 #include <array>
 
@@ -159,6 +160,92 @@ TEST_CASE("A parked robot can serve a new visit after the previous queue", "[wor
     queued.steps.front().node_id = "Y";
     CHECK_FALSE(work_point::already_served(queued, 0, &last));
     CHECK_FALSE(work_point::already_served(queued, 0, nullptr));
+}
+
+TEST_CASE("A shared point approach keeps a usable exit for the first robot",
+          "[work-point][shared-point-approach]") {
+    constexpr std::uint32_t point = 0, entrance = 1, junction = 2, start = 3, parking = 4;
+    constexpr std::uint32_t wait_at = 5, east_parking = 6, far = 7, turn = 8;
+    Graph graph;
+    graph.map_id = "warehouse";
+    graph.version = 1;
+    graph.nodes = {{"work", 0, 8}, {"entry", 0, 4}, {"junction", 0, 0},
+                   {"start", -4, 0}, {"west", -8, 0}, {"wait", 4, 0},
+                   {"east", 8, 0}, {"far", 8, 4}, {"turn", 4, 4}};
+    for (std::uint32_t i = 0; i < graph.nodes.size(); ++i)
+        graph.node_index.emplace(graph.nodes[i].id, i);
+    const auto road = [&](std::uint32_t from, std::uint32_t to) {
+        graph.edges.push_back({std::to_string(graph.edges.size()), from, to, 4});
+        return static_cast<std::uint32_t>(graph.edges.size() - 1);
+    };
+    const auto both = [&](std::uint32_t from, std::uint32_t to) {
+        const auto edge = road(from, to);
+        road(to, from);
+        return edge;
+    };
+    both(point, entrance);
+    both(entrance, junction);
+    const auto join = both(start, junction);
+    both(start, parking);
+    const auto stage = both(junction, wait_at);
+    both(wait_at, east_parking);
+    road(east_parking, far);
+    road(far, turn);
+    road(turn, entrance);
+    routing::Router router(graph, 1.0);
+    const traffic::GrantWindow window(graph, 1.0);
+
+    const traffic::ProtectedRoute own{"follower", "follower/0/s0", graph.map_id, graph.version, {start}, {}, 0};
+    const std::map<std::string, traffic::ProtectedRoute> held{
+        {own.robot, own}, {"first", {"first", "first/0/s1", graph.map_id, graph.version, {point}, {}, 0}}};
+    std::vector<traffic::TrafficOccupant> fleet{
+        {"follower", graph.map_id, "start", true, true, 0.3},
+        {"first", graph.map_id, "work", true, true, 0.3}};
+    const std::array goals{point};
+    auto expected = std::size_t{2};
+    bool exit_before_approach = true;
+    SECTION("the approach frees the western exit and ends at the eastern stop") {}
+    SECTION("a parked robot blocks the western exit") {
+        fleet.push_back({"parked", graph.map_id, "west", true, false, 0.3});
+        expected = 0;
+    }
+    SECTION("both exits are already occupied") {
+        fleet.push_back({"parked-west", graph.map_id, "west", true, false, 0.3});
+        fleet.push_back({"parked-east", graph.map_id, "east", true, false, 0.3});
+        exit_before_approach = false;
+        expected = 0;
+    }
+
+    // Сначала проверяем сами рёбра по текущему парку. Снимок для выезда
+    // отвечает на другой вопрос: куда первый сможет уехать после подъезда.
+    const std::array bases{own, held.at("first")};
+    auto approach = own;
+    approach.nodes = {start, junction, wait_at};
+    approach.edges = {join, stage};
+    REQUIRE(traffic::FixedRouteGate{}.check(graph, fleet, bases, approach).granted);
+    const work_point::DepartureTraffic snapshot{fleet, held, goals, {}};
+    const auto before = work_point::departure_with_traffic(graph, router, window, point, "first", snapshot);
+    CHECK(before.has_value() == exit_before_approach);
+    if (before) CHECK(before->nodes.back() == east_parking);
+    const auto after = work_point::departure_with_traffic(graph, router, window, point, "first",
+        snapshot, traffic::ProjectedStop{own.robot, wait_at});
+    const auto boundary = window.junction_end(own.nodes, approach.nodes, 2, false, [&](auto index) {
+        return index == 2 && after.has_value();
+    });
+    REQUIRE(boundary);
+    CHECK(*boundary == expected);
+    if (after) {
+        CHECK(after->nodes == std::vector<std::uint32_t>{point, entrance, junction, start, parking});
+        auto exit = held.at("first");
+        exit.nodes = after->nodes;
+        exit.edges = after->edges;
+        // Прогноз разрешает только подъезд. Старый узел закрыт до State.
+        CHECK_FALSE(traffic::FixedRouteGate{}.check(graph, fleet, bases, exit).granted);
+        auto arrived = bases;
+        arrived.front().nodes = {wait_at};
+        fleet.front().node = "wait";
+        CHECK(traffic::FixedRouteGate{}.check(graph, fleet, arrived, exit).granted);
+    }
 }
 
 TEST_CASE("Handoff requires a confirmed drop for the same load and point", "[work-point]") {

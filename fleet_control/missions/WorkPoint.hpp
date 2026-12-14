@@ -4,8 +4,10 @@
 #include "traffic/GrantWait.hpp"
 #include "traffic/GrantWindow.hpp"
 #include "traffic/ParkingExit.hpp"
+#include "traffic/PointPassage.hpp"
 
 #include <functional>
+#include <map>
 #include <string_view>
 
 namespace fms::v1 { class RobotStatus; }
@@ -89,5 +91,18 @@ std::optional<routing::Route> departure(
     std::span<const traffic::ParkingContinuation> continuations, std::span<const std::uint32_t> parked = {},
     const routing::Router::AllowEdge& clear = {}, const std::function<bool(std::uint32_t)>& can_park = {},
     std::size_t search_limit = 0);
+
+struct DepartureTraffic {
+    std::span<const traffic::TrafficOccupant> occupants;
+    const std::map<std::string, traffic::ProtectedRoute>& held;
+    std::span<const std::uint32_t> goals;
+    std::span<const traffic::ParkingContinuation> continuations;
+};
+
+// Если задана остановка подходящего робота, проверяем выезд после его прибытия.
+std::optional<routing::Route> departure_with_traffic(
+    const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
+    std::uint32_t from, std::string_view robot, const DepartureTraffic& traffic,
+    std::optional<traffic::ProjectedStop> waiting = {});
 
 } // namespace work_point
