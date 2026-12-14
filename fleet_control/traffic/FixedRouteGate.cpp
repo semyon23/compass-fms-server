@@ -705,11 +705,14 @@ GateResult FixedRouteGate::check_impl(
                             auto review = wait ? wait->review : std::nullopt;
                             const bool extended = review && review->awaiting_extension;
                             const bool followed_exit = exit_wait && wait->blocker_order.has_value();
+                            const bool awaiting_final_state = extended && followed_exit && state.arrival &&
+                                state.arrival->order == *wait->blocker_order;
                             if (extended && (owner.robot != wait->blocker || owner.key != wait->blocker_key ||
                                 (!followed_exit && timing->tick >= review->until) ||
-                                !state.moving_order))
+                                (awaiting_final_state && review->awaiting_arrival && timing->tick >= review->until)))
                                 return std::nullopt;
-                            if (followed_exit && !state.moving_order) return std::nullopt;
+                            if ((review || followed_exit) && !state.moving_order && !awaiting_final_state)
+                                return std::nullopt;
                             const bool confirmed_motion = state.moving_order &&
                                 (state.fresh || (followed_exit && same_base && wait->blocker_order == state.moving_order));
                             const bool long_reverse_wait = !clearance && confirmed_motion &&
@@ -726,7 +729,6 @@ GateResult FixedRouteGate::check_impl(
                                 time_left = std::min(time_left, left.count());
                             }
                             if (time_left <= 0) return std::nullopt;
-                            if (review && !state.moving_order) return std::nullopt;
                             // На последнем разрешённом ребре поза у стоянки
                             // уточняет прогноз. Освобождение проверяет BaseGuard.
                             const bool awaiting_arrival = clearance && clearance->awaiting_arrival &&
@@ -742,7 +744,8 @@ GateResult FixedRouteGate::check_impl(
                             // На старте диспетчер уже подтвердил всю удерживаемую base.
                             if (awaiting_start) confirmed = owner.edges.size();
                             const auto exit = confirmed_exit_time(owner, resources, edge, node,
-                                timing->planner.grant_window, confirmed, time_left - start_delay, awaiting_arrival,
+                                timing->planner.grant_window, confirmed, time_left - start_delay,
+                                awaiting_arrival || awaiting_final_state,
                                 review && state.progress ? &*state.progress : nullptr);
                             if (!exit) return std::nullopt;
                             const auto release = *exit + start_delay;
@@ -753,6 +756,18 @@ GateResult FixedRouteGate::check_impl(
                                 (opposed(std::span(wanted.nodes).subspan(old_size - 1)) && !opposed(detour->nodes)) ||
                                 (extended && !waiting_leaves_exit(owner, confirmed)))
                                 return std::nullopt;
+
+                            if (awaiting_final_state) {
+                                // Подтверждённое движение закончилось у конца base.
+                                // Один раз ждём итоговый State в пределах прежнего срока.
+                                if (review->awaiting_arrival) return wait_here(*wait);
+                                auto next = *wait;
+                                next.reason = reason + " (wait for final arrival State)";
+                                next.review = DetourStateReview{state.arrival->state_at_ms,
+                                    std::min(wait->until, timing->tick +
+                                        std::chrono::milliseconds(DetourTiming::max_state_review)), true, true};
+                                return wait_here(next);
+                            }
 
                             const auto* detail = awaiting_arrival ? "wait for arrival confirmation" :
                                 awaiting_start ? "wait for transit departure start" : "wait for confirmed exit";

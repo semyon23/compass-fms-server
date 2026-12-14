@@ -1687,13 +1687,15 @@ traffic::DetourObservation MissionRunner::detour_observation(
 
     const bool at_reported_node = reached == base.reached && progress.last_node_index() == reached &&
         progress.last_node_id() == robot->last_node_id();
-    const auto healthy_stop = [&] {
-        return age <= traffic::DetourTiming::max_state_review && !robot->paused() &&
+    const auto healthy_standstill = [&] {
+        return age <= traffic::DetourTiming::max_state_review && !robot->paused() && !robot->driving() &&
             !robot->safety().field_violation() && robot->safety().emergency_stop() == fms1::EMERGENCY_STOP_NONE &&
-            stopped_on_node(*robot, graph, progress.last_node_id()) &&
             std::ranges::none_of(robot->errors(), [](const auto& error) {
                 return error.level() == fms1::ERROR_LEVEL_CRITICAL || error.level() == fms1::ERROR_LEVEL_FATAL;
             });
+    };
+    const auto healthy_stop = [&] {
+        return healthy_standstill() && stopped_on_node(*robot, graph, progress.last_node_id());
     };
     // Ещё один локальный резерв может уже появиться. Для прибытия
     // достаточно State с последней подтверждённой ревизией.
@@ -1712,6 +1714,16 @@ traffic::DetourObservation MissionRunner::detour_observation(
     if (robot->driving() || age <= traffic::DetourTiming::limits.max_sample_age)
         observation.confirmed_exit_edges = progress.released_nodes() - reached - 1;
     if (observation.confirmed_exit_edges && healthy_stop()) observation.departure_state_ms = *sample;
+    if (observation.confirmed_exit_edges == 1 && reached + 2 == base.nodes.size() && healthy_standstill()) {
+        const auto& from = graph.nodes[base.nodes[reached]];
+        const auto& end = graph.nodes[base.nodes.back()];
+        const auto& pose = robot->pose();
+        const auto distance = std::hypot(pose.x() - end.x, pose.y() - end.y);
+        // Поза из State уточняет причину остановки. Резерв ребра остаётся
+        // до отдельного подтверждения нового lastNodeId.
+        if (distance <= kOnNodeTolerance && distance < std::hypot(pose.x() - from.x, pose.y() - from.y))
+            observation.arrival = traffic::DetourObservation::Arrival{*sample, {graph.version, revision}};
+    }
     if (!observation.fresh) return observation;
 
     // Новый прогноз требует подтверждённого движения по текущему заказу.

@@ -65,6 +65,7 @@ namespace traffic {
         Time state_at_ms;
         std::chrono::steady_clock::time_point until;
         bool awaiting_extension = false;
+        bool awaiting_arrival = false;
     };
 
     struct DetourWait {
@@ -138,6 +139,12 @@ namespace traffic {
         std::optional<Time> departure_state_ms{};
         // Робот подтвердил прибытие на границу и ожидает продолжения base.
         std::optional<Time> boundary_state_ms{};
+        // State уже поместил робота у конца последнего ребра, но lastNodeId ещё прежний.
+        struct Arrival {
+            Time state_at_ms;
+            DetourOrder order;
+        };
+        std::optional<Arrival> arrival{};
     };
 
     struct TransitClearance {

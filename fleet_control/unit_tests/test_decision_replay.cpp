@@ -71,7 +71,7 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         if (const auto review = w.find("review"); review != w.end()) {
             wait->review = DetourStateReview{review->at("state_at_ms").get<Time>(),
                 tick + std::chrono::milliseconds(review->at("left_ms").get<Time>()),
-                review->value("awaiting_extension", false)};
+                review->value("awaiting_extension", false), review->value("awaiting_arrival", false)};
         }
     }
     const auto observe = [&](const ProtectedRoute& peer) {
@@ -82,6 +82,10 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         value.confirmed_exit_edges = o.value("confirmed_exit_edges", std::size_t{0});
         if (o.contains("departure_state_ms")) value.departure_state_ms = o.at("departure_state_ms").get<Time>();
         if (o.contains("boundary_state_ms")) value.boundary_state_ms = o.at("boundary_state_ms").get<Time>();
+        if (const auto arrival = o.find("arrival"); arrival != o.end()) {
+            value.arrival = DetourObservation::Arrival{arrival->at("state_at_ms").get<Time>(),
+                                                       arrival->at("order").get<DetourOrder>()};
+        }
         return value;
     };
     const auto can_wait = [&](std::uint32_t node) {
@@ -149,6 +153,15 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     // ожидания ещё не записывался. Остальные поля сравниваем по-прежнему.
     if (actual.wait && !frame.at("gate").at("wait").contains("continuation_left_ms"))
         actual_record["wait"].erase("continuation_left_ms");
+    const auto& expected_wait = frame.at("gate").at("wait");
+    if (actual.wait && expected_wait.is_object()) {
+        const auto expected_left = expected_wait.at("left_ms").get<Time>();
+        const auto actual_left = actual_record.at("wait").at("left_ms").get<Time>();
+        // В журнал попадают целые миллисекунды, а исходный расчёт
+        // дедлайна учитывает дробную часть времени до продления base.
+        if (std::abs(actual_left - expected_left) <= 1)
+            actual_record["wait"]["left_ms"] = expected_left;
+    }
     REQUIRE(actual_record.dump() == frame.at("gate").dump());
     if (frame.value("wait_for_transit_yield", false)) return actual;
 
@@ -1253,6 +1266,68 @@ TEST_CASE("v10 allows one confirmation window when the same blocker reaches its 
         CHECK_FALSE(detour.wait);
         REQUIRE(detour.detour);
         CHECK(detour.detour->edges == late.at("gate").at("detour").at("edges").get<std::vector<std::uint32_t>>());
+    }
+}
+
+TEST_CASE("Wait for the final State of a confirmed exit already at the target",
+          "[detour-arrival-confirmation][decision-replay]") {
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures/confirmed_exit_last_state.json";
+    std::ifstream input(path);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    const auto plan = [&](const json& frame) { return replay_frame(graph, router, planner, frame, false); };
+
+    // State уже даёт позицию у K и driving=false, но последний подтверждённый
+    // узел ещё J. Следующее сообщение только подтвердит прибытие к K.
+    auto arrival = saved.at("arrival");
+    const auto final_review = plan(arrival);
+    REQUIRE(final_review.wait);
+    CHECK_FALSE(final_review.granted);
+    CHECK_FALSE(final_review.detour);
+    REQUIRE(final_review.wait->review);
+    CHECK(final_review.wait->review->awaiting_arrival);
+    CHECK(final_review.wait->review->until == Clock::time_point{} + std::chrono::seconds(1));
+    CHECK(final_review.wait->until == Clock::time_point{} +
+          std::chrono::milliseconds(arrival.at("prior_wait").at("left_ms").get<Time>()));
+
+    SECTION("arrival at K releases the route through J") {
+        auto cleared = saved.at("clear");
+        cleared["prior_wait"] = replay::wait_record(&*final_review.wait,
+            Clock::time_point{} + std::chrono::milliseconds(17));
+        const auto direct = plan(cleared);
+        REQUIRE(direct.granted);
+        CHECK_FALSE(direct.wait);
+        CHECK_FALSE(direct.detour);
+        CHECK(direct.released_nodes == cleared.at("wanted").at("nodes").size());
+    }
+
+    SECTION("a later stopped State cannot restart the final arrival window") {
+        const auto replay_at = [&](Time age) {
+            arrival["prior_wait"] = replay::wait_record(&*final_review.wait,
+                Clock::time_point{} + std::chrono::milliseconds(age));
+            auto& report = arrival["observations"]["amr-02"]["arrival"];
+            report["state_at_ms"] = saved.at("arrival").at("observations").at("amr-02")
+                .at("arrival").at("state_at_ms").get<Time>() + age;
+            return plan(arrival);
+        };
+        const auto repeated = replay_at(500);
+        REQUIRE(repeated.wait);
+        REQUIRE(repeated.wait->review);
+        CHECK(repeated.wait->review->until + std::chrono::milliseconds(500) == final_review.wait->review->until);
+        const auto expired = replay_at(1'000);
+        CHECK_FALSE(expired.wait);
+        REQUIRE(expired.detour);
+    }
+
+    SECTION("a report from a different revision still permits the detour") {
+        arrival["observations"]["amr-02"]["arrival"]["order"]["revision"] = 3;
+        const auto other_order = plan(arrival);
+        CHECK_FALSE(other_order.wait);
+        REQUIRE(other_order.detour);
     }
 }
 
