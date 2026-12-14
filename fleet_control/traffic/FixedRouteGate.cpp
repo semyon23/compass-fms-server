@@ -605,10 +605,13 @@ GateResult FixedRouteGate::check_impl(
                 if (detour && !detour->edges.empty()) {
                     if (timing && !geometry_blocked) {
                         const auto direct = detour_router->path_seconds(std::span(wanted.edges).subspan(old_size - 1));
-                        const auto reverses_at_boundary = [&](const routing::Route& route) {
-                            return i == old_size && old_size > 1 && !route.edges.empty() &&
+                        const auto returns_along_base = [&](const routing::Route& route) {
+                            return old_size > 1 && !route.edges.empty() &&
                                 route.nodes[1] == old.nodes[old_size - 2] &&
                                 route.nodes[1] != wanted.nodes[old_size];
+                        };
+                        const auto reverses_at_boundary = [&](const routing::Route& route) {
+                            return i == old_size && returns_along_base(route);
                         };
                         constexpr Time max_expensive_wait = 30'000;
                         const auto saving = [&](const routing::Route& route) {
@@ -755,17 +758,35 @@ GateResult FixedRouteGate::check_impl(
                             // На старте диспетчер уже подтвердил всю удерживаемую base.
                             if (awaiting_start) confirmed = owner.edges.size();
                             const auto exit = confirmed_exit_time(owner, resources, edge, node,
-                                timing->planner.grant_window, confirmed, time_left - start_delay,
+                                timing->planner.grant_window, confirmed, kForever,
                                 awaiting_arrival || awaiting_final_state,
                                 review && state.progress ? &*state.progress : nullptr);
                             if (!exit) return std::nullopt;
                             const auto release = *exit + start_delay;
 
                             // В длину объезда входит и обратный ход по уже пройденному участку.
-                            const auto budget_ms = std::min<double>(saving(*detour), time_left);
-                            if (!(release <= budget_ms) ||
-                                (opposed(std::span(wanted.nodes).subspan(old_size - 1)) && !opposed(detour->nodes)) ||
-                                (extended && !waiting_leaves_exit(owner, confirmed)))
+                            const auto saved_ms = saving(*detour);
+                            const auto budget_ms = std::min<double>(saved_ms, time_left);
+                            const auto detour_avoids_queue = [&] {
+                                return opposed(std::span(wanted.nodes).subspan(old_size - 1)) && !opposed(detour->nodes);
+                            };
+                            if (!(release <= budget_ms)) {
+                                // Без свежей позы оценка снова включает целые рёбра.
+                                // Сохраняем прежний срок, пока подтверждён тот же выезд.
+                                if (followed_exit && same_base && blocker == wait->blocker &&
+                                    state.moving_order == wait->blocker_order && !state.fresh && !state.progress &&
+                                    returns_along_base(*detour) && saved_ms > DetourTiming::max_exit_wait) {
+                                    const auto left = std::chrono::ceil<std::chrono::milliseconds>(wait->until - timing->tick);
+                                    if (left.count() <= saved_ms && !detour_avoids_queue() &&
+                                        waiting_leaves_exit(owner, confirmed)) {
+                                        auto next = *wait;
+                                        next.reason = reason + " (wait for confirmed exit until previous deadline)";
+                                        return wait_here(next);
+                                    }
+                                }
+                                return std::nullopt;
+                            }
+                            if (detour_avoids_queue() || (extended && !waiting_leaves_exit(owner, confirmed)))
                                 return std::nullopt;
 
                             if (awaiting_final_state) {

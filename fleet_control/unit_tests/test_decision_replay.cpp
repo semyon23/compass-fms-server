@@ -1383,6 +1383,87 @@ TEST_CASE("Wait for the final State of a confirmed exit already at the target",
     }
 }
 
+TEST_CASE("v10 keeps a confirmed wait before the expensive reversal at n004",
+          "[n004-reverse-wait][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_reverse_wait_n004.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto pending = saved.at("pending");
+    const auto plan = [&](const json& frame) { return replay_frame(graph, router, planner, frame, false); };
+    const auto expect_reverse = [&](const json& frame) {
+        const auto choice = plan(frame);
+        CHECK_FALSE(choice.wait);
+        REQUIRE(choice.detour);
+        REQUIRE(choice.detour->nodes.size() > 1);
+        CHECK(graph.nodes[choice.detour->nodes[0]].id == "n004");
+        CHECK(graph.nodes[choice.detour->nodes[1]].id == "n076");
+    };
+
+    SECTION("the same confirmed exit keeps the original deadline and then the path opens") {
+        // Поза устарела, но последняя ревизия всё ещё подтверждает движение.
+        // За 6,106 с текущего бюджета пересчёт целых рёбер уже не укладывался.
+        const auto waiting = plan(pending);
+        REQUIRE(waiting.wait);
+        CHECK_FALSE(waiting.granted);
+        CHECK_FALSE(waiting.detour);
+        CHECK(waiting.wait->until == Clock::time_point{} + std::chrono::milliseconds(6'106));
+
+        // В кадре через 2,24 с прежний проезд свободен. Собственный участок
+        // восстановлен до исходной остановки, соседние резервы взяты из журнала.
+        auto cleared = saved.at("clear");
+        const auto age = cleared.at("at_ms").get<Time>() - pending.at("at_ms").get<Time>();
+        REQUIRE(age == 2'240);
+        cleared["prior_wait"] = replay::wait_record(&*waiting.wait,
+            Clock::time_point{} + std::chrono::milliseconds(age));
+        const auto direct = plan(cleared);
+        REQUIRE(direct.granted);
+        CHECK(direct.released_nodes == cleared.at("wanted").at("nodes").size());
+        CHECK_FALSE(direct.wait);
+        CHECK_FALSE(direct.detour);
+    }
+
+    SECTION("the original wait expires even if the same robot is still moving") {
+        pending["prior_wait"]["left_ms"] = 0;
+        expect_reverse(pending);
+    }
+
+    SECTION("a stopped robot no longer justifies the old wait") {
+        pending["observations"]["amr-06"] = {{"fresh", false}, {"progress", nullptr}};
+        expect_reverse(pending);
+    }
+
+    SECTION("another revision cannot inherit the old wait") {
+        pending["observations"]["amr-06"]["moving_order"]["revision"] = 4;
+        expect_reverse(pending);
+    }
+
+    SECTION("the robot must have confirmed the exit beyond the blocked node") {
+        pending["observations"]["amr-06"]["confirmed_exit_edges"] = 0;
+        expect_reverse(pending);
+    }
+
+    SECTION("fresh telemetry can rule out waiting within the remaining budget") {
+        auto& motion = pending["observations"]["amr-06"];
+        motion["fresh"] = true;
+        motion["progress"] = {{"observed_at", DetourTiming::now}, {"remaining_fraction", 1.0},
+            {"incoming_remaining", 279}, {"confirmed_edges", 2}};
+        // Со свежим кадром планировщик также проверяет подход до n054.
+        pending["can_wait"][std::to_string(graph.find_node("n054").value())] = true;
+        expect_reverse(pending);
+    }
+
+    SECTION("a ready opposing robot can make the bypass preferable") {
+        pending["ready_opposing"][0]["queued"] = true;
+        pending["ready_opposing"].push_back({{"path", pending["gate"]["detour"]["nodes"]}, {"queued", false}});
+        expect_reverse(pending);
+    }
+}
+
 TEST_CASE("v10 waits for the recorded departure State before reversing at n024", "[detour-state-review][decision-replay]") {
     const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_detour_state_review.json";
     std::ifstream input(file);
