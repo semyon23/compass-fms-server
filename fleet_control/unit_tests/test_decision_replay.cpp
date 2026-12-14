@@ -1294,6 +1294,58 @@ TEST_CASE("Wait for the final State of a confirmed exit already at the target",
     CHECK(final_review.wait->until == Clock::time_point{} +
           std::chrono::milliseconds(arrival.at("prior_wait").at("left_ms").get<Time>()));
 
+    // На GPU итоговый State с узлом K пришёл раньше снятия резерва J–K.
+    // Прогноз движения и признак прибытия исчезли, список резервов ещё прежний.
+    auto pending_release = arrival;
+    pending_release["observations"]["amr-02"] = {{"fresh", false}, {"progress", nullptr}};
+    const auto at = [&](json frame, Time elapsed) {
+        frame["prior_wait"] = replay::wait_record(&*final_review.wait,
+            Clock::time_point{} + std::chrono::milliseconds(elapsed));
+        return plan(frame);
+    };
+
+    SECTION("the final State can arrive before the reservation is updated") {
+        const auto pending = at(pending_release, 102);
+        REQUIRE(pending.wait);
+        REQUIRE(pending.wait->review);
+        CHECK_FALSE(pending.granted);
+        CHECK_FALSE(pending.detour);
+        CHECK(pending.released_nodes == 1);
+        CHECK(pending.wait->review->until + std::chrono::milliseconds(102) == final_review.wait->review->until);
+        CHECK(pending.wait->until + std::chrono::milliseconds(102) == final_review.wait->until);
+
+        const auto direct = at(saved.at("clear"), 110);
+        REQUIRE(direct.granted);
+        CHECK_FALSE(direct.wait);
+        CHECK_FALSE(direct.detour);
+        CHECK(direct.released_nodes == saved.at("clear").at("wanted").at("nodes").size());
+    }
+
+    SECTION("an unchanged reservation falls back to the detour at the original deadline") {
+        const auto last_tick = at(pending_release, 999);
+        REQUIRE(last_tick.wait);
+        CHECK_FALSE(last_tick.detour);
+        const auto expired = at(pending_release, 1'000);
+        CHECK_FALSE(expired.wait);
+        REQUIRE(expired.detour);
+    }
+
+    SECTION("a new route or order does not inherit the final arrival review") {
+        SECTION("the blocking robot has another protected route") {
+            for (auto& owner : pending_release["held"]) {
+                if (owner["robot"] == "amr-02") owner["key"] = "departing-peer/0/s1";
+            }
+        }
+        SECTION("the blocking robot reports another order revision") {
+            auto report = arrival.at("observations").at("amr-02").at("arrival");
+            report["order"]["revision"] = 3;
+            pending_release["observations"]["amr-02"]["arrival"] = std::move(report);
+        }
+        const auto changed = at(pending_release, 102);
+        CHECK_FALSE(changed.wait);
+        REQUIRE(changed.detour);
+    }
+
     SECTION("arrival at K releases the route through J") {
         auto cleared = saved.at("clear");
         cleared["prior_wait"] = replay::wait_record(&*final_review.wait,

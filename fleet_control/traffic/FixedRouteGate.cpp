@@ -577,6 +577,18 @@ GateResult FixedRouteGate::check_impl(
                 constexpr auto queue_reason = " (ready opposing request on the SIPP route)";
                 const bool waiting_path_opposed = wait && opposed(wait->timed_path);
 
+                // Итоговый State может обновить наблюдение раньше резерва. Пока
+                // тот же участок занят, сохраняем прежний срок ожидания.
+                if (wait && wait->blocker_order && wait->review && wait->review->awaiting_arrival &&
+                    same_base && !expired && blocker == wait->blocker &&
+                    !(lane_blocked && node_blocked && lane_owner != node_owner) &&
+                    timing->tick < wait->review->until) {
+                    const auto& state = observe_peer();
+                    if ((!state.arrival || state.arrival->order == *wait->blocker_order) &&
+                        (!state.moving_order || state.moving_order == wait->blocker_order))
+                        return wait_here(*wait);
+                }
+
                 // Пока кадр именно тот же, сохраняем решение до события или дедлайна.
                 if (wait && wait->review && !wait->review->awaiting_extension && same_base && !expired &&
                     blocker == wait->blocker &&
@@ -708,8 +720,7 @@ GateResult FixedRouteGate::check_impl(
                             const bool awaiting_final_state = extended && followed_exit && state.arrival &&
                                 state.arrival->order == *wait->blocker_order;
                             if (extended && (owner.robot != wait->blocker || owner.key != wait->blocker_key ||
-                                (!followed_exit && timing->tick >= review->until) ||
-                                (awaiting_final_state && review->awaiting_arrival && timing->tick >= review->until)))
+                                review->awaiting_arrival || (!followed_exit && timing->tick >= review->until)))
                                 return std::nullopt;
                             if ((review || followed_exit) && !state.moving_order && !awaiting_final_state)
                                 return std::nullopt;
@@ -759,9 +770,9 @@ GateResult FixedRouteGate::check_impl(
 
                             if (awaiting_final_state) {
                                 // Подтверждённое движение закончилось у конца base.
-                                // Один раз ждём итоговый State в пределах прежнего срока.
-                                if (review->awaiting_arrival) return wait_here(*wait);
+                                // Запоминаем резерв на момент начала короткого ожидания.
                                 auto next = *wait;
+                                next.blocker_reached = owner.reached;
                                 next.reason = reason + " (wait for final arrival State)";
                                 next.review = DetourStateReview{state.arrival->state_at_ms,
                                     std::min(wait->until, timing->tick +
