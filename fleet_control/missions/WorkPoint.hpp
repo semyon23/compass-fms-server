@@ -90,7 +90,7 @@ std::optional<routing::Route> departure(
     std::uint32_t from, std::span<const std::uint32_t> occupied, std::span<const std::uint32_t> goals,
     std::span<const traffic::ParkingContinuation> continuations, std::span<const std::uint32_t> parked = {},
     const routing::Router::AllowEdge& clear = {}, const std::function<bool(std::uint32_t)>& can_park = {},
-    std::size_t search_limit = 0);
+    std::size_t search_limit = 0, bool allow_corridor = false);
 
 struct DepartureTraffic {
     std::span<const traffic::TrafficOccupant> occupants;

@@ -1475,6 +1475,20 @@ bool MissionRunner::queue_extension(
     }
     const auto* graph = maps_.find(mission->map_id);
     if (!graph || graph->version != reserved.version) return false;
+    const auto& base = held->second;
+    const auto* planner = maps_.timed_detour(mission->map_id);
+    if (!planner || base.nodes.empty() || base.reached >= base.nodes.size() ||
+        reserved.nodes.size() <= base.nodes.size()) return false;
+    const auto scope = decision.kind == traffic::GrantKind::Recovery;
+    const bool transit_departure = mission->transit_yield && base.edges.empty();
+    if (transit_departure) {
+        // Служебный выезд резервируем до стоянки. Усечение здесь снова
+        // оставило бы робота между ожидающим соседом и перекрёстком.
+        if (scope || request.has_replace_tail() || !reaches_step_end(plan->second, step, reserved, &request) ||
+            !ready_to_cross(*mission, plan->second, step, *graph, base)) return false;
+        const auto route = transit_yield_route(*mission, *graph, mission->robot_id, base.nodes.front());
+        if (!route || route->nodes != reserved.nodes || route->edges != reserved.edges) return false;
+    }
     std::optional<traffic::TrafficPassages> claims;
     const auto can_hold = [&](auto node, bool final) {
         if (!final && !claims) {
@@ -1487,10 +1501,8 @@ bool MissionRunner::queue_extension(
         return (final || claims->can_wait(graph->map_id, graph->nodes[node].id, mission->robot_id)) &&
             stop_admitted(*mission, plan->second, step, node, final, false);
     };
-    if (held->second.edges.empty() && !before_conflict && !shared[0] && !shared[1]) {
-        const auto* timed = maps_.timed_detour(mission->map_id);
-        if (!timed) return false;
-        if (const auto end = timed->grant_window.approach_end(reserved.nodes)) {
+    if (!transit_departure && base.edges.empty() && !before_conflict && !shared[0] && !shared[1]) {
+        if (const auto end = planner->grant_window.approach_end(reserved.nodes)) {
             // Если за соседа выбрали проезд через перекрёсток, нельзя засчитать
             // короткий подъезд как освобождение выезда. Его обычный проход выдаст подход.
             if (decision.kind == traffic::GrantKind::Extension) return false;
@@ -1505,23 +1517,21 @@ bool MissionRunner::queue_extension(
             request.set_released_nodes(static_cast<std::uint32_t>(stop + 1));
         }
     }
-    const auto& base = held->second;
-    const auto* planner = maps_.timed_detour(mission->map_id);
-    if (!planner || base.nodes.empty() || base.reached >= base.nodes.size() ||
-        reserved.nodes.size() <= base.nodes.size()) return false;
     const auto tail = std::span(reserved.nodes).subspan(base.nodes.size() - 1);
     const bool terminal = reaches_step_end(plan->second, step, reserved, &request);
-    const auto scope = decision.kind == traffic::GrantKind::Recovery;
     const auto issued = std::span(base.nodes).subspan(base.reached);
     // Для уже проверенного предложения считаем границу от конца base.
     // Маршрут в резерве и индекс достигнутого узла остаются прежними.
     if (rolling_junction && (scope || issued.size() < 2)) return false;
     const auto window_start = rolling_junction ? issued.last(1) : issued;
-    auto limit = planner->grant_window.junction_end(window_start,
-        tail, tail.size() - 1, terminal, [&](auto i) {
-            if (!scope) return i + 1 == tail.size();
-            return can_hold(tail[i], terminal && i + 1 == tail.size());
-        }, shared);
+    std::optional<std::size_t> limit;
+    if (!transit_departure) {
+        limit = planner->grant_window.junction_end(window_start,
+            tail, tail.size() - 1, terminal, [&](auto i) {
+                if (!scope) return i + 1 == tail.size();
+                return can_hold(tail[i], terminal && i + 1 == tail.size());
+            }, shared);
+    }
     if (rolling_junction && !limit) return false;
     if (before_conflict) {
         // Перепроверяем выбранную остановку перед общим участком.
@@ -2611,10 +2621,20 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         asio::co_spawn(io_context_, cancel_stale_transit_yield(mission->id), log_failure);
                         continue;
                     }
-                    // При новой занятости ждём доступности всей стоянки перед
-                    // началом служебного движения. Уже выданная base неизменна.
-                    if (!at_boundary || !traffic_gate_.check(*graph, occupants, held, wanted).granted ||
-                        !transit_yield_route(*mission, *graph, mission->robot_id, current.nodes.front())) continue;
+                    if (!at_boundary || !ready_to_cross(*mission, plan, step, *graph, current)) continue;
+                    const auto grant = traffic::transit_departure_grant(*graph, timed->grant_window,
+                        occupants, held, wanted);
+                    if (!grant.granted || !stop_admitted(*mission, plan, step, wanted.nodes.back(), true)) continue;
+
+                    // Ставим проезд до стоянки в обычную очередь перекрёстков.
+                    // Ожидающий робот получит продолжение по принятому State.
+                    bids.push_back(traffic::junction_bid(timed->grant_window, mission->map_id,
+                        {wanted.nodes, wanted.edges, remaining}, candidate.rank, true));
+                    const auto decision = traffic::grant_decision(traffic::GrantKind::Extension,
+                        planning_started, candidate.rank.wait_ms, candidate.step_attempt, plan.grant_block.sample());
+                    pending.push_back({&candidate, std::move(wanted), {}, decision,
+                        false, {}, {}, 0, false, {}, {}, grants});
+                    continue;
                 }
                 // Для обычной выдачи достаточно принятого State на старте шага.
                 const bool allow_following_approach = stage_first_base &&

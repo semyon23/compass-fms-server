@@ -9,11 +9,18 @@
 
 namespace traffic {
 
+struct TransitPassage {
+    std::string_view robot;
+    std::uint32_t edge;
+};
+
 struct TransitSnapshot {
     std::span<const TrafficOccupant> occupants;
     std::span<const ProtectedRoute> bases;
     std::span<const std::uint32_t> goals;
     std::span<const ParkingContinuation> exits;
+    // Рёбра текущих шагов. Запрещают стоянку на нужной соседу путевой точке.
+    std::span<const TransitPassage> passages{};
 };
 
 struct TransitMove {
@@ -62,5 +69,11 @@ std::optional<TransitYield> plan_transit_yield(const Graph& graph, routing::Rout
 std::optional<routing::Route> transit_parking_path(const Graph& graph, routing::Router& router,
     const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
     std::uint32_t from, std::uint32_t destination);
+
+// Служебный выезд заканчивается на проверенной стоянке. Частичный
+// проезд через перекрёсток не считаем допустимой первой base.
+GateResult transit_departure_grant(const Graph& graph, const GrantWindow& window,
+    std::span<const TrafficOccupant> occupants, std::span<const ProtectedRoute> bases,
+    const ProtectedRoute& wanted);
 
 } // namespace traffic

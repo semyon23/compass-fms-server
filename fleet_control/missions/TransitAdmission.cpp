@@ -101,14 +101,17 @@ std::optional<routing::Route> MissionRunner::transit_yield_route(const Mission& 
         !router || !timed || !destination) return {};
     auto active = missions_.active();
     std::erase_if(active, [&](const Mission* mission) { return mission->id == move.id; });
-    const auto protection = departure_protection(graph, active, robot);
+    const auto protection = departure_protection(graph, active, robot, true);
     const auto occupants = traffic_availability_->traffic_occupants();
     std::vector<traffic::ProtectedRoute> held;
     for (const auto& [id, base] : traffic_routes_) {
         if (id != robot && base.map == graph.map_id) held.push_back(base);
     }
-    return traffic::transit_parking_path(graph, *router, timed->grant_window,
-        {occupants, held, protection.goals, protection.exits}, robot, from, *destination);
+    auto route = traffic::transit_parking_path(graph, *router, timed->grant_window,
+        {occupants, held, protection.goals, protection.exits, protection.passages}, robot, from, *destination);
+    const auto left = static_cast<double>(move.transit_yield->until_ms - now_ms()) / 1000;
+    if (route && route->seconds + traffic::TransitYield::state_margin_seconds >= left) return {};
+    return route;
 }
 
 const traffic::ProtectedRoute* MissionRunner::confirmed_transit_base(const Mission& move) const {
@@ -225,9 +228,9 @@ bool MissionRunner::try_transit_yield(const GrantCandidate& candidate, const Gra
     }
     if (idle.empty()) return false;
     searched = true;
-    const auto protection = departure_protection(graph, active, {});
+    const auto protection = departure_protection(graph, active, {}, true);
     const auto proposal = traffic::plan_transit_yield(graph, *router, timed->grant_window,
-        {occupants, held, protection.goals, protection.exits}, wanted, idle, budget);
+        {occupants, held, protection.goals, protection.exits, protection.passages}, wanted, idle, budget);
     if (!proposal || (wait && wait->requested.size() + proposal->moves.size() > 2)) return false;
 
     const auto& first = proposal->moves.front();

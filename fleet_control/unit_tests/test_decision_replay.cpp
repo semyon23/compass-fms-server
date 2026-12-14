@@ -602,6 +602,216 @@ TEST_CASE("v10 short routes open after the parked robots yield", "[transit-yield
     }
 }
 
+TEST_CASE("A transit yield can start from n005 and cross to safe parking", "[transit-first-grant][decision-replay]") {
+    const auto fixture = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_transit_yield.json";
+    std::ifstream input(fixture);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const GrantWindow window(graph, speed);
+    const auto node = [&](const std::string& id) { return graph.find_node(id).value(); };
+
+    // Маршруты из журнала AddMission для m-wy1vy5yl и служебной уступки.
+    const auto recorded = [&](std::string robot, std::string key, std::initializer_list<std::string> ids) {
+        ProtectedRoute route{std::move(robot), std::move(key), graph.map_id, graph.version, {}, {}, 0};
+        for (const auto& id : ids) {
+            if (!route.nodes.empty())
+                route.edges.push_back(graph.edge_index.at(graph.nodes[route.nodes.back()].id + "_" + id));
+            route.nodes.push_back(node(id));
+        }
+        return route;
+    };
+    const auto waiting = recorded("amr-02", "wait/0/s0",
+        {"n054", "n005", "n055", "n006", "n018", "n007", "n050", "n008", "n070"});
+    const auto departure = recorded("amr-01", "yield/0/s0",
+        {"n005", "n055", "n006", "n018", "n007", "n050", "n008", "n040", "n059"});
+    auto blockers = std::vector<TrafficOccupant>{
+        {"amr-01", graph.map_id, "n005", true, false, 0.55},
+        {"amr-02", graph.map_id, "n054", true, true, 0.55},
+        {"amr-03", graph.map_id, "n062", true, false, 0.55},
+        {"amr-04", graph.map_id, "n001", true, false, 0.55},
+        {"amr-05", graph.map_id, "n023", true, false, 0.55},
+        {"amr-06", graph.map_id, "n065", true, false, 0.55},
+    };
+    const std::array bases{recorded("amr-02", waiting.key, {"n054"}),
+                           recorded("amr-01", departure.key, {"n005"})};
+    REQUIRE(window.approach_end(departure.nodes) == 1);
+    REQUIRE(window.inside_corridor(node("n055")));
+    REQUIRE_FALSE(FixedRouteGate{}.check(graph, blockers, bases, waiting).granted);
+
+    SECTION("only the checked parking stop can end the first grant") {
+        const std::array goals{node("n070")};
+        const std::array exits{ParkingContinuation{node("n054"), node("n070"), false, "amr-02"}};
+        std::vector<TransitPassage> passages;
+        for (auto edge : waiting.edges) passages.push_back({"amr-02", edge});
+        const auto selected = plan_transit_yield(graph, router, window,
+            {blockers, std::span(bases).first(1), goals, exits, passages}, waiting,
+            std::array<std::string, 1>{"amr-01"}, TransitYield::max_wait_seconds);
+        REQUIRE(selected);
+        REQUIRE(selected->moves.size() == 1);
+        // Свободная боковая ветка позволяет уехать на одно ребро вместо дальнего кармана n059.
+        const auto& nearby = selected->moves.front().route;
+        REQUIRE(nearby.nodes.size() == 2);
+        CHECK(nearby.nodes.front() == node("n005"));
+        CHECK_FALSE(std::ranges::contains(waiting.nodes, nearby.nodes.back()));
+
+        // Полностью проверенный длинный выезд по-прежнему допустим, если ближний вариант закрыт.
+        const auto old = FixedRouteGate{}.plan_extension(graph, blockers, bases, departure,
+            [](auto) { return false; }, nullptr, nullptr, false, &window, true);
+        REQUIRE(old.reason == "no safe stop before the first junction");
+        const auto grant = transit_departure_grant(graph, window, blockers, bases, departure);
+        REQUIRE(grant.granted);
+        CHECK(grant.released_nodes == departure.nodes.size());
+
+        // Пока AMR 01 держит base через общий проезд, AMR 02 остаётся в n054.
+        const std::array in_use{bases.front(), departure};
+        CHECK_FALSE(FixedRouteGate{}.check(graph, blockers, in_use, waiting).granted);
+        blockers.front().node = "n059";
+        const std::array arrived{bases.front(), recorded("amr-01", departure.key, {"n059"})};
+        CHECK(FixedRouteGate{}.check(graph, blockers, arrived, waiting).granted);
+    }
+
+    SECTION("an occupied intersection prevents the complete grant") {
+        blockers.push_back({"parked", graph.map_id, "n006", true, false, 0.55});
+        CHECK_FALSE(transit_departure_grant(graph, window, blockers, bases, departure).granted);
+    }
+
+    SECTION("a free node on the waiting route is unsuitable for parking") {
+        std::vector<TransitPassage> passages;
+        for (auto edge : waiting.edges) passages.push_back({"amr-02", edge});
+        CHECK_FALSE(transit_parking_path(graph, router, window,
+            {blockers, std::span(bases).first(1), {}, {}, passages}, "amr-01", node("n005"), node("n055")));
+    }
+}
+
+TEST_CASE("v10 transit yield uses a free waypoint off the waiting route",
+          "[transit-nearest-waypoint][decision-replay]") {
+    const auto fixture = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_transit_yield.json";
+    std::ifstream input(fixture);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const GrantWindow window(graph, speed);
+    const auto node = [&](const std::string& id) { return graph.find_node(id).value(); };
+    const auto lane = [&](const std::string& id) { return graph.edge_index.at(id); };
+
+    // Ручная заявка m-7682zfw1. Два робота стоят на её пути, третий закрывает карман n066.
+    const std::array occupants{
+        TrafficOccupant{"amr-01", graph.map_id, "n012", true, false, 0.55},
+        TrafficOccupant{"amr-02", graph.map_id, "n019", true, false, 0.55},
+        TrafficOccupant{"amr-03", graph.map_id, "n062", true, false, 0.55},
+        TrafficOccupant{"amr-04", graph.map_id, "n001", true, false, 0.55},
+        TrafficOccupant{"amr-05", graph.map_id, "n023", true, false, 0.55},
+        TrafficOccupant{"amr-06", graph.map_id, "n065", true, true, 0.55},
+    };
+    const ProtectedRoute base{"amr-06", "wait/0/s0", graph.map_id, graph.version, {node("n065")}, {}, 0};
+    const ProtectedRoute wanted{"amr-06", base.key, graph.map_id, graph.version,
+        {node("n065"), node("n019"), node("n086"), node("n001"), node("n052"), node("n079")},
+        {lane("n065_n019"), lane("n019_n086"), lane("n086_n001"), lane("n001_n052"), lane("n052_n079")}, 0};
+    const std::array goals{node("n079")};
+    const std::array exits{ParkingContinuation{node("n065"), node("n079"), false, "amr-06"}};
+    const std::array<std::string, 2> idle{"amr-02", "amr-04"};
+    TransitSnapshot frame{occupants, std::span(&base, 1), goals, exits};
+
+    SECTION("the two blockers can each move one edge off the waiting route") {
+        REQUIRE(window.inside_corridor(node("n085")));
+        REQUIRE(window.inside_corridor(node("n056")));
+        const auto plan = plan_transit_yield(graph, router, window, frame, wanted, idle, 30);
+        REQUIRE(plan);
+        REQUIRE(plan->moves.size() == 2);
+        CHECK(plan->seconds < 10);
+        auto parked = occupants;
+        std::map<std::string, std::string> stops;
+        for (const auto& move : plan->moves) {
+            const auto stop = graph.nodes[move.route.nodes.back()].id;
+            stops.emplace(move.robot, stop);
+            auto robot = std::ranges::find(parked, move.robot, &TrafficOccupant::robot);
+            REQUIRE(robot != parked.end());
+            const ProtectedRoute home{move.robot, "clear/0/s0", graph.map_id, graph.version,
+                {move.route.nodes.front()}, {}, 0};
+            const ProtectedRoute departure{move.robot, home.key, graph.map_id, graph.version,
+                move.route.nodes, move.route.edges, 0};
+            const std::array issued{base, home};
+            REQUIRE(transit_departure_grant(graph, window, parked, issued, departure).granted);
+            robot->node = stop;
+        }
+        CHECK(stops.at("amr-02") == "n085");
+        CHECK(stops.at("amr-04") == "n056");
+        CHECK(FixedRouteGate{}.check(graph, parked, std::span(&base, 1), wanted).granted);
+    }
+
+    SECTION("an active passage keeps the nearest waypoint available for its owner") {
+        const std::array passages{TransitPassage{"amr-03", lane("n085_n012")}};
+        frame.passages = passages;
+        CHECK_FALSE(transit_parking_path(graph, router, window, frame, "amr-02", node("n019"), node("n085")));
+        const auto plan = plan_transit_yield(graph, router, window, frame, wanted, idle, 30);
+        REQUIRE(plan);
+        const auto amr02 = std::ranges::find(plan->moves, "amr-02", &TransitMove::robot);
+        REQUIRE(amr02 != plan->moves.end());
+        CHECK(amr02->route.nodes.back() == node("n042"));
+    }
+}
+
+TEST_CASE("A waypoint beside an active edge must leave body clearance", "[transit-nearest-waypoint]") {
+    Graph graph{.map_id = "test", .version = 1};
+    graph.nodes = {{"wait", -3, 0}, {"blocker", 0, 0}, {"goal", 4, 0}, {"stop", 0, 3},
+        {"pocket", 0, 6}, {"near", -2, 3.8}, {"far", 2, 3.8}};
+    for (std::uint32_t i = 0; i < graph.nodes.size(); ++i)
+        graph.node_index.emplace(graph.nodes[i].id, i);
+    graph.edges = {{"approach", 0, 1, 3}, {"through", 1, 2, 4}, {"park", 1, 3, 3},
+        {"back", 3, 1, 3}, {"pocket", 3, 4, 3}, {"leave", 4, 3, 3}, {"cross", 5, 6, 4}};
+    routing::Router router(graph, 1.0);
+    const GrantWindow window(graph, 1.0);
+    const std::array occupants{
+        TrafficOccupant{"waiter", "test", "wait", true, true, 0.55},
+        TrafficOccupant{"parked", "test", "blocker", true, false, 0.55},
+        TrafficOccupant{"peer", "test", "near", true, true, 0.55},
+    };
+    const std::array bases{ProtectedRoute{"waiter", "wait/0/s0", "test", 1, {0}, {}, 0},
+                           ProtectedRoute{"peer", "peer/0/s0", "test", 1, {5}, {}, 0}};
+    TransitSnapshot frame{occupants, bases, {}, {}};
+    REQUIRE(transit_parking_path(graph, router, window, frame, "parked", 1, 3));
+
+    // У пересекающего ребра другие ID узлов, но корпус в stop перекроет его.
+    const std::array passages{TransitPassage{"peer", 6}};
+    frame.passages = passages;
+    CHECK_FALSE(transit_parking_path(graph, router, window, frame, "parked", 1, 3));
+}
+
+TEST_CASE("A pocket next to the blocker needs only one released edge", "[transit-first-grant]") {
+    Graph graph{.map_id = "test", .version = 1};
+    graph.nodes = {{"wait", -3, 0}, {"blocker", 0, 0}, {"goal", 4, 0}, {"pocket", 0, 3}};
+    for (std::uint32_t i = 0; i < graph.nodes.size(); ++i)
+        graph.node_index.emplace(graph.nodes[i].id, i);
+    graph.edges = {{"approach", 0, 1, 3}, {"through", 1, 2, 4}, {"park", 1, 3, 3}, {"leave", 3, 1, 3}};
+    routing::Router router(graph, 1.0);
+    const GrantWindow window(graph, 1.0);
+    const std::array occupants{
+        TrafficOccupant{"waiter", "test", "wait", true, true, 0.55},
+        TrafficOccupant{"parked", "test", "blocker", true, false, 0.55},
+    };
+    const ProtectedRoute base{"waiter", "wait/0/s0", "test", 1, {0}, {}, 0};
+    const ProtectedRoute waiting{"waiter", base.key, "test", 1, {0, 1, 2}, {0, 1}, 0};
+    const std::array goals{2U};
+    const auto selected = plan_transit_yield(graph, router, window, {occupants, std::span(&base, 1), goals, {}},
+        waiting, std::array<std::string, 1>{"parked"}, 12);
+    REQUIRE(selected);
+    REQUIRE(selected->moves.size() == 1);
+
+    // Уже соседний узел освобождает проезд. Дальнейший маршрут в base не нужен.
+    const auto& route = selected->moves.front().route;
+    CHECK(route.nodes == std::vector<std::uint32_t>{1, 3});
+    const std::array issued{base, ProtectedRoute{"parked", "yield/0/s0", "test", 1, {1}, {}, 0}};
+    const ProtectedRoute departure{"parked", issued.back().key, "test", 1, route.nodes, route.edges, 0};
+    const auto grant = transit_departure_grant(graph, window, occupants, issued, departure);
+    REQUIRE(grant.granted);
+    CHECK(grant.released_nodes == 2);
+}
+
 TEST_CASE("Replay keeps the last fraction of a traffic wait", "[decision-replay]") {
     const Clock::time_point tick{};
     DetourWait w{"A/1", "B", "B/1", 2, tick + std::chrono::microseconds(1), "peer moving"};

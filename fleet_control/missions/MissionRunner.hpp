@@ -332,9 +332,10 @@ private:
     struct DepartureProtection {
         std::vector<std::uint32_t> goals;
         std::vector<traffic::ParkingContinuation> exits;
+        std::vector<traffic::TransitPassage> passages;
     };
     DepartureProtection departure_protection(const Graph& graph, std::span<Mission* const> active,
-                                             std::string_view departing_robot) const;
+                                             std::string_view departing_robot, bool record_passages = false) const;
     std::optional<routing::Route> point_departure_path(const Graph& graph, std::uint32_t from, const std::string& robot,
         std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
         std::optional<traffic::ProjectedStop> waiting = {});

@@ -13,6 +13,23 @@ constexpr std::size_t max_movers = 2;
 constexpr std::size_t max_parking_choices = 3;
 constexpr std::size_t search_limit = 4'000;
 
+bool preserves_passages_at_stop(const Graph& graph, const TransitSnapshot& snapshot,
+                               const std::string& robot, std::uint32_t stop) {
+    if (snapshot.passages.empty()) return true;
+    std::vector dimensions(snapshot.occupants.begin(), snapshot.occupants.end());
+    for (auto& occupant : dimensions) {
+        occupant.node.clear();
+        occupant.pose.reset();
+    }
+
+    // Сравниваем корпус уступающего в новой точке с рёбрами соседей.
+    // Реальные положения и уже выданные base проверяются отдельно.
+    const PointPassage parked(graph, dimensions, {}, ProjectedStop{robot, stop});
+    return !parked.unknown_geometry() && std::ranges::none_of(snapshot.passages, [&](const auto& passage) {
+        return passage.robot != robot && parked.edge_blocker(passage.robot, passage.edge).has_value();
+    });
+}
+
 std::optional<routing::Route> parking_path(const Graph& graph, routing::Router& router,
     const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
     std::uint32_t from, const std::function<bool(std::uint32_t)>& can_park) {
@@ -30,7 +47,8 @@ std::optional<routing::Route> parking_path(const Graph& graph, routing::Router& 
     }
 
     for (const auto& base : snapshot.bases) {
-        if (base.robot == robot || base.map != graph.map_id) continue;
+        if (base.robot == robot) return {};
+        if (base.map != graph.map_id) continue;
         if (base.version != graph.version || base.reached >= base.nodes.size() ||
             base.edges.size() + 1 != base.nodes.size()) return {};
         const auto live = std::span(base.nodes).subspan(base.reached);
@@ -43,9 +61,34 @@ std::optional<routing::Route> parking_path(const Graph& graph, routing::Router& 
     if (geometry.unknown_geometry() || geometry.node_blocker(robot, from) ||
         std::ranges::find(occupied, from) != occupied.end()) return {};
 
-    return work_point::departure(graph, router, window, from, occupied, snapshot.goals, snapshot.exits, parked,
-        [&](auto edge, auto to) { return !lanes[resources.lane_resource(edge)] && geometry.clear(robot, edge, to); },
-        can_park, search_limit);
+    auto bases = std::vector(snapshot.bases.begin(), snapshot.bases.end());
+    // У свободного робота ещё нет заказа. Для оценки защищаем его старт на копии.
+    const ProtectedRoute origin{robot, "transit-departure", graph.map_id, graph.version, {from}, {}, 0};
+    bases.push_back(origin);
+    std::vector<bool> passage_nodes(graph.nodes.size());
+    for (const auto& passage : snapshot.passages) {
+        if (passage.robot == robot) continue;
+        const auto& edge = graph.edges.at(passage.edge);
+        passage_nodes[edge.from] = true;
+        passage_nodes[edge.to] = true;
+    }
+    std::vector<std::uint32_t> rejected;
+    for (std::size_t attempt = 0; attempt < max_parking_choices; ++attempt) {
+        auto path = work_point::departure(graph, router, window, from, occupied, snapshot.goals,
+            snapshot.exits, parked,
+            [&](auto edge, auto to) { return !lanes[resources.lane_resource(edge)] && geometry.clear(robot, edge, to); },
+            [&](auto node) {
+                return can_park(node) && (!window.inside_corridor(node) || !passage_nodes[node]) &&
+                    !std::ranges::contains(rejected, node);
+            }, search_limit, true);
+        if (!path) return {};
+        const auto stop = path->nodes.back();
+        const ProtectedRoute wanted{robot, origin.key, graph.map_id, graph.version, path->nodes, path->edges, 0};
+        if ((!window.inside_corridor(stop) || preserves_passages_at_stop(graph, snapshot, robot, stop)) &&
+            transit_departure_grant(graph, window, snapshot.occupants, bases, wanted).granted) return path;
+        rejected.push_back(stop);
+    }
+    return {};
 }
 
 bool keeps_parked_exits(const Graph& graph, std::span<const TrafficOccupant> before,
@@ -119,6 +162,21 @@ bool parking_leaves_exits(const Graph& graph, routing::Router& router, const Tra
 
 } // namespace
 
+GateResult transit_departure_grant(const Graph& graph, const GrantWindow& window,
+    std::span<const TrafficOccupant> occupants, std::span<const ProtectedRoute> bases,
+    const ProtectedRoute& wanted) {
+    // Все перекрёстки этой base должны помещаться в штатный горизонт очередности.
+    if (wanted.reached != 0 || wanted.edges.empty() || wanted.edges.size() > GrantWindow::intersection_lookahead ||
+        wanted.nodes.size() != wanted.edges.size() + 1 ||
+        wanted.nodes.front() == wanted.nodes.back() ||
+        window.is_junction(wanted.nodes.back())) {
+        return {false, "no parking stop within the transit grant"};
+    }
+    auto result = FixedRouteGate{}.check(graph, occupants, bases, wanted);
+    if (result.released_nodes != wanted.nodes.size()) result.granted = false;
+    return result;
+}
+
 std::optional<routing::Route> transit_parking_path(const Graph& graph, routing::Router& router,
     const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
     std::uint32_t from, std::uint32_t destination) {
@@ -178,7 +236,7 @@ std::optional<TransitYield> plan_transit_yield(const Graph& graph, routing::Rout
         const auto original = *item;
         std::vector<std::uint32_t> rejected;
         for (std::size_t attempt = 0; attempt < max_parking_choices; ++attempt) {
-            const TransitSnapshot frame{projected, snapshot.bases, snapshot.goals, snapshot.exits};
+            const TransitSnapshot frame{projected, snapshot.bases, snapshot.goals, snapshot.exits, snapshot.passages};
             auto path = parking_path(graph, router, window, frame, robot, from, [&](auto node) {
                 return std::ranges::find(tail, node) == tail.end() &&
                        std::ranges::find(rejected, node) == rejected.end();

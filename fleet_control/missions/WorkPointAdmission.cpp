@@ -226,7 +226,7 @@ std::optional<routing::Route> MissionRunner::point_departure_path(const Graph& g
 }
 
 MissionRunner::DepartureProtection MissionRunner::departure_protection(const Graph& graph,
-    std::span<Mission* const> active, std::string_view departing_robot) const {
+    std::span<Mission* const> active, std::string_view departing_robot, bool record_passages) const {
     DepartureProtection result;
     // Эти узлы исключаются из стоянок. Проезд по ним проверяется по резервам.
     result.goals = work_point::remaining_arrival_nodes(graph, active, departing_robot);
@@ -243,6 +243,21 @@ MissionRunner::DepartureProtection MissionRunner::departure_protection(const Gra
             const auto anchor = held->second.nodes.back();
             if (anchor != *goal) result.exits.push_back({anchor, *goal, false, mission->robot_id});
         }
+        if (!record_passages || step >= plan->second.edges.size() || step >= plan->second.progress.size()) continue;
+        const auto append_passage = [&](const std::string& id) {
+            const auto edge = graph.edge_index.find(id);
+            if (edge != graph.edge_index.end()) result.passages.push_back({mission->robot_id, edge->second});
+        };
+        // Для временной стоянки на путевой точке учитываем текущий маршрут
+        // соседа и ещё не подтверждённую замену его хвоста.
+        const auto edges = std::span(plan->second.edges[step]);
+        const auto reached = std::min<std::size_t>(edges.size(), plan->second.progress[step].last_node_index());
+        for (const auto& edge : edges.subspan(reached)) append_passage(edge);
+        const auto pending = extensions_.find(mission->id);
+        if (pending == extensions_.end()) continue;
+        const auto& request = pending->second.request();
+        if (request.has_replace_tail() && request.move_node_id() == std::format("s{}", step))
+            for (const auto& edge : request.replace_tail().edges()) append_passage(edge.edge_id());
     }
     return result;
 }

@@ -224,14 +224,14 @@ std::optional<routing::Route> departure(
     std::uint32_t from, std::span<const std::uint32_t> occupied, std::span<const std::uint32_t> goals,
     std::span<const traffic::ParkingContinuation> continuations, std::span<const std::uint32_t> parked,
     const routing::Router::AllowEdge& clear, const std::function<bool(std::uint32_t)>& can_park,
-    std::size_t search_limit) {
+    std::size_t search_limit, bool allow_corridor) {
     const std::unordered_set<std::uint32_t> blocked(occupied.begin(), occupied.end());
     const std::unordered_set<std::uint32_t> requested(goals.begin(), goals.end());
     const auto access = window.single_access(from);
     std::vector<std::uint32_t> destinations;
     for (std::uint32_t node = 0; node < graph.nodes.size(); ++node) {
         if (node != from && node != access && !blocked.contains(node) && !requested.contains(node) &&
-            !window.is_junction(node) && !window.inside_corridor(node) &&
+            !window.is_junction(node) && (allow_corridor || !window.inside_corridor(node)) &&
             (!can_park || can_park(node))) destinations.push_back(node);
     }
     const auto free_edge = [&](std::uint32_t edge, std::uint32_t to) {
