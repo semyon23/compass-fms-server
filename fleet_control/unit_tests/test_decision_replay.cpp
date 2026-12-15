@@ -123,7 +123,8 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     auto actual = FixedRouteGate{}.plan_extension(graph, occupants, held, wanted, can_wait,
         frame.at("router").get<bool>() ? &router : nullptr, &timing, frame.at("confirm").get<bool>(),
         &planner.grant_window, frame.value("stage_first_base", false), follow,
-        frame.value("recheck_clear_tail", frame.value("recheck_departure", false)), allow_following_approach);
+        frame.value("recheck_clear_tail", frame.value("recheck_departure", false)), allow_following_approach,
+        frame.value("recheck_cyclic_approach", false));
     // Для проверки нового решения заканчиваем до сравнения со старой выдачей.
     if (!compare_history) return actual;
     const auto owner = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
@@ -1835,4 +1836,112 @@ TEST_CASE("v10 stalled fleet has a physically clear way out for mission 3", "[ju
 
     occupants.push_back({"parked", g.map_id, "n058", true, false});
     CHECK_FALSE(FixedRouteGate{}.check(g, occupants, held, wanted).granted);
+}
+
+TEST_CASE("v10 keeps an already budgeted wait while a final State releases n006",
+          "[confirmed-exit-follow-up][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_exit_follow_up.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    const auto plan = [&](const json& frame) { return replay_frame(graph, router, planner, frame, false); };
+    auto frame = saved.at("pending");
+    const auto deadline = Clock::time_point{} + std::chrono::milliseconds(1'209);
+
+    SECTION("stop and arrival can be separate messages within the old deadline") {
+        // В первом State сосед уже стоит, но его резерв ещё держит n006.
+        const auto pending = plan(frame);
+        REQUIRE(pending.wait);
+        REQUIRE(pending.wait->review);
+        CHECK_FALSE(pending.granted);
+        CHECK(pending.wait->until == deadline);
+        CHECK(pending.wait->review->until == Clock::time_point{} + std::chrono::seconds(1));
+
+        // Через 215 мс сосед уже в n055. Свою base оставляем прежней.
+        auto cleared = saved.at("clear");
+        cleared["prior_wait"] = replay::wait_record(&*pending.wait, Clock::time_point{} + std::chrono::milliseconds(215));
+        const auto direct = plan(cleared);
+        CHECK(direct.granted);
+        CHECK_FALSE(direct.detour);
+        CHECK(direct.released_nodes == cleared["wanted"]["nodes"].size());
+    }
+
+    SECTION("the same State does not renew the review window") {
+        const auto pending = plan(frame);
+        REQUIRE(pending.wait);
+        frame["prior_wait"] = replay::wait_record(&*pending.wait, Clock::time_point{} + std::chrono::seconds(1));
+        const auto expired = plan(frame);
+        CHECK_FALSE(expired.wait);
+        REQUIRE(expired.detour);
+    }
+
+
+    SECTION("a short remainder of the old deadline is still usable") {
+        frame["prior_wait"]["left_ms"] = 150;
+        const auto pending = plan(frame);
+        REQUIRE(pending.wait);
+        REQUIRE(pending.wait->review);
+        CHECK(pending.wait->review->until == Clock::time_point{} + std::chrono::milliseconds(150));
+    }
+
+    SECTION("a missing or unrelated arrival allows the original detour") {
+        auto& report = frame["observations"]["amr-02"]["arrival"];
+        report["order"]["revision"] = 42;
+        CHECK(plan(frame).detour.has_value());
+        frame["observations"]["amr-02"].erase("arrival");
+        CHECK(plan(frame).detour.has_value());
+    }
+}
+
+TEST_CASE("v10 can reconsider a provisional loop at the confirmed fork",
+          "[confirmed-exit-follow-up][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_exit_follow_up.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto frame = saved.at("junction");
+    const auto plan = [&] { return replay_frame(graph, router, planner, frame, false); };
+    const auto node = [&](const char* id) { return graph.find_node(id).value(); };
+    const auto previous = plan();
+    CHECK(previous.granted);
+    CHECK_FALSE(previous.detour);
+
+    // Кадр у n070 сохраняет реальные резервы. Для новой ветки задаём
+    // решение проверки остановки явно, так как в журнале её ещё не было.
+    for (std::size_t n = 0; n < graph.nodes.size(); ++n)
+        frame["can_wait"].emplace(std::to_string(n), false);
+    frame["recheck_cyclic_approach"] = true;
+    frame.erase("ready_opposing");
+    frame["can_wait"][std::to_string(node("n069"))] = true;
+
+    SECTION("only the clear approach is granted, not the blocked tail") {
+        const auto choice = plan();
+        REQUIRE(choice.detour);
+        CHECK(choice.shorter_tail);
+        CHECK(choice.detour->nodes[0] == node("n070"));
+        CHECK(choice.detour->nodes[1] == node("n069"));
+        CHECK(choice.detour->nodes.back() == node("n064"));
+        CHECK(choice.released_nodes == frame["wanted"]["reached"].get<std::size_t>() + 2);
+        CHECK(std::ranges::count(choice.detour->nodes, node("n049")) == 0);
+    }
+
+    SECTION("a blocked or unsuitable approach keeps the previously checked route") {
+        SECTION("the stop is unsuitable") {
+            frame["can_wait"][std::to_string(node("n069"))] = false;
+        }
+        SECTION("the stop is physically occupied") {
+            frame["occupants"].push_back(TrafficOccupant{"parked", graph.map_id, "n069", true, false, 0.55});
+        }
+        const auto choice = plan();
+        CHECK_FALSE(choice.detour);
+        CHECK(choice.released_nodes == previous.released_nodes);
+    }
 }

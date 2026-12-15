@@ -232,7 +232,8 @@ namespace traffic {
             const std::function<bool(std::size_t)>& following_stop = {},
             bool recheck_clear_tail = false,
             // Начальная точка уже подтверждена роботом на границе base.
-            bool allow_following_approach = false) const;
+            bool allow_following_approach = false,
+            bool recheck_cyclic_approach = false) const;
 
     private:
         GateResult check_impl(
@@ -246,7 +247,8 @@ namespace traffic {
             const DetourTiming* timing = nullptr,
             bool wait_for_step_confirmation = false,
             const GrantWindow* grant_window = nullptr,
-            bool recheck_clear_tail = false) const;
+            bool recheck_clear_tail = false,
+            bool recheck_cyclic_approach = false) const;
     };
 
 } // namespace traffic

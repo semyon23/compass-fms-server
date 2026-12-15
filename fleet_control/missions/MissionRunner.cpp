@@ -2645,6 +2645,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (recheck_departure && !at_boundary) continue;
                 bool recheck_clear_tail = recheck_departure ||
                     (at_boundary && !stage_first_base && plan.traffic_detours[step]);
+                bool recheck_cyclic_approach = recheck_clear_tail && step == 1 &&
+                    plan.routes.front().size() == 1 && work_point::move_only(*mission);
 
                 capture.begin(mission->id, *graph, maps_.default_speed(), [&](json& f) {
                     f = {{"mission", mission->id}, {"step", step}, {"attempt", candidate.step_attempt},
@@ -2704,7 +2706,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         *graph, occupants, held, wanted, can_wait, detour_router,
                         &timing, wait_for_step_confirmation, &timed->grant_window, stage_first_base,
                         [&](auto i) { return same_direction(wanted.nodes, i); },
-                        recheck_clear_tail, allow_following_approach);
+                        recheck_clear_tail, allow_following_approach, recheck_cyclic_approach);
                 };
                 const auto choose_group = [&](const routing::Route* detour = nullptr, std::size_t clear = 0) {
                     if (!passages) passages.emplace(traffic_passages(active));
@@ -2757,6 +2759,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         std::span(route.edges).first(clear), remaining, can_wait, can_stop);
                     if (!grant) {
                         recheck_clear_tail = false;
+                        recheck_cyclic_approach = false;
                         allowed = check_route();
                         detour_group = choose_detour_group(allowed);
                     }
@@ -2788,6 +2791,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     f["stage_first_base"] = stage_first_base;
                     f["recheck_departure"] = recheck_departure;
                     f["recheck_clear_tail"] = recheck_clear_tail;
+                    if (recheck_cyclic_approach) f["recheck_cyclic_approach"] = true;
                     f["stage_junction"] = true;
                     if (entry_group) {
                         if (entry_group->shared.any()) f["group_checked_prefix"] = entry_group->edge_limit;

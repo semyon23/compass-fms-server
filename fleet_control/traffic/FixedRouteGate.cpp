@@ -195,10 +195,11 @@ GateResult FixedRouteGate::plan_extension(
     bool wait_for_step_confirmation,
     const GrantWindow* grant_window, bool stage_first_base,
     const std::function<bool(std::size_t)>& following_stop, bool recheck_clear_tail,
-    bool allow_following_approach) const {
+    bool allow_following_approach, bool recheck_cyclic_approach) const {
     auto result = check_impl(graph, occupants, routes, wanted,
         RecoveryBounds{graph.map_id, graph.version, true, {}},
-        &can_wait, detour_router, timing, wait_for_step_confirmation, grant_window, recheck_clear_tail);
+        &can_wait, detour_router, timing, wait_for_step_confirmation, grant_window, recheck_clear_tail,
+        recheck_cyclic_approach);
     if ((!stage_first_base && !following_stop) || !grant_window || result.wait) return result;
 
     // free_nodes учитывает первый занятый узел или ребро даже тогда, когда
@@ -257,7 +258,7 @@ GateResult FixedRouteGate::check_impl(
     const DetourTiming* timing,
     bool wait_for_step_confirmation,
     const GrantWindow* grant_window,
-    bool recheck_clear_tail) const {
+    bool recheck_clear_tail, bool recheck_cyclic_approach) const {
 
     if (!recovery.complete || recovery.map != graph.map_id ||
         recovery.version != graph.version) {
@@ -720,8 +721,13 @@ GateResult FixedRouteGate::check_impl(
                             auto review = wait ? wait->review : std::nullopt;
                             const bool extended = review && review->awaiting_extension;
                             const bool followed_exit = exit_wait && wait->blocker_order.has_value();
-                            const bool awaiting_final_state = extended && followed_exit && state.arrival &&
-                                state.arrival->order == *wait->blocker_order;
+                            // На последнем ребре State об остановке может прийти
+                            // раньше подтверждения узла. То же возможно и без
+                            // промежуточного ожидания продления base.
+                            const bool awaiting_final_state = followed_exit && same_base && blocker == wait->blocker &&
+                                state.arrival && state.confirmed_exit_edges == 1 && owner.reached + 2 == owner.nodes.size() &&
+                                state.arrival->order == *wait->blocker_order &&
+                                !(review && review->awaiting_arrival);
                             if (extended && (owner.robot != wait->blocker || owner.key != wait->blocker_key ||
                                 review->awaiting_arrival || (!followed_exit && timing->tick >= review->until)))
                                 return std::nullopt;
@@ -770,7 +776,9 @@ GateResult FixedRouteGate::check_impl(
                             const auto detour_avoids_queue = [&] {
                                 return opposed(std::span(wanted.nodes).subspan(old_size - 1)) && !opposed(detour->nodes);
                             };
-                            if (!(release <= budget_ms)) {
+                            // На последнем State ждём только применения резерва:
+                            // полсекунды запаса на движение здесь не нужны.
+                            if (!(release <= budget_ms) && !(awaiting_final_state && budget_ms >= 1)) {
                                 // Без свежей позы оценка снова включает целые рёбра.
                                 // Сохраняем прежний срок, пока подтверждён тот же выезд.
                                 if (followed_exit && same_base && blocker == wait->blocker &&
@@ -786,7 +794,8 @@ GateResult FixedRouteGate::check_impl(
                                 }
                                 return std::nullopt;
                             }
-                            if (detour_avoids_queue() || (extended && !waiting_leaves_exit(owner, confirmed)))
+                            if (detour_avoids_queue() || ((extended || awaiting_final_state) &&
+                                !waiting_leaves_exit(owner, confirmed)))
                                 return std::nullopt;
 
                             if (awaiting_final_state) {
@@ -796,8 +805,8 @@ GateResult FixedRouteGate::check_impl(
                                 next.blocker_reached = owner.reached;
                                 next.reason = reason + " (wait for final arrival State)";
                                 next.review = DetourStateReview{state.arrival->state_at_ms,
-                                    std::min(wait->until, timing->tick +
-                                        std::chrono::milliseconds(DetourTiming::max_state_review)), true, true};
+                                    timing->tick + std::chrono::milliseconds(static_cast<Time>(std::min<double>(
+                                        budget_ms, DetourTiming::max_state_review))), true, true};
                                 return wait_here(next);
                             }
 
@@ -883,6 +892,38 @@ GateResult FixedRouteGate::check_impl(
                     if (!guard.extend(robot, 1, detour->nodes, detour->edges)) {
                         return {true, std::format("{} (free detour {:.2f}s)", reason, detour->seconds),
                                 old_size + detour->edges.size(), std::move(detour)};
+                    }
+                }
+                if (recheck_cyclic_approach) {
+                    // У временного выезда из рабочей точки может быть возврат
+                    // из кармана. Пока он в horizon, проверяем и подход к цели
+                    // без петли. Пригодность остановки проверит обычная выдача.
+                    const auto tail = std::span(wanted.nodes).subspan(old_size - 1);
+                    std::set<std::uint32_t> visited;
+                    if (std::ranges::any_of(tail, [&](auto n) { return !visited.insert(n).second; })) {
+                        const auto approach_edge = [&](std::uint32_t edge, std::uint32_t to) {
+                            // Подъезд не должен начинаться с возврата по base.
+                            return (old_size == 1 || graph.edges[edge].from != start ||
+                                    to != old.nodes[old_size - 2]) && free(edge, to);
+                        };
+                        const auto stop = [&](std::uint32_t node) {
+                            return (!grant_window || !grant_window->is_junction(node)) && (*can_wait)(node);
+                        };
+                        auto approach = detour_router->approach(start, goal, approach_edge, stop);
+                        if (approach) {
+                            auto& path = approach->route;
+                            const auto count = approach->released_edges;
+                            const auto direct = detour_router->path_seconds(std::span(wanted.edges).subspan(old_size - 1));
+                            const auto prefix = std::span(path.nodes).first(count + 1);
+                            if (path.seconds + DetourTiming::limits.release_margin / 1'000.0 < direct &&
+                                !opposed(prefix) && !guard.extend(robot, 1, prefix, std::span(path.edges).first(count))) {
+                                return {.granted = true,
+                                        .reason = std::format("shorter approach to {} ({:.2f}s, previous {:.2f}s)",
+                                                              graph.nodes[prefix.back()].id, path.seconds, direct),
+                                        .released_nodes = old_size + count,
+                                        .detour = std::move(path), .shorter_tail = true};
+                            }
+                        }
                     }
                 }
                 if (i == old_size) {
