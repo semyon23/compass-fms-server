@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -27,6 +28,8 @@ struct PassageTiming {
 
 inline constexpr std::size_t max_passage_group = 6;
 inline constexpr std::size_t opposing_entry_edges = 2;
+inline constexpr Time passage_margin = 3'000;
+inline constexpr Time passage_tie = 1'000;
 
 // Встречный въезд или следующее ребро уже относятся к этому проезду.
 inline bool reverse_at_entry(std::span<const std::string> path,
@@ -42,8 +45,8 @@ inline bool reverse_at_entry(std::span<const std::string> path,
 inline std::optional<std::size_t> first_passage(std::span<const PassageTiming> group) {
     if (group.empty() || group.size() > max_passage_group) return std::nullopt;
 
-    constexpr Time clearance_margin = 3'000;
-    constexpr Time close_result = 1'000;
+    constexpr Time clearance_margin = passage_margin;
+    constexpr Time close_result = passage_tie;
     using Score = std::pair<Time, Time>; // Время освобождения всей группой и сумма ожиданий.
     constexpr Score impossible{kForever, kForever};
     std::array<Score, max_passage_group> best;
@@ -261,7 +264,8 @@ inline JunctionBid junction_bid(const GrantWindow& window, std::string_view map,
 
 // Вход уже упорядочен по приоритету и возрасту. Меняем только порядок
 // кандидатов с общим пересечением. Фактический резерв проверяет вызывающий.
-inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids) {
+inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids,
+    const std::function<bool(std::size_t, std::size_t)>& prefer_exit = {}) {
     using Key = std::pair<std::string_view, std::uint32_t>;
     using Visit = std::pair<std::size_t, Time>;
     std::map<Key, std::vector<Visit>> at;
@@ -307,7 +311,13 @@ inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids
             // Стоянка на общем узле не освобождает его следующим роботам.
             timing.push_back({entry[index], bid.stop_at - entry[index], bid.rank, bid.can_go_first && clears[index]});
         }
-        if (const auto first = first_passage(timing)) {
+        if (auto first = first_passage(timing)) {
+            // Сравниваем два порядка только внутри одной готовой пары.
+            // Третьего участника и преимущество за долгое ожидание не обходим.
+            if (prefer_exit && group.size() == 2 && timing[1 - *first].can_go_first &&
+                timing[0].rank.score == timing[1].rank.score &&
+                prefer_exit(group[*first], group[1 - *first]))
+                *first = 1 - *first;
             for (auto j = *first; j > 0; --j) order[group[j]] = group[j - 1];
             order[group.front()] = group[*first];
         }
