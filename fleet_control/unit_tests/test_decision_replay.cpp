@@ -1945,3 +1945,90 @@ TEST_CASE("v10 can reconsider a provisional loop at the confirmed fork",
         CHECK(choice.released_nodes == previous.released_nodes);
     }
 }
+
+TEST_CASE("v10 gives the nearby robot the merge before the distant base reaches n006",
+          "[approach-before-shared-passage][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_n055_following_merge.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const GrantWindow window(graph, saved.at("map").at("speed").get<double>());
+    const auto node = [&](const char* id) { return graph.find_node(id).value(); };
+    auto held = saved.at("held").get<std::vector<ProtectedRoute>>();
+    auto occupants = saved.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto far = saved.at("far").get<ProtectedRoute>();
+    const auto near = saved.at("near").get<ProtectedRoute>();
+    auto& far_base = *std::ranges::find(held, far.robot, &ProtectedRoute::robot);
+    const auto& near_base = *std::ranges::find(held, near.robot, &ProtectedRoute::robot);
+    const auto from_far = far_base.reached;
+    const auto from_near = near_base.reached;
+    REQUIRE(far.nodes[from_far] == node("n042"));
+    REQUIRE(near.nodes[from_near] == node("n055"));
+    REQUIRE(far_base.nodes.back() == node("n059"));
+    const IntersectionApproach approaching{std::span(far.nodes).subspan(from_far),
+        std::span(far.edges).subspan(from_far), 0};
+    const IntersectionApproach waiting{std::span(near.nodes).subspan(from_near),
+        std::span(near.edges).subspan(from_near), 0};
+    const auto clear = [&](std::size_t end) {
+        // В проверку входит ребро выхода после остановки. Оно не попадёт в base.
+        auto checked = near;
+        checked.nodes.resize(from_near + end + 2);
+        checked.edges.resize(checked.nodes.size() - 1);
+        return FixedRouteGate{}.check(graph, occupants, held, checked).granted;
+    };
+
+    SECTION("an already issued grant keeps its whole prefix") {
+        // Сохранённая заявка №4 действительно заняла n006 раньше.
+        CHECK_FALSE(window.intersection_order(approaching, waiting, clear, true));
+    }
+
+    // Вариант того же кадра до длинной выдачи. Позиции роботов и все
+    // чужие резервы, включая уже выбранный объезд №2, остаются прежними.
+    far_base.nodes.resize(from_far + 1);
+    far_base.edges.resize(from_far);
+    far_base.terminal_parking = false;
+
+    SECTION("a free exit admits n055 first and leaves the other base before the merge") {
+        const auto first = window.intersection_order(approaching, waiting, clear, true);
+        REQUIRE(first);
+        CHECK(approaching.nodes[first->junction_index] == node("n006"));
+        CHECK(waiting.nodes[first->stop_index] == node("n018"));
+        CHECK(first->clearance < first->arrival);
+
+        // Резерв ближнего уже установлен. Обрезанный подход проверяем на
+        // обновлённом снимке, а прежняя длинная выдача с ним конфликтует.
+        auto updated = held;
+        auto& winner = *std::ranges::find(updated, near.robot, &ProtectedRoute::robot);
+        winner.nodes.assign(near.nodes.begin(), near.nodes.begin() + from_near + first->stop_index + 1);
+        winner.edges.assign(near.edges.begin(), near.edges.begin() + winner.nodes.size() - 1);
+        auto full = far;
+        full.reached = far_base.reached;
+        CHECK_FALSE(FixedRouteGate{}.check(graph, occupants, updated, full).granted);
+        const auto staged = window.stage_before_group(std::span(far_base.nodes).last(1),
+            approaching.nodes, first->junction_index - 1, first->junction_index - 1,
+            [&](auto at) {
+                auto proposal = far;
+                proposal.reached = far_base.reached;
+                proposal.nodes.resize(from_far + at + 1);
+                proposal.edges.resize(proposal.nodes.size() - 1);
+                return FixedRouteGate{}.check(graph, occupants, updated, proposal).granted;
+            });
+        REQUIRE(staged > 0);
+        CHECK(approaching.nodes[staged] == node("n043"));
+        CHECK(staged < first->junction_index);
+    }
+
+    SECTION("a stopped robot at n007 closes the exit beyond n018") {
+        occupants.push_back({"parked", graph.map_id, "n007", true, false, 0.55});
+        auto to_n018 = near;
+        to_n018.nodes.resize(from_near + 3);
+        to_n018.edges.resize(to_n018.nodes.size() - 1);
+        REQUIRE(FixedRouteGate{}.check(graph, occupants, held, to_n018).granted);
+        CHECK_FALSE(window.intersection_order(approaching, waiting, clear, true));
+    }
+
+    SECTION("the extra check leaves the ordinary intersection rule unchanged") {
+        CHECK_FALSE(window.intersection_order(approaching, waiting, clear));
+    }
+}

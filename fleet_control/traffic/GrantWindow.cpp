@@ -250,7 +250,7 @@ bool GrantWindow::clears_before_peers(std::span<const std::uint32_t> path,
 
 std::optional<IntersectionOrder> GrantWindow::intersection_order(
     const IntersectionApproach& first, const IntersectionApproach& other,
-    const std::function<bool(std::size_t)>& can_clear) const {
+    const std::function<bool(std::size_t)>& can_clear, bool following_merge) const {
     const auto valid = [](const IntersectionApproach& route) {
         return route.nodes.size() == route.edges.size() + 1 &&
             !route.edges.empty() && route.edges.size() <= intersection_lookahead && route.to_boundary >= 0;
@@ -262,6 +262,25 @@ std::optional<IntersectionOrder> GrantWindow::intersection_order(
     const auto junction_index = static_cast<std::size_t>(shared - first.nodes.begin());
     const auto other_end = static_cast<std::size_t>(std::ranges::find(other.nodes, *shared) - other.nodes.begin());
     if (other_end == 0) return std::nullopt;
+
+    if (following_merge) {
+        // Ближний уже на входе. У дальней заявки есть отдельный подход,
+        // а после слияния обе машины направлены по одному ребру.
+        if (junction_index <= 1 || other_end != 1 || !is_junction(*shared) ||
+            junction_index + 1 >= first.nodes.size() || other.nodes.size() <= 2 ||
+            first.nodes[junction_index + 1] != other.nodes[2] || other.to_boundary != 0)
+            return std::nullopt;
+        const auto drive = remaining_time(first.edges.first(junction_index), {0, 1.0});
+        if (drive >= kForever - first.to_boundary) return std::nullopt;
+        const auto arrival = first.to_boundary + drive;
+        const auto exit = junction_end(other.nodes.first(1), other.nodes, other.edges.size(), true,
+            [&](auto index) {
+                return clears_before_arrival(other.edges.first(index), arrival) && can_clear(index);
+            });
+        if (!exit || !*exit) return std::nullopt;
+        return IntersectionOrder{junction_index, junction_index, *exit, arrival,
+            remaining_time(other.edges.first(*exit), {0, 1.0})};
+    }
 
     // От входа первого робота идём вперёд по его пути и назад по чужому.
     // Команда победителю должна дойти за дальнюю границу общего участка.

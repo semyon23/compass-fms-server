@@ -580,6 +580,11 @@ std::optional<MissionRunner::IntersectionDecision> MissionRunner::admit_intersec
 
     const auto current_step = static_cast<std::size_t>(*mission.current_step);
     const bool next_step = peer.step == current_step + 1;
+    if (proposal.following_merge) {
+        const auto* robot = traffic_availability_->live_status(mission.robot_id, mission_stream_instance_);
+        if (peer.step != current_step || !robot || !stopped_for_passage(mission, plan, current_step, graph, base, *robot))
+            return std::nullopt;
+    }
     bool defer = next_step;
     const auto stopped_approach_time = [&]() -> std::optional<traffic::Time> {
         const auto* robot = traffic_availability_->live_status(mission.robot_id, mission_stream_instance_);
@@ -660,7 +665,11 @@ std::optional<MissionRunner::IntersectionDecision> MissionRunner::admit_intersec
             (!finishes_step &&
              opposing_lane(opposing, graph.map_id, path[boundary], path[boundary + 1], mission.robot_id).shared))
             return false;
-        if (!finishes_step && (planner.grant_window.inside_corridor(node) || !can_wait(node))) return false;
+        const bool compatible_stop = proposal.following_merge && !finishes_step &&
+            passages.can_wait_following(graph.map_id, path[boundary], mission.robot_id,
+                                        {path[boundary - 1], path[boundary + 1]});
+        if (!finishes_step && !compatible_stop && (planner.grant_window.inside_corridor(node) || !can_wait(node)))
+            return false;
         if (!stop_admitted(mission, plan, peer.step, node, finishes_step, false)) return false;
 
         // Прогноз задаёт порядок. В проверку входят все реальные резервы,
@@ -668,12 +677,22 @@ std::optional<MissionRunner::IntersectionDecision> MissionRunner::admit_intersec
         auto wanted = base;
         wanted.nodes.insert(wanted.nodes.end(), nodes.begin() + 1, nodes.begin() + stop + 1);
         wanted.edges.insert(wanted.edges.end(), edges.begin(), edges.begin() + stop);
-        if (!traffic_gate_.check(graph, occupants, held, wanted).granted) return false;
+        if (proposal.following_merge && !finishes_step) {
+            // Ставим в base только проезд до остановки, но проверяем и ребро
+            // выхода. Сосед не должен занять следующий узел до слияния.
+            const auto next_edge = graph.edge_index.find(route_edges[boundary]);
+            if (next_edge == graph.edge_index.end()) return false;
+            auto exit = wanted;
+            exit.edges.push_back(next_edge->second);
+            exit.nodes.push_back(graph.edges[next_edge->second].to);
+            if (!traffic_gate_.check(graph, occupants, held, exit).granted) return false;
+        } else if (!traffic_gate_.check(graph, occupants, held, wanted).granted) return false;
         granted = std::move(wanted);
         return true;
     };
     const auto& window = planner.grant_window;
-    const auto order = window.intersection_order(proposal.route, {nodes, edges, to_boundary}, can_clear);
+    const auto order = window.intersection_order(proposal.route, {nodes, edges, to_boundary},
+                                                 can_clear, proposal.following_merge);
     // Ставим проезд в очередь только для того узла, где сравнили заявки.
     if (!order || order->junction_index != proposal.junction ||
         (defer && order->last_shared_index == order->junction_index)) return std::nullopt;

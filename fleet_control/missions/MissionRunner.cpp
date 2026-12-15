@@ -2700,7 +2700,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     });
                     return ok;
                 };
-                const auto grants_when_checked = grants;
+                auto grants_when_checked = grants;
                 const auto check_route = [&] {
                     return traffic_gate_.plan_extension(
                         *graph, occupants, held, wanted, can_wait, detour_router,
@@ -3133,33 +3133,61 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     for (std::size_t index = 1; index <= grant_edges; ++index) {
                         const auto& node = graph->nodes[next_nodes[index]].id;
                         const auto against = index < next_edges.size() ? opposite(index) : OpposingLane{};
-                        // Заявки на обычное пересечение сравним всей готовой группой ниже.
-                        // У встречного участка остаётся отдельная проверка выезда.
-                        if (at_entry && !against.shared && !opposite(index - 1).shared) continue;
-                        if (group && (against.shared || opposite(index - 1).shared)) continue;
+                        const bool reverse_claim = against.shared || opposite(index - 1).shared;
+                        const bool handled_by_group = (at_entry && !reverse_claim) || (group && reverse_claim);
                         const GrantCandidate* peer = against.peer;
-                        if (!against.shared && !opposite(index - 1).shared) {
+                        bool following_merge = false;
+                        if (handled_by_group) {
+                            if (!at_boundary || detour || index <= 1 || index >= grant_edges ||
+                                !window.is_junction(next_nodes[index])) continue;
+                            const auto& next = graph->nodes[next_nodes[index + 1]].id;
+                            const auto at_merge = [&](std::size_t i) {
+                                if (!is_waiting(i)) return false;
+                                const auto& other = ordered[i];
+                                const auto released = static_cast<std::size_t>(other.plan->progress[other.step].released_nodes());
+                                const auto& path = other.plan->routes[other.step];
+                                return released + 1 < path.size() && path[released] == node &&
+                                    path[released + 1] == next &&
+                                    at_tail_boundary(*other.mission, *other.plan, other.step, *graph);
+                            };
+                            const auto close = intersections.sole_peer(graph->map_id, node, candidate_index, at_merge);
+                            if (!close) continue;
+                            peer = &ordered[*close];
+                            following_merge = true;
+                        } else if (!reverse_claim) {
                             const auto other = intersections.sole_peer(graph->map_id, node, candidate_index, is_waiting);
                             if (other) peer = &ordered[*other];
                         }
                         if (!peer || peer->rank.score < candidate.rank.score) continue;
-                        // Для полной выдачи уже сравнили её длительность с подходом этого соседа.
                         if (distant_opponent && grant_edges == clear &&
                             peer->mission == distant_opponent->mission && peer->step == distant_opponent->step)
                             continue;
 
-                        // Уступающий ждёт перед общим участком или остаётся на прежней границе.
                         auto wait_at = index - 1;
-                        while (wait_at && (timed->grant_window.inside_corridor(next_nodes[wait_at]) ||
-                            !can_wait(next_nodes[wait_at]) || !can_stop(wait_at))) --wait_at;
-                        if (!wait_at && !can_stop(0)) continue;
+                        const auto can_stage = [&](std::size_t i) {
+                            return (!i || !window.is_junction(next_nodes[i])) && can_wait(next_nodes[i]) &&
+                                stop_admitted(*mission, plan, step, next_nodes[i], false, false);
+                        };
+                        if (following_merge) {
+                            // Подъезд дальнего заканчивается до общего узла. Если
+                            // сам подъезд спорный, оставляем его на проверенной границе.
+                            auto cap = std::size_t{0};
+                            while (cap < wait_at && !opposite(cap).shared) ++cap;
+                            wait_at = window.stage_before_group(issued, next_nodes, clear, cap, can_stage);
+                            if (!wait_at && !can_stage(0)) continue;
+                        } else {
+                            // Уступающий ждёт перед общим участком или остаётся на прежней границе.
+                            while (wait_at && (window.inside_corridor(next_nodes[wait_at]) ||
+                                !can_wait(next_nodes[wait_at]) || !can_stop(wait_at))) --wait_at;
+                            if (!wait_at && !can_stop(0)) continue;
+                        }
 
                         if (!passages) passages.emplace(traffic_passages(active));
                         const auto first = admit_intersection_first(*graph, *timed, candidate, *peer,
                             {{next_nodes.first(grant_edges + 1), next_edges.first(grant_edges), remaining},
-                             index, wait_at, selected_detour},
+                             index, wait_at, selected_detour, following_merge},
                             *passages, opposing, waiting_goals, occupants, held, now_ms());
-                        if (!first) continue;
+                        if (!first || (following_merge && !first->queued)) continue;
 
                         if (first->queued) {
                             update_held(peer->mission->robot_id);
@@ -3170,6 +3198,26 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                 kind, node, peer->mission->robot_id, mission->robot_id,
                                 first->order.clearance, first->order.arrival);
                             ++grants;
+                        }
+                        if (following_merge) {
+                            // Ближняя base уже зарезервирована. Проверяем, что
+                            // усечённый подъезд дальнего остаётся свободен.
+                            if (wait_at) {
+                                auto approach = wanted;
+                                approach.nodes.resize(old_size + wait_at);
+                                approach.edges.resize(approach.nodes.size() - 1);
+                                if (!traffic_gate_.check(*graph, occupants, held, approach).granted) wait_at = 0;
+                            }
+                            before_conflict = wait_at ? index - 1 : 0;
+                            if (wait_at) {
+                                grants_when_checked = grants;
+                                spdlog::info("[traffic] mission {}: approach to {} before shared junction {}",
+                                             mission->id, graph->nodes[next_nodes[wait_at]].id, node);
+                            }
+                            group.reset();
+                            at_entry = ordinary_entry;
+                            shared.reset();
+                            rolling_junction = false;
                         }
                         grant_edges = wait_at;
                         break;

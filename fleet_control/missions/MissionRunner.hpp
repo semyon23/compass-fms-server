@@ -191,6 +191,7 @@ private:
         std::size_t junction;
         std::size_t wait_at;
         std::span<const std::uint32_t> detour;
+        bool following_merge = false;
     };
     struct IntersectionDecision {
         traffic::IntersectionOrder order;

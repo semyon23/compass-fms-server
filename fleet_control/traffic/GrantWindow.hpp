@@ -126,9 +126,11 @@ public:
 
     // Сравниваем один перекрёсток или непрерывный участок, который роботы
     // проходят навстречу. can_clear проверяет допуск до узла за всем участком.
+    // Для попутного слияния ближний освобождает первый общий перекрёсток.
     std::optional<IntersectionOrder> intersection_order(
         const IntersectionApproach& first, const IntersectionApproach& other,
-        const std::function<bool(std::size_t)>& can_clear) const;
+        const std::function<bool(std::size_t)>& can_clear,
+        bool following_merge = false) const;
 
     // Сумма ожиданий, которые меняются при выборе порядка. Узлы wait_at
     // и junction_index относятся к одному и тому же предлагаемому маршруту.
