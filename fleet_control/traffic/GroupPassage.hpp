@@ -106,7 +106,36 @@ struct StoppedPassage {
     GrantRank rank;
     GrantWindow::PassageEdges shared;
     bool ready;
+    bool checked_exit_after_lookahead = false;
 };
+
+// Если встречная полоса дошла до границы расчёта, проверяем
+// только выход с неё. Следующий конфликт завершает этот поиск.
+inline std::size_t opposing_exit_after_lookahead(std::size_t route_edges,
+    const GrantWindow::PassageEdges& shared,
+    const std::function<bool(std::size_t)>& can_extend,
+    const std::function<bool(std::size_t)>& can_stop) {
+    constexpr auto horizon = GrantWindow::intersection_lookahead;
+    if (!shared[horizon - 1] || shared[horizon]) return 0;
+    std::size_t first = 0;
+    while (!shared[first]) ++first;
+    // У двух раздельных участков остаётся обычная проверка первого выезда.
+    for (auto edge = first; edge < horizon; ++edge)
+        if (!shared[edge]) return 0;
+    for (auto edge = horizon; edge < route_edges && can_extend(edge); ++edge) {
+        if (can_stop(edge + 1)) return edge + 1;
+    }
+    return 0;
+}
+
+inline bool matches_opposing_exit_after_lookahead(const GrantWindow& window,
+    std::span<const std::uint32_t> issued, std::span<const std::uint32_t> path,
+    const GrantWindow::PassageEdges& shared) {
+    constexpr auto horizon = GrantWindow::intersection_lookahead;
+    return issued.size() == 1 && path.size() > horizon + 1 && issued.front() == path.front() &&
+        shared[horizon - 1] && !shared[horizon] &&
+        std::ranges::none_of(path.subspan(horizon + 1), [&](auto node) { return window.is_junction(node); });
+}
 
 // Сопоставляем фактические подходы. Встречная заявка учитывает тот же
 // ограниченный горизонт, что и индекс заявок в MissionRunner.
@@ -189,6 +218,9 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
 
     const auto& leader = stopped[*first];
     const auto edges = leader.nodes.size() - 1;
+    // У такого кандидата узлы уже обрезаны по проверенному выходу.
+    // Сохраняем защиту общей полосы для следующего прохода планировщика.
+    if (leader.checked_exit_after_lookahead) return PassageExit{*first, edges, leader.shared};
     if (leader.ready) {
         // Сохраняем встречную полосу и ближайшую безопасную остановку, даже если свободен весь путь.
         const auto exit = window.shared_exit(leader.nodes, edges, leader.shared,

@@ -485,6 +485,94 @@ TEST_CASE("v10 opposing leader receives the exit past n083", "[opposing-exit-gra
     }
 }
 
+TEST_CASE("v10 verifies the exit past the opposing group horizon", "[opposing-exit-lookahead][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_n006_opposing_exit.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const GrantWindow window(graph, saved.at("map").at("speed").get<double>());
+    const FixedRouteGate gate;
+    const auto held = saved.at("held").get<std::vector<ProtectedRoute>>();
+    auto occupants = saved.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto wanted = saved.at("opposing").at("wanted").get<ProtectedRoute>();
+    const auto leader = saved.at("leader").at("wanted").get<ProtectedRoute>();
+    const auto& base = *std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    const auto& lead_base = *std::ranges::find(held, leader.robot, &ProtectedRoute::robot);
+    const auto edges = std::span(wanted.edges).subspan(base.edges.size());
+    const auto nodes = std::span(wanted.nodes).subspan(base.edges.size());
+    constexpr auto horizon = GrantWindow::intersection_lookahead;
+    REQUIRE(edges.size() == horizon + 1);
+    REQUIRE(graph.nodes[nodes[horizon]].id == "n019");
+    REQUIRE(graph.nodes[nodes.back()].id == "n065");
+
+    GrantWindow::PassageEdges shared;
+    for (const auto& claim : saved.at("opposing").at("opposing"))
+        shared.set(claim.at("edge_index").get<std::size_t>());
+    REQUIRE(shared[horizon - 1]);
+    REQUIRE_FALSE(shared[horizon]);
+
+    bool occupied = false;
+    SECTION("the exit is clear") { }
+    SECTION("a parked robot occupies the exit") {
+        occupied = true;
+        occupants.push_back({"parked", graph.map_id, "n065", true, false, 0.55});
+    }
+
+    // Проверяем реальный префикс №2, включая ребро из n019 в n065.
+    const auto exit = opposing_exit_after_lookahead(edges.size(), shared,
+        [&](std::size_t i) { return !shared[i] && !window.is_junction(nodes[i + 1]); },
+        [&](std::size_t end) {
+            auto prefix = wanted;
+            prefix.edges.resize(base.edges.size() + end);
+            prefix.nodes.resize(prefix.edges.size() + 1);
+            return gate.check(graph, occupants, held, prefix).granted;
+        });
+    CHECK(exit == (occupied ? 0 : horizon + 1));
+
+    const auto lead_nodes = std::span(leader.nodes).subspan(lead_base.edges.size());
+    const GrantWindow::PassageEdges lead_shared{saved.at("leader").at("shared_edges").get<unsigned long long>()};
+    // При одинаковом прогнозе сохраняется прежний выбор по рангу.
+    const std::array stopped{
+        StoppedPassage{nodes, {2, 0}, shared, true, exit != 0},
+        StoppedPassage{lead_nodes, {1, 0}, lead_shared, true},
+    };
+    const std::array timings{
+        PassageTiming{0, 40'000, stopped[0].rank, exit != 0},
+        PassageTiming{0, 40'000, stopped[1].rank, true},
+    };
+    const auto first = plan_opposing_passage(window, timings, stopped, [&](std::size_t i, std::size_t end) {
+        return i == 0 ? end == exit : end == lead_nodes.size() - 1;
+    });
+    REQUIRE(first);
+    CHECK(first->member == (occupied ? 1 : 0));
+    CHECK(first->edges == (occupied ? lead_nodes.size() - 1 : horizon + 1));
+    CHECK(first->shared == (occupied ? lead_shared : shared));
+    if (!occupied) {
+        const auto issued = std::span(base.nodes).subspan(base.reached);
+        CHECK(matches_opposing_exit_after_lookahead(window, issued, nodes.first(first->edges + 1), first->shared));
+        CHECK_FALSE(matches_opposing_exit_after_lookahead(window, issued, nodes.first(horizon + 1), first->shared));
+    }
+}
+
+TEST_CASE("Opposing exit search stops before the next conflict", "[opposing-exit-lookahead]") {
+    constexpr auto horizon = GrantWindow::intersection_lookahead;
+    GrantWindow::PassageEdges shared;
+    shared.set(horizon - 1);
+    // Первый узел за полосой непригоден для остановки.
+    const auto safe_stop = [](std::size_t i) { return i >= horizon + 2; };
+    CHECK(opposing_exit_after_lookahead(horizon + 3, shared, [](auto) { return true; }, safe_stop) == horizon + 2);
+    CHECK(opposing_exit_after_lookahead(horizon + 3, shared,
+        [](std::size_t i) { return i < horizon + 1; }, safe_stop) == 0);
+    shared.set(0);
+    CHECK(opposing_exit_after_lookahead(horizon + 3, shared, [](auto) { return true; }, safe_stop) == 0);
+    shared.reset(0);
+    shared.set(horizon);
+    CHECK(opposing_exit_after_lookahead(horizon + 3, shared, [](auto) { return true; }, safe_stop) == 0);
+    shared.reset();
+    CHECK(opposing_exit_after_lookahead(horizon + 3, shared, [](auto) { return true; }, safe_stop) == 0);
+}
+
 TEST_CASE("A confirmed transit departure can start before taking a long detour",
           "[transit-yield-start][decision-replay]") {
     const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures/transit_exit_start.json";

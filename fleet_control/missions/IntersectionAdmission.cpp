@@ -270,7 +270,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         base.nodes.insert(base.nodes.end(), member.nodes.begin() + 1, member.nodes.begin() + count + 1);
         return base;
     };
-    for (const auto& member : group) {
+    for (auto& member : group) {
         const auto& entry = member.candidate;
         const auto& mission = *entry.mission;
         const auto& base = traffic_routes_.at(mission.robot_id);
@@ -286,16 +286,51 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         traffic::GrantWindow::PassageEdges opposing_edges;
         if (detour && entry.mission != candidate.mission)
             opposing_edges = traffic::opposing_passage_edges(member.path, detour_path);
-        for (std::size_t i = 0; i < opposing_edges.size() && i + 1 < member.path.size(); ++i) {
-            if (opposing_edges[i]) continue;
+        const auto has_opposing_request = [&](std::size_t i) {
             const auto [begin, end] = opposing.equal_range({graph.map_id, member.path[i + 1], member.path[i]});
-            opposing_edges.set(i, std::ranges::any_of(std::ranges::subrange(begin, end), [&](const auto& request) {
+            return std::ranges::any_of(std::ranges::subrange(begin, end), [&](const auto& request) {
                 return request.second.mission->robot_id != mission.robot_id &&
                     (!detour || request.second.mission != candidate.mission);
-            }));
+            });
+        };
+        for (std::size_t i = 0; i < opposing_edges.size() && i + 1 < member.path.size(); ++i) {
+            if (!opposing_edges[i]) opposing_edges.set(i, has_opposing_request(i));
         }
         const bool at_stop = !future && stopped_for_passage(mission, *entry.plan, current, graph, base, *robot);
-        stopped.push_back({member.nodes, entry.rank, opposing_edges, at_stop});
+        std::size_t checked_exit = 0;
+        constexpr auto horizon = traffic::GrantWindow::intersection_lookahead;
+        if (!detour && !approach_window && at_stop && member.path.size() > horizon + 1 &&
+            opposing_edges[horizon - 1]) {
+            // Состав группы уже определён. За горизонтом проверяем продолжение
+            // только до ближайшей остановки вне общей полосы.
+            auto exit_route = proposed(member, horizon);
+            checked_exit = traffic::opposing_exit_after_lookahead(member.path.size() - 1, opposing_edges,
+                [&](std::size_t i) {
+                    if (has_opposing_request(i) || std::ranges::any_of(group, [&](const Member& peer) {
+                            return &peer != &member &&
+                                std::ranges::find(peer.path, member.path[i + 1]) != peer.path.end();
+                        })) return false;
+                    const auto edge = graph.edge_index.find(entry.plan->edges[entry.step][member.anchor + i]);
+                    if (edge == graph.edge_index.end()) return false;
+                    const auto& segment = graph.edges[edge->second];
+                    if (segment.from != exit_route.nodes.back() || graph.nodes[segment.to].id != member.path[i + 1] ||
+                        window.is_junction(segment.to)) return false;
+                    exit_route.edges.push_back(edge->second);
+                    exit_route.nodes.push_back(segment.to);
+                    return traffic_gate_.check(graph, occupants, held, exit_route).granted;
+                },
+                [&](std::size_t end) {
+                    const bool finishes = end + 1 == member.path.size();
+                    return (finishes || (!has_opposing_request(end) &&
+                        passages.can_wait(graph.map_id, member.path[end], mission.robot_id))) &&
+                        stop_admitted(mission, *entry.plan, entry.step, exit_route.nodes.back(), finishes, false);
+                });
+            if (checked_exit) {
+                member.edges.assign(exit_route.edges.begin() + base.edges.size(), exit_route.edges.end());
+                member.nodes.assign(exit_route.nodes.begin() + base.edges.size(), exit_route.nodes.end());
+            }
+        }
+        stopped.push_back({member.nodes, entry.rank, opposing_edges, at_stop, checked_exit != 0});
         // При замене хвоста порядком управляет ближайший проверенный выход.
         // Подъезжающий участвует в группе, но получает проезд с подтверждённого входа.
         if (detour || approach_window) continue;
@@ -344,12 +379,12 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         const auto stop = member.nodes.back();
         // Для стоящей пары конечная точка на встречном ребре не освобождает полосу.
         // После прохода соседа здесь можно будет закончить обычной выдачей.
-        const bool parks_in_lane = group.size() == 2 && opposing_edges[member.edges.size() - 1];
-        const bool can_go_first = member.nodes.size() == member.path.size() && !parks_in_lane &&
+        const bool parks_in_lane = !checked_exit && group.size() == 2 && opposing_edges[member.edges.size() - 1];
+        const bool can_go_first = checked_exit || (member.nodes.size() == member.path.size() && !parks_in_lane &&
             traffic_gate_.check(graph, occupants, held, proposed(member, member.edges.size())).granted &&
             stop_admitted(mission, *entry.plan, entry.step, stop, true, false) &&
             !traffic::parking_blocks_exit(*router, stop, parked, departures) &&
-            std::ranges::none_of(departures, [stop](const auto& route) { return route.goal == stop; });
+            std::ranges::none_of(departures, [stop](const auto& route) { return route.goal == stop; }));
 
         const auto edges = std::span(member.edges);
         const auto to_entry = window.remaining_time(edges.first(shared), {0, 1.0});

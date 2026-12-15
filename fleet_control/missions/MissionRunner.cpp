@@ -1446,7 +1446,7 @@ asio::awaitable<void> MissionRunner::uncertain_loop() {
 bool MissionRunner::queue_extension(
     dpv1::ExtendMissionRequest request, traffic::ProtectedRoute reserved,
     traffic::GrantDecision decision, const traffic::GrantWindow::PassageEdges& shared,
-    std::size_t before_conflict, bool rolling_junction) {
+    std::size_t before_conflict, bool rolling_junction, bool checked_exit_after_lookahead) {
 
     Mission* mission = missions_.find(request.mission_id());
 
@@ -1525,7 +1525,13 @@ bool MissionRunner::queue_extension(
     if (rolling_junction && (scope || issued.size() < 2)) return false;
     const auto window_start = rolling_junction ? issued.last(1) : issued;
     std::optional<std::size_t> limit;
-    if (!transit_departure) {
+    if (checked_exit_after_lookahead) {
+        // Резервы и выход проверены на том же снимке в opposing_group.
+        // Повторная проверка не должна укоротить выдачу до узла в полосе.
+        if (scope || rolling_junction || before_conflict || transit_departure || request.has_replace_tail() ||
+            !traffic::matches_opposing_exit_after_lookahead(planner->grant_window, issued, tail, shared)) return false;
+        limit = tail.size() - 1;
+    } else if (!transit_departure) {
         limit = planner->grant_window.junction_end(window_start,
             tail, tail.size() - 1, terminal, [&](auto i) {
                 if (!scope) return i + 1 == tail.size();
@@ -1542,7 +1548,8 @@ bool MissionRunner::queue_extension(
     }
     if (limit) {
         if (!*limit || (!scope && *limit + 1 != tail.size())) return false;
-        if (!scope && (planner->grant_window.is_junction(tail[1]) || shared[0] || shared[1])) {
+        if (!scope && (checked_exit_after_lookahead || planner->grant_window.is_junction(tail[1]) ||
+            shared[0] || shared[1])) {
             if (!ready_to_cross(*mission, plan->second, step, *graph, base)) return false;
         }
         if (scope) {
@@ -2529,6 +2536,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 std::optional<std::uint32_t> after_stop;
                 std::optional<std::uint32_t> following_approach_exit;
                 std::size_t grants_when_checked;
+                bool checked_exit_after_lookahead = false;
             };
             std::vector<PendingGrant> pending;
             std::vector<traffic::JunctionBid> bids;
@@ -3118,8 +3126,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (!at_entry && needs_uncontested_path &&
                     !std::ranges::all_of(next_nodes.first(grant_edges + 1), can_wait)) continue;
 
+                // Выезд за горизонтом не расширяет поиск новых конфликтов,
+                // но обычные проверки перекрёстков внутри горизонта сохраняются.
+                const auto intersection_edges = group_exit
+                    ? std::min(grant_edges, traffic::GrantWindow::intersection_lookahead) : grant_edges;
                 const bool can_check_intersection = current.reached + 1 == old_size &&
-                    candidate.rank.wait_ms < 30'000 && grant_edges <= traffic::GrantWindow::intersection_lookahead;
+                    candidate.rank.wait_ms < 30'000 &&
+                    intersection_edges <= traffic::GrantWindow::intersection_lookahead;
                 const auto* waiting_robot = can_check_intersection
                     ? traffic_availability_->live_status(mission->robot_id, mission_stream_instance_) : nullptr;
                 if (can_check_intersection && (at_boundary || (waiting_robot && !waiting_robot->paused() &&
@@ -3130,7 +3143,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     const auto is_waiting = [&](std::size_t index) {
                         return !extensions_.contains(ordered[index].mission->id);
                     };
-                    for (std::size_t index = 1; index <= grant_edges; ++index) {
+                    for (std::size_t index = 1; index <= intersection_edges; ++index) {
                         const auto& node = graph->nodes[next_nodes[index]].id;
                         const auto against = index < next_edges.size() ? opposite(index) : OpposingLane{};
                         const bool reverse_claim = against.shared || opposite(index - 1).shared;
@@ -3138,7 +3151,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         const GrantCandidate* peer = against.peer;
                         bool following_merge = false;
                         if (handled_by_group) {
-                            if (!at_boundary || detour || index <= 1 || index >= grant_edges ||
+                            if (!at_boundary || detour || index <= 1 || index >= intersection_edges ||
                                 !window.is_junction(next_nodes[index])) continue;
                             const auto& next = graph->nodes[next_nodes[index + 1]].id;
                             const auto at_merge = [&](std::size_t i) {
@@ -3184,7 +3197,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
 
                         if (!passages) passages.emplace(traffic_passages(active));
                         const auto first = admit_intersection_first(*graph, *timed, candidate, *peer,
-                            {{next_nodes.first(grant_edges + 1), next_edges.first(grant_edges), remaining},
+                            {{next_nodes.first(intersection_edges + 1), next_edges.first(intersection_edges), remaining},
                              index, wait_at, selected_detour, following_merge},
                             *passages, opposing, waiting_goals, occupants, held, now_ms());
                         if (!first || (following_merge && !first->queued)) continue;
@@ -3249,7 +3262,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                    approach_after, shared,
                                    before_conflict, rolling_junction,
                                    grant_edges < next_edges.size() ? std::optional{next_nodes[grant_edges + 1]} : std::nullopt,
-                                   following_exit, grants_when_checked});
+                                   following_exit, grants_when_checked,
+                                   group_exit && grant_edges > traffic::GrantWindow::intersection_lookahead});
             }
             if (grants == kMaxGrantsPerTick) continue;
 
@@ -3306,7 +3320,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     request.set_revision(candidate.plan->progress[candidate.step].revision() + 1);
                     request.set_released_nodes(static_cast<std::uint32_t>(count));
                     queued = queue_extension(std::move(request), std::move(proposal.route), proposal.decision,
-                                             proposal.shared, proposal.before_conflict, proposal.rolling_junction);
+                                             proposal.shared, proposal.before_conflict, proposal.rolling_junction,
+                                             proposal.checked_exit_after_lookahead);
                 }
                 if (!queued) continue;
                 update_held(mission.robot_id);

@@ -251,7 +251,8 @@ private:
     bool queue_extension(fms::dispatch::v1::ExtendMissionRequest request,
                          traffic::ProtectedRoute reserved, traffic::GrantDecision decision,
                          const traffic::GrantWindow::PassageEdges& shared = {},
-                         std::size_t before_conflict = 0, bool rolling_junction = false);
+                         std::size_t before_conflict = 0, bool rolling_junction = false,
+                         bool checked_exit_after_lookahead = false);
     bool queue_detour(const Mission& mission, const Plan& plan, std::size_t step, const Graph& graph,
                       traffic::ProtectedRoute base, const routing::Route& route, std::size_t grant_edges,
                       traffic::GrantDecision decision, const traffic::GrantWindow::PassageEdges& shared = {});
