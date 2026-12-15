@@ -8,6 +8,7 @@
 #include "missions/DecisionCapture.hpp"
 #include "env_config.hpp"
 #include "traffic/IntersectionRequests.hpp"
+#include "traffic/SideExit.hpp"
 
 #include <limits>
 
@@ -2537,6 +2538,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 std::optional<std::uint32_t> following_approach_exit;
                 std::size_t grants_when_checked;
                 bool checked_exit_after_lookahead = false;
+                bool side_exit = false;
             };
             std::vector<PendingGrant> pending;
             std::vector<traffic::JunctionBid> bids;
@@ -2838,6 +2840,38 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     capture.observe([](json& f) { f["wait_for_transit_yield"] = true; });
                     capture.finish(*graph, wanted.nodes, opposing, mission->robot_id);
                     continue;
+                }
+
+                if (!allowed.granted && detour_router && !stage_first_base && !plan.traffic_detours[step] &&
+                    !mission->transit_yield && ready_to_cross(*mission, plan, step, *graph, current)) {
+                    // При занятой цели проверяем боковой выход с ближайшего
+                    // перекрёстка. Дальнейший путь передаётся как horizon.
+                    const auto& window = timed->grant_window;
+                    auto approach = traffic::side_exit_approach(*graph, *detour_router, window, occupants, held,
+                        wanted, allowed, [&](auto node) {
+                            return can_wait(node) && stop_admitted(*mission, plan, step, node, false, false);
+                        });
+                    if (approach) {
+                        auto& path = approach->route;
+                        const auto edges = approach->released_edges;
+                        auto route = current;
+                        route.nodes.insert(route.nodes.end(), path.nodes.begin() + 1, path.nodes.begin() + edges + 1);
+                        route.edges.insert(route.edges.end(), path.edges.begin(), path.edges.begin() + edges);
+                        bids.push_back(traffic::junction_bid(window, mission->map_id,
+                            {std::span(path.nodes).first(edges + 1), std::span(path.edges).first(edges), 0},
+                            candidate.rank, true));
+                        capture.observe([&](json& f) {
+                            f["side_exit"] = {{"nodes", path.nodes}, {"released_edges", edges}};
+                        });
+                        capture.finish(*graph, std::span(wanted.nodes).subspan(old_size - 1),
+                                       opposing, mission->robot_id);
+                        const auto decision = traffic::grant_decision(traffic::GrantKind::Detour, planning_started,
+                            candidate.rank.wait_ms, candidate.step_attempt, plan.grant_block.sample());
+                        pending.push_back({.candidate = &candidate, .route = std::move(route),
+                            .detour = std::move(path), .decision = decision,
+                            .grants_when_checked = grants, .side_exit = true});
+                        continue;
+                    }
                 }
 
                 if (allowed.reason.empty()) {
@@ -3276,7 +3310,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const auto* graph = maps_.find(mission.map_id);
                 // Очерёдность относится к одному снимку. После чужой новой выдачи
                 // пересчитаем её в следующем проходе с уже установленным резервом.
-                if ((proposal.shared.any() || proposal.before_conflict || proposal.rolling_junction) &&
+                if ((proposal.shared.any() || proposal.before_conflict || proposal.rolling_junction || proposal.side_exit) &&
                     grants != proposal.grants_when_checked) continue;
                 if (extensions_.contains(mission.id)) continue;
                 if (mission.transit_yield && traffic_routes_.at(mission.robot_id).edges.empty() &&
@@ -3327,7 +3361,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 update_held(mission.robot_id);
                 detour_waits_.erase(mission.id);
                 if (proposal.detour) passages.reset();
-                if (proposal.group_first)
+                if (proposal.side_exit)
+                    spdlog::info("[traffic] mission {}: side exit to {} while the goal is occupied",
+                                 mission.id, graph->nodes[stop].id);
+                else if (proposal.group_first)
                     spdlog::info("[traffic] opposing group: {} goes first to {}", mission.id, graph->nodes[stop].id);
                 else if (!proposal.approach_after.empty())
                     spdlog::info("[traffic] opposing group: {} approaches to {} after reserving the passage for {}",

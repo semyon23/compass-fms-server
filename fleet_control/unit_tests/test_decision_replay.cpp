@@ -2,6 +2,7 @@
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/ParkingExit.hpp"
+#include "traffic/SideExit.hpp"
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/TransitYield.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -571,6 +572,106 @@ TEST_CASE("Opposing exit search stops before the next conflict", "[opposing-exit
     CHECK(opposing_exit_after_lookahead(horizon + 3, shared, [](auto) { return true; }, safe_stop) == 0);
     shared.reset();
     CHECK(opposing_exit_after_lookahead(horizon + 3, shared, [](auto) { return true; }, safe_stop) == 0);
+}
+
+TEST_CASE("v10 can take the side exit while the mission goal is occupied", "[side-exit][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_n055_side_exit.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    GrantWindow window(graph, speed);
+    const FixedRouteGate gate;
+    auto frame = saved.at("nearEarly");
+    bool parked_at_exit = false;
+    bool expect_exit = false;
+    bool peer_at_entry = false;
+    bool crossing_reserved = false;
+    SECTION("same goal, clear side exit before the other bases reach the junction") { expect_exit = true; }
+    SECTION("a parked robot blocks the exit") { parked_at_exit = true; }
+    SECTION("another robot has already received the junction") {
+        frame = saved.at("afterFourGrant");
+        crossing_reserved = true;
+    }
+    SECTION("a peer can already reach the junction before the exit clears") { peer_at_entry = true; }
+
+    auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto wanted = frame.at("wanted").get<ProtectedRoute>();
+    const auto* side = "n044";
+    const auto stop = graph.find_node(side).value();
+    if (parked_at_exit) occupants.push_back({"parked", graph.map_id, side, true, false, 0.55});
+    if (peer_at_entry) {
+        const auto entrance = graph.find_node("n043").value();
+        auto& peer = *std::ranges::find(held, "amr-01", &ProtectedRoute::robot);
+        peer.nodes = {entrance};
+        peer.edges.clear();
+        peer.reached = 0;
+        auto& occupant = *std::ranges::find(occupants, "amr-01", &TrafficOccupant::robot);
+        occupant.node = graph.nodes[entrance].id;
+        occupant.pose = ObservedTrafficPose{graph.nodes[entrance].x, graph.nodes[entrance].y, {}, 0};
+    }
+
+    const auto& base = *std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    const auto direct = gate.plan_extension(graph, occupants, held, wanted, [](auto) { return false; });
+    REQUIRE_FALSE(direct.granted);
+    const auto approach = side_exit_approach(graph, router, window, occupants, held, wanted, direct,
+        [&](auto node) { return node == stop; });
+    if (!expect_exit) {
+        CHECK_FALSE(approach);
+        if (crossing_reserved) {
+            // Даже если выбор объезда начался на старом кадре,
+            // уже выданная чужая base остаётся в силе.
+            auto old_denial = direct;
+            old_denial.blocking_robot = saved.at("nearEarly").at("gate").at("blocker").get<std::string>();
+            CHECK_FALSE(side_exit_approach(graph, router, window, occupants, held, wanted, old_denial,
+                [&](auto node) { return node == stop; }));
+        }
+        return;
+    }
+
+    // Проверяем только base до n044. n060 остаётся целью в horizon.
+    REQUIRE(approach);
+    CHECK(approach->released_edges == 2);
+    REQUIRE(approach->route.nodes.size() > 3);
+    CHECK(graph.nodes[approach->route.nodes.front()].id == "n055");
+    CHECK(graph.nodes[approach->route.nodes[1]].id == "n006");
+    CHECK(approach->route.nodes[2] == stop);
+    CHECK(approach->route.nodes.back() == wanted.nodes.back());
+    auto selected = base;
+    selected.edges.insert(selected.edges.end(), approach->route.edges.begin(), approach->route.edges.begin() + 2);
+    selected.nodes.insert(selected.nodes.end(), approach->route.nodes.begin() + 1, approach->route.nodes.begin() + 3);
+    CHECK(gate.check(graph, occupants, held, selected).granted);
+    auto continuation = selected;
+    continuation.edges.insert(continuation.edges.end(), approach->route.edges.begin() + 2, approach->route.edges.end());
+    continuation.nodes.insert(continuation.nodes.end(), approach->route.nodes.begin() + 3, approach->route.nodes.end());
+    CHECK_FALSE(gate.check(graph, occupants, held, continuation).granted);
+
+    // До подтверждения прибытия текущая выдача по-прежнему защищена.
+    *std::ranges::find(held, wanted.robot, &ProtectedRoute::robot) = selected;
+    CHECK_FALSE(side_exit_approach(graph, router, window, occupants, held, continuation, direct,
+        [&](auto node) { return node == stop; }));
+
+    // После State в n044 и ухода соседа с цели обычная выдача
+    // продолжает тот же заказ с сохранённым уже пройденным префиксом.
+    auto& arrived = *std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    arrived.reached = arrived.edges.size();
+    continuation.reached = arrived.reached;
+    auto& nearby = *std::ranges::find(occupants, wanted.robot, &TrafficOccupant::robot);
+    nearby.node = side;
+    nearby.pose = ObservedTrafficPose{graph.nodes[stop].x, graph.nodes[stop].y, {},
+        static_cast<std::uint32_t>(2 * arrived.reached)};
+    auto& blocker = *std::ranges::find(held, direct.blocking_robot, &ProtectedRoute::robot);
+    const auto cleared = graph.find_node("n074").value();
+    blocker.nodes = {cleared};
+    blocker.edges.clear();
+    blocker.reached = 0;
+    auto& departed = *std::ranges::find(occupants, direct.blocking_robot, &TrafficOccupant::robot);
+    departed.node = graph.nodes[cleared].id;
+    departed.pose = ObservedTrafficPose{graph.nodes[cleared].x, graph.nodes[cleared].y, {}, 0};
+    CHECK(gate.plan_extension(graph, occupants, held, continuation, [](auto) { return true; }, &router).granted);
 }
 
 TEST_CASE("A confirmed transit departure can start before taking a long detour",
