@@ -168,6 +168,29 @@ std::optional<routing::Approach> before_last_fork(
     return routing::Approach{std::move(*branch), *end};
 }
 
+// Перед слиянием робот уже доехал до места ожидания. Проверяем по текущей
+// base соседа, что он едет в ту же сторону и ему выдан отдельный выезд.
+bool clearing_shared_lane(const ProtectedRoute& wanted, std::size_t blocked,
+                          const ProtectedRoute& lead) {
+    const auto path = std::span(wanted.nodes).subspan(wanted.reached);
+    const auto base = std::span(lead.nodes).subspan(lead.reached);
+    const auto ahead = base.first(std::min(base.size(), GrantWindow::intersection_lookahead + 1));
+    const auto at = blocked - wanted.reached;
+    if (!at || at > GrantWindow::intersection_lookahead) return false;
+    const auto hit = std::ranges::find(ahead, path[at]);
+    if (hit == ahead.end()) return false;
+
+    // У последнего общего узла попутное ребро уже позади. Пока узел
+    // удерживается, учитываем и ребро, которым сосед в него приехал.
+    const auto index = lead.reached + (hit - ahead.begin());
+    const bool same_incoming = index && lead.nodes[index - 1] == path[at - 1];
+    const auto [ours, theirs] = std::mismatch(path.begin() + at, path.end(), hit, ahead.end());
+    if (!same_incoming && theirs == hit + 1) return false; // Совпал только узел.
+    // Оба пути выходят из общей полосы. Сосед не возвращается на наш подъезд.
+    return ours != path.end() && theirs != ahead.end() &&
+        std::find(path.begin(), ours, *theirs) == ours;
+}
+
 bool can_wait_before_crossing(std::span<const std::uint32_t> path, std::size_t blocked,
                              const ProtectedRoute& owner, const FixedRouteGate::CanWait& can_wait,
                              const GrantWindow& window, const DetourTiming& timing) {
@@ -1031,9 +1054,16 @@ GateResult FixedRouteGate::check_impl(
                 }
                 if (i == old_size) {
                     if (keep_waiting()) return wait_here(*wait);
-                    // Обычное продление оставило бы робота на месте. Для нового
-                    // пути защищаем только свободный подъезд к месту ожидания.
-                    if (auto approach = detour_router->approach(start, goal, free, outside_corridor)) {
+                    // Свободный путь до цели уже проверен выше. Не отменяем
+                    // подъезд к слиянию ради возврата к другой занятой дороге.
+                    const bool hold = recheck_clear_tail && old_size > 1 && node_blocked &&
+                        !lane_blocked && held_by_blocker != by_robot.end() &&
+                        clearing_shared_lane(wanted, free_nodes, *held_by_blocker->second);
+                    const auto approach_edge = [&](std::uint32_t e, std::uint32_t to) {
+                        if (hold && graph.edges[e].from == start && to == old.nodes[old_size - 2]) return false;
+                        return free(e, to);
+                    };
+                    if (auto approach = detour_router->approach(start, goal, approach_edge, outside_corridor)) {
                         const auto count = approach->released_edges;
                         auto& route = approach->route;
                         if (!guard.extend(robot, 1, std::span(route.nodes).first(count + 1),

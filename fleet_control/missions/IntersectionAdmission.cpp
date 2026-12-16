@@ -395,7 +395,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
 
     // Проверяем выход на том же снимке резервов, на котором считали очередь.
     std::array<bool, traffic::max_passage_group> occupied{};
-    const auto passage = traffic::plan_opposing_passage(window, timings, stopped, [&](std::size_t i, std::size_t end) {
+    const auto can_stop = [&](std::size_t i, std::size_t end) {
         if (occupied[i]) return false;
         const auto& member = group[i];
         const auto& entry = member.candidate;
@@ -414,7 +414,8 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         occupied[i] = !traffic_gate_.check(graph, occupants, held, proposed(member, end)).granted;
         return !occupied[i] &&
             stop_admitted(mission, *entry.plan, entry.step, member.nodes[end], finishes, false);
-    }, approach_window);
+    };
+    const auto passage = traffic::plan_opposing_passage(window, timings, stopped, can_stop, approach_window);
     if (!passage) return std::nullopt;
     const auto& winner = group[passage->member];
     const auto granted = passage->edges;
@@ -423,6 +424,31 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     });
     if (&self == &winner) {
         GroupPassage result{true, granted, winner.candidate.mission->robot_id, passage->shared};
+        // Группа уже выбрала направление и проверила выезд дальнего.
+        // Попутный сосед может выехать, пока победитель подъезжает.
+        if (detour && !candidate.mission->transit_yield) {
+            if (const auto peers = traffic::merge_peers(stopped, *passage)) {
+                const auto i = peers->lead;
+                const auto& lead = group[i];
+                const auto& c = lead.candidate;
+                const auto& other = group[peers->opposing];
+                const auto& opp = *other.candidate.mission;
+                if (c.mission->transit_yield || c.mission->priority != candidate.mission->priority ||
+                    opp.current_step != static_cast<int>(other.candidate.step)) return result;
+                const auto end = window.shared_exit(lead.nodes, lead.edges.size(), stopped[i].shared,
+                    [&](auto at) { return can_stop(i, at); });
+                if (!end) return result;
+                auto approach = traffic::merge_approach(graph, window, passages, occupants,
+                    traffic_routes_.at(candidate.mission->robot_id), c.mission->robot_id,
+                    {std::span(self.nodes).first(granted + 1), std::span(self.edges).first(granted), 0},
+                    {std::span(lead.nodes).first(end + 1), std::span(lead.edges).first(end), 0},
+                    traffic_routes_.at(opp.robot_id), opp.id, other.path);
+                if (approach && stop_admitted(*candidate.mission, *candidate.plan, candidate.step,
+                                              self.nodes[approach->edges], false, false))
+                    result.merge = GroupPassage::MergeGrant{{c, proposed(lead, end), stopped[i].shared},
+                                                            std::move(*approach)};
+            }
+        }
         // Менять можно только ещё не выданные пути изолированной пары.
         if (!detour || group.size() != 2 || !passage->shared.any() || candidate.mission->transit_yield)
             return result;

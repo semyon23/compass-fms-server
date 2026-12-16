@@ -6,6 +6,7 @@
 #include "traffic/ParkingExit.hpp"
 #include "traffic/SideExit.hpp"
 #include "traffic/JointPassage.hpp"
+#include "traffic/MergeApproach.hpp"
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/TransitYield.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -3028,5 +3029,248 @@ TEST_CASE("Only the last fork before a confirmed opposing passage is decisive", 
     if (turn) {
         CHECK(choice.detour->nodes == std::vector<std::uint32_t>{1,2,7,5,6});
         CHECK(choice.released_nodes == self.nodes.size() + 2);
+    }
+}
+
+TEST_CASE("A detour can approach while a nearer robot clears their merge",
+          "[merge-approach][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_merge_approach.json";
+    const auto saved = json::parse(std::ifstream(file));
+    auto g = read_map(saved.at("graph"));
+    const double speed = saved.at("graph").at("speed");
+    routing::Router router(g, speed);
+    const TimedDetourPlanner planner(g, speed);
+    const auto& window = planner.grant_window;
+
+    // Решение до выдачи №11 и два запроса из того же такта, 96.977 с.
+    const auto& f = saved.at("frame");
+    const auto choice = replay_frame(g, router, planner, f);
+    REQUIRE(choice.detour);
+    const auto& path = *choice.detour;
+    auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    auto occupants = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto base = [&](const std::string& robot) -> ProtectedRoute& {
+        auto it = std::ranges::find(held, robot, &ProtectedRoute::robot);
+        REQUIRE(it != held.end());
+        return *it;
+    };
+    const auto& far = base(f.at("wanted").at("robot"));
+    const auto near = saved.at("near").get<ProtectedRoute>();
+    const auto other = saved.at("opposing").get<ProtectedRoute>();
+    const auto& counter = base(other.robot);
+    const auto grant = f.at("window_edges").get<std::size_t>();
+    REQUIRE(grant == 7);
+    REQUIRE(g.nodes[path.nodes.at(grant)].id == "n083");
+    const IntersectionApproach a{std::span(path.nodes).first(grant + 1), std::span(path.edges).first(grant), 0};
+    const IntersectionApproach b{std::span(near.nodes).subspan(near.reached),
+                                 std::span(near.edges).subspan(near.reached), 0};
+    std::vector<std::string> ids;
+    for (auto v : std::span(other.nodes).subspan(counter.edges.size())) ids.push_back(g.nodes[v].id);
+    const auto tail = std::span<const std::string>(ids);
+    TrafficPassages claims;
+    for (const auto& id : tail) claims.add(g.map_id, id, other.robot, TrafficPassages::Part::UnreleasedTail);
+    const FixedRouteGate gate;
+    const auto names = [&](auto nodes) {
+        std::vector<std::string> result;
+        for (auto v : nodes) result.push_back(g.nodes[v].id);
+        return result;
+    };
+    const auto outside = std::span(other.nodes).subspan(counter.edges.size(), GrantWindow::intersection_lookahead + 1);
+    std::vector<StoppedPassage> group{
+        {a.nodes, {1, f.at("wait_ms")}, opposing_passage_edges(names(a.nodes), tail), true},
+        {b.nodes, {1, 202}, opposing_passage_edges(names(b.nodes), tail), true},
+        {outside, {1, 0}, opposing_passage_edges(tail, names(a.nodes)), false}};
+    const auto safe = [&](std::size_t i, std::size_t end) {
+        if (i == 0) return end == grant;
+        return i == 1 && end == b.edges.size() && gate.check(g, occupants, held, near).granted;
+    };
+    // Обычная очередь сначала выбирает дальнего по накопленному ожиданию.
+    const auto winner = plan_opposing_passage(window, {}, group, safe);
+    REQUIRE(winner);
+    REQUIRE(winner->member == 0);
+    REQUIRE(winner->edges == grant);
+    const auto choose = [&]() -> std::optional<MergeApproach> {
+        const auto peers = merge_peers(group, *winner);
+        if (!peers || peers->lead != 1 || peers->opposing != 2) return {};
+        const auto end = window.shared_exit(b.nodes, b.edges.size(), group[1].shared,
+            [&](auto at) { return safe(1, at); });
+        if (!end) return {};
+        return merge_approach(g, window, claims, occupants, far, near.robot, a, b, counter, "opposing", tail);
+    };
+
+    SECTION("other lanes do not interfere, a competing entrance does") {
+        const std::array remote{g.find_node("n057").value(), g.find_node("n051").value()};
+        group.push_back({remote, {2, 0}, {}, true});
+        CHECK(choose());
+        group.push_back(group[1]);
+        CHECK_FALSE(choose());
+    }
+    SECTION("preserve confirmed progress and priority") {
+        group[1].ready = false;
+        CHECK_FALSE(choose());
+        group[1].ready = true;
+        ++group[0].rank.score;
+        CHECK_FALSE(choose());
+    }
+    SECTION("the leader would still overlap the exit when parked") {
+        auto& stop = g.nodes[b.nodes.back()];
+        stop.x = g.nodes[a.nodes.back()].x;
+        stop.y = g.nodes[a.nodes.back()].y;
+        CHECK_FALSE(merge_approach(g, window, claims, occupants, far, near.robot, a, b, counter, "opposing", tail));
+    }
+    SECTION("a parked robot blocks the exit") {
+        occupants.push_back({"parked", g.map_id, "n061", true, false, 0.55});
+        CHECK_FALSE(choose());
+    }
+    SECTION("only two disjoint bases, even if the leader never moves") {
+        REQUIRE(gate.check(g, occupants, held, near).granted);
+        REQUIRE(g.nodes[b.nodes.back()].id == "n061");
+        REQUIRE_FALSE(claims.can_wait(g.map_id, "n044", far.robot));
+        const auto move = choose();
+        REQUIRE(move);
+        REQUIRE(move->edges == 2);
+        CHECK(g.nodes[a.nodes[move->edges]].id == "n044");
+        CHECK(g.nodes[a.nodes[4]].id == "n081");
+        // Ставим реальный резерв, reached оставляем на n080.
+        base(near.robot) = near;
+        const auto permitted = [&](auto v) {
+            return move->guard.permits(claims, far, counter, tail, g.nodes[v].id);
+        };
+        CHECK(gate.detour_approach_clear(g, occupants, held, far, path, move->edges, permitted));
+        CHECK_FALSE(gate.detour_approach_clear(g, occupants, held, far, path, 4, [](auto) { return true; }));
+        // Теперь моделируем подтверждённое прибытие ближнего, без таймера.
+        auto& lead = base(near.robot);
+        lead.reached = lead.edges.size();
+        auto sample = std::ranges::find(occupants, near.robot, &TrafficOccupant::robot);
+        REQUIRE(sample != occupants.end());
+        REQUIRE(sample->pose);
+        const auto& stop = g.nodes[lead.nodes.back()];
+        sample->node = stop.id;
+        sample->pose->x = stop.x;
+        sample->pose->y = stop.y;
+        sample->pose->sequence = static_cast<std::uint32_t>(2 * lead.reached);
+        CHECK(gate.detour_approach_clear(g, occupants, held, far, path, grant, [](auto) { return true; }));
+    }
+    SECTION("hard reservations before and after the recorded tick win") {
+        auto& blocker = base(saved.at("blocked").at("robot"));
+        const auto cleared = blocker;
+        blocker = saved.at("blocked").get<ProtectedRoute>();
+        CHECK_FALSE(choose());
+        CHECK_FALSE(gate.check(g, occupants, held, near).granted);
+        blocker = cleared;
+        base(far.robot) = saved.at("before").get<ProtectedRoute>();
+        CHECK_FALSE(choose());
+        CHECK_FALSE(gate.check(g, occupants, held, near).granted);
+    }
+    SECTION("a close opponent, a new attempt or another owner invalidates the approach") {
+        const auto move = choose();
+        REQUIRE(move);
+        auto advanced = counter;
+        const auto close = tail.subspan(4);
+        advanced.nodes.assign(other.nodes.begin(), other.nodes.begin() + counter.nodes.size() + 4);
+        advanced.edges.assign(other.edges.begin(), other.edges.begin() + counter.edges.size() + 4);
+        CHECK_FALSE(merge_approach(g, window, claims, occupants, far, near.robot, a, b, advanced, "opposing", close));
+        CHECK_FALSE(move->guard.permits(claims, far, advanced, close, "n044"));
+        auto diverted = ids;
+        diverted[6] = "elsewhere";
+        CHECK_FALSE(move->guard.permits(claims, far, counter, diverted, "n044"));
+        auto changed = counter;
+        changed.key += "-retry";
+        CHECK_FALSE(move->guard.permits(claims, far, changed, tail, "n044"));
+        claims.add(g.map_id, "n044", "extra", TrafficPassages::Part::UnreleasedTail);
+        CHECK_FALSE(choose());
+        CHECK_FALSE(move->guard.permits(claims, far, counter, tail, "n044"));
+    }
+    SECTION("no time margin, no simultaneous approach") {
+        // Тот же граф, но на длинном ребре дальний едет быстрее.
+        g.edges[a.edges[2]].max_speed = 5.0;
+        const GrantWindow fast(g, speed);
+        CHECK_FALSE(fast.clears_before_arrival(b.edges, fast.remaining_time(a.edges.first(4), {0, 1.0})));
+        CHECK_FALSE(merge_approach(g, fast, claims, occupants, far, near.robot, a, b, counter, "opposing", tail));
+    }
+    SECTION("a retained claim is never a horizon") {
+        claims.add(g.map_id, "n044", counter.robot, TrafficPassages::Part::Retained);
+        CHECK_FALSE(choose());
+    }
+}
+
+TEST_CASE("A robot at the merge keeps its approach until the lane clears",
+          "[merge-hold][merge-approach][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/merge_hold.json";
+    const auto saved = json::parse(std::ifstream(file));
+    auto g = read_map(saved.at("graph"));
+    const double speed = saved.at("graph").at("speed");
+    auto frame = saved.at("pause");
+    const auto id = [&](const char* name) { return g.node_index.at(name); };
+    const auto decide = [&] {
+        routing::Router router(g, speed);
+        const TimedDetourPlanner planner(g, speed);
+        // Старый выбор P-K-A пропускал проверку B. У №9 здесь встречный J-B-X.
+        TrafficPassages claims;
+        claims.add(g.map_id, "B", "amr-03", TrafficPassages::Part::UnreleasedTail, {"J", "X"});
+        frame["following_stops"][std::format("{}/{}/{}", id("X"), id("B"), id("J"))] =
+            claims.can_wait_following(g.map_id, "B", "amr-01", {"X", "J"});
+        return replay_frame(g, router, planner, frame, false);
+    };
+
+    SECTION("the leader paused at X or is still leaving J") {
+        frame = saved.at(GENERATE("pause", "departing"));
+        REQUIRE(frame.at("gate").at("detour").at("nodes").at(1) == id("K"));
+        const auto choice = decide();
+        CHECK_FALSE(choice.granted);
+        CHECK_FALSE(choice.detour);
+        CHECK(choice.released_nodes == frame.at("wanted").at("reached").get<std::size_t>() + 1);
+        CHECK(choice.blocking_robot == "amr-02");
+    }
+
+    SECTION("State confirms the exit to N, the original tail is now free") {
+        auto& lead = frame["held"][1];
+        REQUIRE(lead.at("robot") == "amr-02");
+        lead["reached"] = lead.at("edges").size();
+        auto& robot = frame["occupants"][1];
+        REQUIRE(robot.at("robot") == lead.at("robot"));
+        robot["node"] = "N";
+        robot["pose"]["x"] = g.nodes[id("N")].x;
+        robot["pose"]["y"] = g.nodes[id("N")].y;
+        robot["pose"]["sequence"] = 2 * lead.at("edges").size();
+        const auto choice = decide();
+        CHECK(choice.granted);
+        CHECK_FALSE(choice.detour);
+        CHECK(choice.released_nodes == frame.at("wanted").at("nodes").size());
+    }
+
+    SECTION("an exit in the horizon alone cannot freeze the alternative") {
+        // Выход J-N не выдан. Дальше J ведущий может не поехать.
+        auto& lead = frame["held"][1];
+        lead["nodes"].erase(lead["nodes"].end() - 1);
+        lead["edges"].erase(lead["edges"].end() - 1);
+        lead["terminal_parking"] = false;
+        const auto choice = decide();
+        REQUIRE(choice.detour);
+        CHECK(choice.detour->nodes[1] == id("K"));
+    }
+
+    SECTION("an oncoming base does not count as a leader clearing the merge") {
+        // Вместо X-B-J-N робот едет X-Y-Y1 навстречу. Можно уступить дорогу.
+        frame["held"][1]["nodes"] = {id("T"), id("H"), id("X"), id("Y"), id("Y1")};
+        frame["held"][1]["edges"] = {g.edge_index.at("T_H"), g.edge_index.at("H_X"),
+                                      g.edge_index.at("X_Y"), g.edge_index.at("Y_Y1")};
+        const auto choice = decide();
+        REQUIRE(choice.detour);
+        CHECK(choice.detour->nodes[1] == id("K"));
+    }
+
+    SECTION("a genuinely free bypass can still start with a U-turn") {
+        // Q освободилась и появился выезд в G в обход занятого J.
+        auto& robots = frame["occupants"];
+        REQUIRE(robots.at(3).at("node") == "Q");
+        robots.erase(robots.begin() + 3);
+        g.edges.push_back({"Q_G", id("Q"), id("G"), 18.5});
+        for (const auto& base : frame.at("held"))
+            frame["observations"][base.at("robot").get<std::string>()] = {{"fresh", false}, {"progress", nullptr}};
+        const auto choice = decide();
+        REQUIRE(choice.detour);
+        CHECK(choice.detour->nodes == std::vector{id("P"), id("K"), id("A"), id("Q"), id("G")});
+        CHECK(choice.released_nodes == frame.at("held").at(0).at("nodes").size() + choice.detour->edges.size());
     }
 }

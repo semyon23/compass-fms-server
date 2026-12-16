@@ -1818,8 +1818,25 @@ bool MissionRunner::detour_ready(const Mission& mission, const Plan& plan,
 
         // За время записи журнала путь соседа мог измениться.
         const auto active = missions_.active();
-        return traffic_passages(active).can_wait(mission.map_id, graph->nodes.at(base.nodes.back()).id,
-                                                mission.robot_id);
+        const auto claims = traffic_passages(active);
+        const auto& stop = graph->nodes.at(base.nodes.back()).id;
+        if (claims.can_wait(mission.map_id, stop, mission.robot_id)) return true;
+        // До и после записи журнала заново сверяем встречный маршрут.
+        const auto& guard = extensions_.at(mission.id).merge_guard;
+        if (!guard || extensions_.contains(guard->mission)) return false;
+        const auto* other = missions_.find(guard->mission);
+        if (!other || other->state != "RUNNING" || !other->current_step || other->robot_id != guard->robot)
+            return false;
+        const auto& peer = plans_.at(other->id);
+        const auto& route = traffic_routes_.at(guard->robot);
+        const auto& path = peer.routes.at(*other->current_step);
+        const auto& move = peer.progress.at(*other->current_step);
+        if (peer.status_instance != mission_stream_instance_ || peer.traffic_version != graph->version ||
+            route.nodes.empty() || move.revision() != move.confirmed_revision() || !move.update_rejected().empty() ||
+            move.released_nodes() != route.nodes.size() || route.edges.size() >= path.size() ||
+            graph->nodes.at(route.nodes.back()).id != path[route.edges.size()])
+            return false;
+        return guard->permits(claims, base, route, std::span(path).subspan(route.edges.size()), stop);
     } catch (const std::logic_error&) {
         return false;
     }
@@ -3227,6 +3244,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     // Сравнили два пути на одном снимке. Сразу защищаем выход
                     // выбранного робота до обработки остальных заявок.
                     auto* peer = group->peer ? &*group->peer : nullptr;
+                    auto* merge = group->merge ? &*group->merge : nullptr;
+                    if (merge) {
+                        const auto& id = merge->lead.candidate.mission->id;
+                        if (postponed.contains(id) || confirmations.contains(id) || grants + 2 > kMaxGrantsPerTick)
+                            merge = nullptr;
+                        else peer = &merge->lead;
+                    }
                     const auto& first = peer ? peer->candidate : candidate;
                     const auto stop = peer ? peer->route.nodes.back() : next_nodes[grant_edges];
                     const auto decision = traffic::grant_decision(
@@ -3251,6 +3275,25 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         spdlog::info("[traffic] opposing group: {} goes first to {} ({})",
                                      first.mission->id, graph->nodes[stop].id, peer ? "current route" : "detour");
                         if (++grants == kMaxGrantsPerTick) break;
+                        if (merge) {
+                            // Резерв ближнего уже установлен. Проверяем две base вместе,
+                            // даже если ближний ещё ни на метр не сдвинулся.
+                            passages.reset();
+                            auto& [count, guard] = merge->approach;
+                            const auto approach = traffic::grant_decision(traffic::GrantKind::Detour, planning_started,
+                                candidate.rank.wait_ms, candidate.step_attempt, plan.grant_block.sample());
+                            if (traffic_gate_.detour_approach_clear(*graph, occupants, held, current, *detour, count,
+                                    [&](auto node) { return graph->nodes[node].id == guard.lane.back(); }) &&
+                                queue_detour(*mission, plan, step, *graph, current, *detour, count, approach)) {
+                                spdlog::info("[traffic] merge: {} to {}, {} approaches {} against {}",
+                                    first.mission->id, graph->nodes[stop].id, mission->id, guard.lane.back(), guard.mission);
+                                extensions_.at(mission->id).merge_guard = std::move(guard);
+                                update_held(mission->robot_id);
+                                detour_waits_.erase(mission->id);
+                                if (++grants == kMaxGrantsPerTick) break;
+                            }
+                            continue;
+                        }
                         if (!peer || !detour || !grant_edges) continue;
 
                         // Общий участок уже защищён. Подъезд уступающего
@@ -3258,7 +3301,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         approach_after = first.mission->id;
                         passages.reset();
                     }
-                    if (!peer) continue;
+                    if (!peer || merge) continue;
                 }
                 if (!grant_edges) {
                     // При нулевой выдаче сохраняем зависимость от встречной заявки.

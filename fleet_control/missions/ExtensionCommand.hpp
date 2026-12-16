@@ -12,6 +12,7 @@
 
 #include "fleet_dispatch.pb.h"
 #include "traffic/GrantTiming.hpp"
+#include "traffic/MergeApproach.hpp"
 
 // Управление одной неизменяемой командой. Один поток.
 // Состояние живёт в памяти control; восстановление после рестарта отдельно.
@@ -36,6 +37,8 @@ public:
         if (!timing_) return std::nullopt;
         return traffic::begin_grant_attempt(*timing_, picked);
     }
+    // Локальное условие только этой команды, не передаётся роботу.
+    std::optional<traffic::MergeGuard> merge_guard;
     const std::string& reason() const;
     void block(std::string reason);
     void observe(const fms::v1::MoveProgress& progress);

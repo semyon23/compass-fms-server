@@ -292,6 +292,8 @@ private:
             traffic::GrantWindow::PassageEdges shared;
         };
         std::optional<PeerGrant> peer{};
+        struct MergeGrant { PeerGrant lead; traffic::MergeApproach approach; };
+        std::optional<MergeGrant> merge{};
         struct JointGrant {
             GrantCandidate peer;
             traffic::JointPassage paths;
