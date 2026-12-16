@@ -34,6 +34,7 @@
 #include "traffic/AssignmentTraffic.hpp"
 #include "traffic/GrantWait.hpp"
 #include "traffic/TrafficPassages.hpp"
+#include "traffic/JointPassage.hpp"
 #include "traffic/TransitYield.hpp"
 
 class AlarmEngine;
@@ -291,6 +292,12 @@ private:
             traffic::GrantWindow::PassageEdges shared;
         };
         std::optional<PeerGrant> peer{};
+        struct JointGrant {
+            GrantCandidate peer;
+            traffic::JointPassage paths;
+            bool ready;
+        };
+        std::optional<JointGrant> joint{};
     };
     std::optional<GroupPassage> opposing_group(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,

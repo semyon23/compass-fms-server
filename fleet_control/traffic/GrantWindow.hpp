@@ -66,10 +66,12 @@ public:
 
     // Вызов после подтверждения движения от предыдущего перекрёстка. Проверяем
     // каждый индекс нового участка, включая подход и выход. Ноль оставляет base прежней.
+    // Одно ребро — отдельный подъезд к месту ожидания перед встречным участком.
     std::size_t rolling_junction_end(std::span<const std::uint32_t> issued,
         std::span<const std::uint32_t> path, std::size_t clear,
         const std::function<bool(std::size_t)>& safe_stop,
-        const std::function<bool(std::size_t)>& uncontested) const;
+        const std::function<bool(std::size_t)>& uncontested,
+        const std::function<bool(std::size_t)>& opposing_edge = {}) const;
 
     // Первая пригодная остановка за ближайшим общим участком.
     // Результат — число рёбер от начала path, 0 оставляет прежнюю base.

@@ -91,6 +91,27 @@ std::optional<Time> confirmed_exit_time(const ProtectedRoute& owner, const Resou
     return duration + DetourTiming::limits.release_margin;
 }
 
+// Повторная оценка уже выбранного ожидания. Давность State влияет только
+// на выбор между ожиданием и разворотом, но не освобождает ни одного ребра.
+bool exit_fits_from_state(const ProtectedRoute& owner, const ResourceMap& resources,
+                          std::uint32_t edge, std::uint32_t node, const GrantWindow& window,
+                          const DetourObservation& state, Time left) {
+    if (!state.fresh || !state.progress) return false;
+    const auto& p = *state.progress;
+    if (p.observed_at < 0 || p.observed_at > DetourTiming::now ||
+        p.confirmed_edges != state.confirmed_exit_edges) return false;
+
+    const auto exit = confirmed_exit_time(owner, resources, edge, node, window,
+                                          p.confirmed_edges, kForever, false, &p);
+    if (!exit) return false;
+
+    // Учитываем время от снимка только в пределах первого ребра.
+    // Следующие рёбра и запас на подтверждение считаем целиком.
+    const auto first = std::span(owner.edges).subspan(owner.reached, 1);
+    const auto age = DetourTiming::now - p.observed_at;
+    return *exit - std::min(age, window.remaining_time(first, p)) <= left;
+}
+
 bool can_wait_before_crossing(std::span<const std::uint32_t> path, std::size_t blocked,
                              const ProtectedRoute& owner, const FixedRouteGate::CanWait& can_wait,
                              const GrantWindow& window, const DetourTiming& timing) {
@@ -751,9 +772,9 @@ GateResult FixedRouteGate::check_impl(
                             auto time_left = clearance
                                 ? std::chrono::duration_cast<std::chrono::milliseconds>(clearance->until - timing->tick).count()
                                 : exit_limit;
-                            if (review || followed_exit) {
-                                // Ниже ограничиваем срок исходным until. Округление вниз
-                                // отнимало бы долю миллисекунды на каждом пересчёте.
+                            if (review || exit_order) {
+                                // Даже после смены ревизии сравниваем выезд с остатком
+                                // срока. Округление вниз теряло бы долю мс на каждом цикле.
                                 const auto left = std::chrono::ceil<std::chrono::milliseconds>(wait->until - timing->tick);
                                 time_left = std::min(time_left, left.count());
                             }
@@ -788,12 +809,15 @@ GateResult FixedRouteGate::check_impl(
                             // На последнем State ждём только применения резерва:
                             // полсекунды запаса на движение здесь не нужны.
                             if (!(release <= budget_ms) && !(awaiting_final_state && budget_ms >= 1)) {
-                                // Без свежей позы оценка снова включает целые рёбра.
-                                // Сохраняем прежний срок, пока подтверждён тот же выезд.
-                                if (followed_exit && same_base && state.moving_order && !state.fresh && !state.progress &&
+                                // Между State сохраняем прежний срок. Свежий снимок
+                                // должен укладываться в него с учётом времени наблюдения.
+                                if (followed_exit && same_base && state.moving_order &&
                                     returns_along_base(*detour) && saved_ms > DetourTiming::max_exit_wait) {
                                     const auto left = std::chrono::ceil<std::chrono::milliseconds>(wait->until - timing->tick);
-                                    if (left.count() <= saved_ms && !detour_avoids_queue() &&
+                                    const bool fits = (!state.fresh && !state.progress) ||
+                                        (i == old_size && exit_fits_from_state(owner, resources, edge, node,
+                                            timing->planner.grant_window, state, left.count()));
+                                    if (fits && left.count() <= saved_ms && !detour_avoids_queue() &&
                                         waiting_leaves_exit(owner, confirmed)) {
                                         auto next = *wait;
                                         next.reason = reason + " (wait for confirmed exit until previous deadline)";

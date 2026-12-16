@@ -421,8 +421,36 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     const auto& self = *std::ranges::find_if(group, [&](const Member& member) {
         return member.candidate.mission == candidate.mission;
     });
-    if (&self == &winner) return GroupPassage{true, granted, winner.candidate.mission->robot_id,
-        passage->shared};
+    if (&self == &winner) {
+        GroupPassage result{true, granted, winner.candidate.mission->robot_id, passage->shared};
+        // Менять можно только ещё не выданные пути изолированной пары.
+        if (!detour || group.size() != 2 || !passage->shared.any() || candidate.mission->transit_yield)
+            return result;
+        const auto& c = group[1 - passage->member].candidate;
+        const auto& m = *c.mission;
+        const auto& far = traffic_routes_.at(candidate.mission->robot_id);
+        const auto& near = traffic_routes_.at(m.robot_id);
+        if (!near.edges.empty() || m.current_step != static_cast<int>(c.step) || m.transit_yield ||
+            m.priority != candidate.mission->priority || c.rank.score != candidate.rank.score ||
+            c.step_attempt != 1 || !can_replan_actions(m.steps.at(c.step).actions)) return result;
+
+        const bool ready = at_tail_boundary(m, *c.plan, c.step, graph);
+        if (!ready) {
+            // Ещё видим предыдущий заказ. Сам робот уже на старте следующего шага.
+            const auto* state = traffic_availability_->live_status(m.robot_id, mission_stream_instance_);
+            const auto& move = c.plan->progress.at(c.step);
+            if (!c.step || !state || move.revision() || move.released_nodes() != 1 ||
+                !stopped_on_node(*state, graph, graph.nodes[near.nodes.back()].id) ||
+                state->observed_order().order_id() != std::format("{}-s{}", m.id, c.step - 1)) return result;
+        }
+        auto pair = traffic::joint_passage(graph, *router, window, occupants, held, passages,
+            far, *detour, granted, near, c.plan->edges[c.step]);
+        if (pair && stop_admitted(m, *c.plan, c.step, pair->side.nodes[pair->exit_edges], false, false) &&
+            stop_admitted(*candidate.mission, *candidate.plan, candidate.step,
+                          detour->nodes[pair->approach], false, false))
+            result.joint = GroupPassage::JointGrant{c, std::move(*pair), ready};
+        return result;
+    }
 
     // Уступающий может подъехать до точки перед первым общим узлом.
     // Действующие проверки дальше выберут, можно ли на этой точке ждать.

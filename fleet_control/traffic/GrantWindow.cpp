@@ -107,7 +107,8 @@ std::optional<std::size_t> GrantWindow::junction_end(std::span<const std::uint32
 std::size_t GrantWindow::rolling_junction_end(std::span<const std::uint32_t> issued,
     std::span<const std::uint32_t> path, std::size_t clear,
     const std::function<bool(std::size_t)>& safe_stop,
-    const std::function<bool(std::size_t)>& uncontested) const {
+    const std::function<bool(std::size_t)>& uncontested,
+    const std::function<bool(std::size_t)>& opposing_edge) const {
     if (issued.size() < 2 || path.size() < 2 || !is_junction(issued.front()) ||
         !is_junction(path[1])) return 0;
     // В действующей base остаётся одно пересечение, подтверждённое State.
@@ -118,7 +119,14 @@ std::size_t GrantWindow::rolling_junction_end(std::span<const std::uint32_t> iss
     // Требуем точку за перекрёстком даже при завершении шага.
     const auto end = junction_end(issued.last(1), path, std::min(clear, intersection_lookahead),
                                   false, safe_stop);
-    if (!end || !*end) return 0;
+    if (!end || !*end) {
+        // P → X → Y → Q. Встречная заявка начинается на Y ↔ Q.
+        // До X можно доехать отдельно, если проход через Y физически свободен.
+        // Не занимаем ни Y, ни его выход и не разрешаем попутное ожидание в X.
+        if (clear < 3 || !is_junction(path[2]) || !opposing_edge ||
+            !opposing_edge(2) || opposing_edge(0) || opposing_edge(1)) return 0;
+        return uncontested(0) && uncontested(1) && safe_stop(1) ? 1 : 0;
+    }
     for (std::size_t i = 0; i <= *end; ++i)
         if (!uncontested(i)) return 0;
     return *end;
