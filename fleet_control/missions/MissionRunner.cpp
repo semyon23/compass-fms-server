@@ -2587,6 +2587,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 std::size_t grants_when_checked;
                 bool checked_exit_after_lookahead = false;
                 bool side_exit = false;
+                bool common_approach = false;
                 std::optional<traffic::ProtectedRoute> direct;
                 const GrantCandidate* clears_for = nullptr;
                 Exit::Clock::time_point until{};
@@ -3054,12 +3055,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 // Сохраняем результат выбора пути из 3б и 3в, но оформляем
                 // разрешение только на ближайшую часть найденного свободного пути.
                 const auto& detour = allowed.detour;
-                const auto next_nodes = detour
-                    ? std::span<const std::uint32_t>(detour->nodes)
-                    : std::span<const std::uint32_t>(wanted.nodes).subspan(old_size - 1);
-                const auto next_edges = detour
-                    ? std::span<const std::uint32_t>(detour->edges)
-                    : std::span<const std::uint32_t>(wanted.edges).subspan(old_size - 1);
+                const auto direct_nodes = std::span<const std::uint32_t>(wanted.nodes).subspan(old_size - 1);
+                const auto direct_edges = std::span<const std::uint32_t>(wanted.edges).subspan(old_size - 1);
+                auto next_nodes = detour ? std::span<const std::uint32_t>(detour->nodes) : direct_nodes;
+                auto next_edges = detour ? std::span<const std::uint32_t>(detour->edges) : direct_edges;
                 const auto& window = timed->grant_window;
                 const bool ordinary_entry = entry_group.has_value() || window.is_junction(next_nodes[1]);
                 auto group = detour ? std::move(detour_group) : entry_group;
@@ -3070,7 +3069,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 // За X может быть несколько точек до следующего перекрёстка.
                 // Проверяем их до первого физически занятого ресурса.
                 const auto free_nodes = at_entry && !detour ? allowed.free_nodes : 0;
-                const auto clear = std::max(allowed.released_nodes, free_nodes) - old_size;
+                auto clear = std::max(allowed.released_nodes, free_nodes) - old_size;
                 const auto opposite = [&](std::size_t edge) {
                     return opposing_lane(opposing, graph->map_id, graph->nodes[next_nodes[edge]].id,
                                          graph->nodes[next_nodes[edge + 1]].id, mission->robot_id);
@@ -3192,6 +3191,22 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         shared = group->shared;
                         group_exit = at_entry = true;
                         capture.observe([](json& f) { f["early_clearance"] = true; });
+                    }
+                }
+                bool common_approach = false;
+                if (!grant_edges && detour && !group && at_boundary && !mission->transit_yield) {
+                    // Сначала обычная очередь. Только при нулевой выдаче проверяем,
+                    // можно ли проехать общую часть без замены horizon.
+                    capture.observe([](json& f) { f["check_common_approach"] = true; });
+                    if (auto approach = traffic::FixedRouteGate::common_approach(
+                            window, current, wanted, allowed, [&](auto i) { return opposite(i).shared; },
+                            [&](auto i) { return same_direction(next_nodes, i) && can_stop(i); })) {
+                        // Переключаем обе ссылки до уничтожения маршрута объезда.
+                        next_nodes = direct_nodes;
+                        next_edges = direct_edges;
+                        allowed = std::move(*approach);
+                        clear = grant_edges = allowed.released_nodes - old_size;
+                        common_approach = true;
                     }
                 }
                 capture.observe([&](json& f) {
@@ -3468,8 +3483,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     detour ? traffic::GrantKind::Detour : traffic::GrantKind::Extension,
                     planning_started, candidate.rank.wait_ms, candidate.step_attempt, plan.grant_block.sample());
                 std::optional<std::uint32_t> following_exit;
-                if (allowed.first_approach && following_allowed && grant_edges < next_edges.size() &&
-                    !can_wait(next_nodes[grant_edges])) {
+                // После чужой выдачи повторно проверим также ребро за остановкой.
+                if (common_approach || (allowed.first_approach && following_allowed &&
+                    grant_edges < next_edges.size() && !can_wait(next_nodes[grant_edges]))) {
                     following_exit = next_edges[grant_edges];
                 }
                 bids.push_back(std::move(bid));
@@ -3480,6 +3496,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                    grant_edges < next_edges.size() ? std::optional{next_nodes[grant_edges + 1]} : std::nullopt,
                                    following_exit, grants_when_checked,
                                    group_exit && grant_edges > traffic::GrantWindow::intersection_lookahead});
+                pending.back().common_approach = common_approach;
                 // Сохраняем исходную цель только там, где разрешено ждать.
                 // Срок ранее исчерпанного ожидания не начинаем заново.
                 if (detour && at_boundary && !allowed.shorter_tail && !mission->transit_yield &&
@@ -3589,7 +3606,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                  mission.id, graph->nodes[stop].id, a.id, request.revision());
                 }
                 if (proposal.detour) passages.reset();
-                if (proposal.side_exit)
+                if (proposal.common_approach)
+                    spdlog::info("[traffic] common approach: {} extends to {} without replacing the tail",
+                                 mission.id, graph->nodes[stop].id);
+                else if (proposal.side_exit)
                     spdlog::info("[traffic] mission {}: side exit to {} while the goal is occupied",
                                  mission.id, graph->nodes[stop].id);
                 else if (proposal.group_first)

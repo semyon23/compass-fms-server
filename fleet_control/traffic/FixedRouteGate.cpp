@@ -217,6 +217,38 @@ bool can_wait_before_crossing(std::span<const std::uint32_t> path, std::size_t b
 
 }  // namespace
 
+std::optional<GateResult> FixedRouteGate::common_approach(
+    const GrantWindow& window, const ProtectedRoute& base, const ProtectedRoute& wanted,
+    const GateResult& choice, const std::function<bool(std::size_t)>& opposing,
+    const std::function<bool(std::size_t)>& safe_stop) {
+    const auto old = base.nodes.size();
+    if (!choice.granted || !choice.detour || choice.wait || choice.first_approach ||
+        !old || base.reached != old - 1 || choice.released_nodes <= old ||
+        wanted.nodes.size() != wanted.edges.size() + 1 || wanted.nodes.size() <= old ||
+        wanted.nodes[old - 1] != base.nodes.back()) return std::nullopt;
+
+    const auto& via = *choice.detour;
+    const auto nodes = std::span(wanted.nodes).subspan(old - 1);
+    const auto edges = std::span(wanted.edges).subspan(old - 1);
+    if (via.nodes.size() != via.edges.size() + 1 || via.nodes.front() != nodes.front() ||
+        via.nodes.back() != nodes.back()) return std::nullopt;
+
+    // Учитываем только физически проверенную часть объезда. Даже у двух
+    // одинаковых узлов на карте могут быть разные направленные рёбра.
+    const auto limit = std::min({choice.released_nodes - old, edges.size(), via.edges.size(),
+                                 GrantWindow::intersection_lookahead});
+    std::size_t common = 0;
+    while (common < limit && edges[common] == via.edges[common] &&
+           nodes[common + 1] == via.nodes[common + 1] && !opposing(common)) ++common;
+    if (common < 2) return std::nullopt;
+
+    // Оставляем хотя бы одно общее ребро для выезда. На развилке не ждём.
+    const auto stop = window.junction_end(std::span(base.nodes).last(1), nodes,
+                                          common - 1, false, safe_stop);
+    if (!stop || !*stop) return std::nullopt;
+    return GateResult{.granted = true, .released_nodes = old + *stop};
+}
+
 std::size_t FixedRouteGate::following_approach(
     const GateResult& denied, const ProtectedRoute& wanted, const ProtectedRoute& current,
     std::span<const ProtectedRoute> routes, const GrantWindow& window,

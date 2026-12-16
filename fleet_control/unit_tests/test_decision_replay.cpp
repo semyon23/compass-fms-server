@@ -236,10 +236,19 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
             nodes, clear, cap, [&](auto i) { return can_wait(nodes[i]) && stop(i); });
         REQUIRE(boundary.value() > 0);
     }
-    const auto result = boundary ? *boundary : actual.first_approach
+    auto result = boundary ? *boundary : actual.first_approach
         ? GrantWindow::last_usable_stop(clear, safe_stop)
         : planner.grant_window.limit(nodes.first(clear + 1), edges.first(clear),
                                      frame.at("remaining").get<Time>(), can_wait, stop);
+    if (frame.value("check_common_approach", false)) {
+        REQUIRE(result == 0);
+        REQUIRE(group == frame.end());
+        if (auto approach = FixedRouteGate::common_approach(planner.grant_window, *owner, wanted,
+                actual, shared, [&](auto i) { return same_direction(nodes, i) && stop(i); })) {
+            actual = std::move(*approach);
+            result = actual.released_nodes - old;
+        }
+    }
     REQUIRE(result == frame.at("window_edges").get<std::size_t>());
     return actual;
 }
@@ -3272,5 +3281,127 @@ TEST_CASE("A robot at the merge keeps its approach until the lane clears",
         REQUIRE(choice.detour);
         CHECK(choice.detour->nodes == std::vector{id("P"), id("K"), id("A"), id("Q"), id("G")});
         CHECK(choice.released_nodes == frame.at("held").at(0).at("nodes").size() + choice.detour->edges.size());
+    }
+}
+
+TEST_CASE("A shared approach can clear the first junction without choosing the fork",
+          "[common-approach][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_common_approach.json";
+    const auto data = json::parse(std::ifstream(file));
+    auto graph = read_map(data.at("graph"));
+    const double speed = data.at("graph").at("speed");
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto f = data.at("frame");
+    const auto wanted = f.at("wanted").get<ProtectedRoute>();
+    const auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    const auto base = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    REQUIRE(base != held.end());
+    REQUIRE(graph.nodes.at(base->nodes.back()).id == "n082");
+
+    // Кадр 1821. Раньше объезд был найден, но выдача осталась нулевой.
+    REQUIRE(f.at("window_edges") == 0);
+    REQUIRE(replay_frame(graph, router, planner, f).detour);
+
+    // Заявки восстанавливаем из реальных base и horizon на момент решения.
+    TrafficPassages claims;
+    std::map<std::string, std::vector<std::string>> paths = data.at("tails");
+    for (const auto& peer : held) {
+        auto& path = paths[peer.robot];
+        std::vector<std::string> issued;
+        for (auto v : peer.nodes) issued.push_back(graph.nodes[v].id);
+        path.insert(path.begin(), issued.begin(), issued.end());
+        claims.add_active_step(graph.map_id, peer.robot, std::span(&path, 1),
+                               {0, peer.reached, peer.nodes.size(), true});
+    }
+    REQUIRE_FALSE(claims.can_wait(graph.map_id, "n080", wanted.robot));
+    const auto follows = [&] {
+        return claims.can_wait_following(graph.map_id, "n080", wanted.robot, {"n081", "n023"});
+    };
+    REQUIRE(follows());
+    // В соседнем кадре 1817 при тех же чужих резервах проверен выход из n080.
+    f["parking"] = data.at("priorParking");
+    f["check_common_approach"] = true;
+    const auto key = std::format("{}/{}/{}", graph.node_index.at("n081"),
+                                 graph.node_index.at("n080"), graph.node_index.at("n023"));
+    f["following_stops"][key] = follows();
+
+    SECTION("only two more edges, original horizon and no tail replacement") {
+        f["window_edges"] = 2;
+        const auto choice = replay_frame(graph, router, planner, f);
+        REQUIRE_FALSE(choice.detour);
+        REQUIRE(choice.released_nodes == base->nodes.size() + 2);
+        CHECK(graph.nodes.at(wanted.nodes.at(choice.released_nodes - 1)).id == "n080");
+        CHECK(graph.nodes.at(wanted.nodes.at(choice.released_nodes)).id == "n023");
+    }
+    SECTION("a third robot needs the opposite direction") {
+        claims.add(graph.map_id, "n080", "other", TrafficPassages::Part::UnreleasedTail, {"n023", "n081"});
+        f["following_stops"][key] = follows();
+        REQUIRE_FALSE(follows());
+        replay_frame(graph, router, planner, f);
+    }
+    SECTION("the stop would close a protected departure") {
+        f["parking"]["2"] = false;
+        replay_frame(graph, router, planner, f);
+    }
+    SECTION("the entry or the next edge is contested") {
+        f["opposing"].push_back({{"edge_index", GENERATE(0, 1, 2)}});
+        replay_frame(graph, router, planner, f);
+    }
+}
+TEST_CASE("A common approach stops before the fork and keeps both choices", "[common-approach]") {
+    // A → X → P → F → B/D → G. В X есть ещё въезд, у P два ребра к F.
+    Graph g;
+    g.map_id = "test";
+    g.version = 1;
+    g.nodes = {{"A"}, {"X"}, {"P"}, {"F"}, {"B"}, {"D"}, {"G"}, {"Y"}};
+    g.edges = {{"AX",0,1,1}, {"XP",1,2,1}, {"PF",2,3,1}, {"FB",3,4,1}, {"BG",4,6,1},
+               {"FD",3,5,2}, {"DG",5,6,2}, {"YX",7,1,1}, {"PF2",2,3,3}};
+    g = read_map(replay::map_record(g, 1));
+    const GrantWindow window(g, 1);
+    routing::Router router(g, 1);
+    const FixedRouteGate gate;
+    ProtectedRoute base{"r", "m/s0", "test", 1, {0}, {}, 0};
+    ProtectedRoute wanted{"r", "m/s0", "test", 1, {0,1,2,3,4,6}, {0,1,2,3,4}, 0};
+    std::vector<TrafficOccupant> fleet{{"r","test","A",true,true}, {"other","test","B",true,false}};
+    const auto plan = [&] {
+        return gate.plan_extension(g, fleet, std::span(&base, 1), wanted,
+            [](auto node) { return node != 2; }, &router, nullptr, false, &window);
+    };
+    auto choice = plan();
+    REQUIRE(choice.detour);
+    REQUIRE(choice.detour->edges.at(2) == 2);
+    const auto approach = [&] {
+        return gate.common_approach(window, base, wanted, choice,
+            [](auto) { return false; }, [](auto i) { return i == 2; });
+    };
+    SECTION("same endpoints but another exit edge") {
+        choice.detour->edges[2] = 8;
+        CHECK_FALSE(approach());
+    }
+    SECTION("exit not checked beyond P") {
+        choice.released_nodes = 3;
+        CHECK_FALSE(approach());
+    }
+    SECTION("at P decide again using current occupancy") {
+        const auto grant = approach();
+        REQUIRE(grant);
+        REQUIRE(grant->released_nodes == 3);
+        REQUIRE_FALSE(grant->detour);
+        base.nodes = {0,1,2};
+        base.edges = {0,1};
+        CHECK(gate.check(g, fleet, std::span(&base, 1), base).granted);
+        // Только после State у P рассчитываем следующую выдачу.
+        base.reached = wanted.reached = 2;
+        fleet[0].node = "P";
+        const bool released = GENERATE(false, true);
+        if (released) fleet.pop_back();
+        const auto next = plan();
+        REQUIRE(next.granted);
+        if (released) CHECK_FALSE(next.detour);
+        else {
+            REQUIRE(next.detour);
+            CHECK(next.detour->nodes == std::vector<std::uint32_t>{2,3,5,6});
+        }
     }
 }
