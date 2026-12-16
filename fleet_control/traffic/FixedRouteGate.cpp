@@ -112,6 +112,62 @@ bool exit_fits_from_state(const ProtectedRoute& owner, const ResourceMap& resour
     return *exit - std::min(age, window.remaining_time(first, p)) <= left;
 }
 
+// До выдачи проезда через развилку ещё можно сменить ветку без разворота.
+// Встречный едет от места слияния навстречу нам и уходит в сторону.
+std::optional<routing::Approach> before_last_fork(
+    routing::Router& router, const GrantWindow& window, const ProtectedRoute& wanted,
+    std::size_t blocked, const ProtectedRoute& owner, const DetourTiming& timing,
+    const routing::Router::AllowEdge& free, const FixedRouteGate::CanWait& can_wait) {
+    const auto path = std::span(wanted.nodes).subspan(wanted.reached);
+    const auto edges = std::span(wanted.edges).subspan(wanted.reached);
+    const auto entry = blocked - wanted.reached;
+    if (entry < 3 || entry > GrantWindow::intersection_lookahead || !window.is_junction(path[1]))
+        return std::nullopt;
+    // Если до занятого места есть ещё развилка, решим на следующей выдаче.
+    for (std::size_t i = 2; i < entry; ++i)
+        if (window.is_junction(path[i])) return std::nullopt;
+
+    const auto peer = std::span(owner.nodes).subspan(owner.reached);
+    const auto at = std::ranges::find(peer, path[entry]);
+    const auto shared = static_cast<std::size_t>(at - peer.begin());
+    const auto join = entry + shared;
+    if (!shared || shared + 1 >= peer.size() || join >= path.size() ||
+        peer[shared + 1] == path[entry - 1]) return std::nullopt;
+    for (std::size_t i = 0; i <= shared; ++i)
+        if (path[entry + i] != peer[shared - i]) return std::nullopt;
+
+    const auto state = timing.observe(owner);
+    if (!state.moving_order || state.moving_order->map_version != owner.version ||
+        state.confirmed_exit_edges <= shared) return std::nullopt;
+    // Первое ребро встречный мог уже почти пройти. Считаем только оставшиеся
+    // полные рёбра до выхода. Оценка влияет на выбор пути, но не снимает резерв.
+    const auto leave = window.remaining_time(
+        std::span(owner.edges).subspan(owner.reached + 1, shared), {0, 1.0});
+    const auto arrive = router.path_seconds(edges.first(entry - 1)) * 1'000.0;
+    const auto budget = leave - arrive - DetourTiming::limits.release_margin;
+    if (budget <= 0) return std::nullopt;
+
+    // Только точку слияния можно оставить занятой. Она попадёт строго в horizon.
+    auto branch = router.route(path[1], path.subspan(join, 1), [&](auto edge, auto to) {
+        return to != path.front() && to != path[2] &&
+               (to == path[join] || free(edge, to));
+    }, 4'000);
+    if (!branch || branch->edges.size() < 2 ||
+        (branch->seconds - router.path_seconds(edges.subspan(1, join - 1))) * 1'000.0 >= budget)
+        return std::nullopt;
+
+    // До слияния выдать можно только свободный выход за развилкой.
+    branch->nodes.insert(branch->nodes.begin(), path.front());
+    branch->edges.insert(branch->edges.begin(), edges.front());
+    const auto end = window.junction_end(path.first(1), branch->nodes, branch->edges.size() - 1,
+        false, [&](auto i) { return can_wait(branch->nodes[i]); });
+    if (!end || !*end) return std::nullopt;
+    branch->nodes.insert(branch->nodes.end(), path.begin() + join + 1, path.end());
+    branch->edges.insert(branch->edges.end(), edges.begin() + join, edges.end());
+    branch->seconds = router.path_seconds(branch->edges);
+    return routing::Approach{std::move(*branch), *end};
+}
+
 bool can_wait_before_crossing(std::span<const std::uint32_t> path, std::size_t blocked,
                              const ProtectedRoute& owner, const FixedRouteGate::CanWait& can_wait,
                              const GrantWindow& window, const DetourTiming& timing) {
@@ -924,6 +980,21 @@ GateResult FixedRouteGate::check_impl(
                     if (!guard.extend(robot, 1, detour->nodes, detour->edges)) {
                         return {true, std::format("{} (free detour {:.2f}s)", reason, detour->seconds),
                                 old_size + detour->edges.size(), std::move(detour)};
+                    }
+                }
+                if (!detour && old_size > 1 && grant_window && timing && !wait && !clearance &&
+                    node_blocked && !lane_blocked && held_by_blocker != by_robot.end()) {
+                    if (auto turn = before_last_fork(*detour_router, *grant_window, wanted, free_nodes,
+                                                     *held_by_blocker->second, *timing, free, *can_wait)) {
+                        const auto count = turn->released_edges;
+                        const auto prefix = std::span(turn->route.nodes).first(count + 1);
+                        if (!opposed(prefix) &&
+                            !guard.extend(robot, 1, prefix, std::span(turn->route.edges).first(count))) {
+                            return {.granted = true,
+                                    .reason = std::format("{} (turn at last fork {})", reason, graph.nodes[prefix[1]].id),
+                                    .released_nodes = old_size + count, .detour = std::move(turn->route),
+                                    .free_nodes = free_nodes, .shorter_tail = true};
+                        }
                     }
                 }
                 if (recheck_cyclic_approach) {

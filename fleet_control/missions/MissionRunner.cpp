@@ -2841,6 +2841,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     const auto grant = end ? *end : window.limit(std::span(route.nodes).first(clear + 1),
                         std::span(route.edges).first(clear), remaining, can_wait, can_stop);
                     if (!grant) {
+                        // Если выход с новой ветки закрыт очередью или стоянкой,
+                        // перепроверяем исходный подъезд без повторного выбора той же ветки.
+                        if (allowed.free_nodes) detour_router = nullptr;
                         recheck_clear_tail = false;
                         recheck_cyclic_approach = false;
                         allowed = check_route();

@@ -2910,3 +2910,123 @@ TEST_CASE("A free approach does not authorize the opposing lane", "[rolling-appr
     CHECK(grant(2, true, true) == 0);  // Выход за Y занят физически.
     CHECK(grant(3, true, false) == 0); // На подход уже есть заявка.
 }
+
+TEST_CASE("Choose the exit before committing past the last fork", "[last-fork][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_last_fork.json";
+    const auto data = json::parse(std::ifstream(file));
+    auto g = read_map(data.at("graph"));
+    const double speed = data.at("graph").at("speed");
+    auto f = data.at("frame");
+    const auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    REQUIRE(held.size() == 2);
+    const auto& self = held.front();
+    const auto& peer = held.back();
+    const auto stop = g.find_node("n030").value();
+    const auto fork = g.find_node("n023").value();
+    const auto start = self.nodes.back();
+
+    // Кадр 2572. Старое решение выдало две дуги и прошло развилку прямо.
+    const auto wanted = f.at("wanted").get<ProtectedRoute>();
+    REQUIRE(f.at("window_edges") == 2);
+    REQUIRE(g.nodes[wanted.nodes.at(self.reached + 2)].id == "n080");
+    REQUIRE(g.nodes[peer.nodes.at(peer.reached)].id == "n040");
+    // В журнале нет запроса can_wait для новой ветки. У единственного
+    // соседа с миссией весь остаток до конечной точки уже в base.
+    REQUIRE(peer.terminal_parking);
+    TrafficPassages claims;
+    for (auto v : std::span(peer.nodes).subspan(peer.reached))
+        claims.add(g.map_id, g.nodes[v].id, peer.robot, TrafficPassages::Part::Retained);
+    const auto can_wait = [&](auto v) { return claims.can_wait(g.map_id, g.nodes[v].id, self.robot); };
+    REQUIRE(can_wait(stop));
+    f["can_wait"][std::to_string(stop)] = can_wait(stop);
+
+    SECTION("turn now but never release the occupied merge") {
+        routing::Router router(g, speed);
+        const TimedDetourPlanner planner(g, speed);
+        const auto result = replay_frame(g, router, planner, f, false);
+        REQUIRE(result.granted);
+        REQUIRE(result.detour);
+        const auto& path = *result.detour;
+        const auto count = result.released_nodes - self.nodes.size();
+        REQUIRE(count == 2);
+        REQUIRE(path.nodes.size() == path.edges.size() + 1);
+        REQUIRE(path.nodes.size() > count + 1);
+        CHECK(path.nodes[0] == start);
+        CHECK(path.nodes[1] == fork);
+        CHECK(path.nodes[2] == stop);
+        CHECK(path.nodes.back() == wanted.nodes.back());
+        CHECK(path.nodes[path.nodes.size() - 2] == peer.nodes[peer.reached]);
+        CHECK_FALSE(std::ranges::contains(path.nodes, g.find_node("n080").value()));
+        for (std::size_t i = 0; i < path.edges.size(); ++i) {
+            CHECK(g.edges.at(path.edges[i]).from == path.nodes[i]);
+            CHECK(g.edges.at(path.edges[i]).to == path.nodes[i + 1]);
+        }
+        const auto occupants = f.at("occupants").get<std::vector<TrafficOccupant>>();
+        std::vector<std::uint32_t> parked{peer.nodes.back()};
+        for (const auto& o : occupants)
+            if (!o.has_mission && o.stationary) parked.push_back(g.find_node(o.node).value());
+        REQUIRE(parking_exit_available(router, {stop, path.nodes.back()}, parked));
+        const FixedRouteGate gate;
+        CHECK(gate.detour_approach_clear(g, occupants, held, self, path, count, can_wait));
+        // Даже если место ожидания разрешено, чужая base остаётся закрытой.
+        CHECK_FALSE(gate.detour_approach_clear(g, occupants, held, self, path,
+                                              path.edges.size() - 1, [](auto) { return true; }));
+    }
+
+    SECTION("keep the original approach") {
+        SECTION("no confirmed motion") { f["observations"][peer.robot].erase("moving_order"); }
+        SECTION("exit not confirmed") { f["observations"][peer.robot]["confirmed_exit_edges"] = 7; }
+        SECTION("wrong map") { f["observations"][peer.robot]["moving_order"]["map_version"] = g.version + 1; }
+        SECTION("exit soon") {
+            for (auto edge : std::span(peer.edges).subspan(peer.reached)) g.edges[edge].max_speed = 10.0;
+        }
+        SECTION("detour too expensive") { g.edges.at(g.edge_index.at("n023_n030")).cost += 60; }
+        SECTION("occupied branch") {
+            f["occupants"].push_back(TrafficOccupant{"parked", g.map_id, "n030", true, false, 0.55});
+        }
+        SECTION("no waiting space after the turn") {
+            for (auto node : {"n030", "n077", "n029"})
+                f["can_wait"][std::to_string(g.find_node(node).value())] = false;
+        }
+        SECTION("opposing queue on the new exit") {
+            f["ready_opposing"] = json::array({{{"path", {start, fork, stop}}, {"queued", true}}});
+        }
+        // Сравниваем и решение, и размер фактической выдачи со старым кадром.
+        routing::Router router(g, speed);
+        CHECK_FALSE(replay_frame(g, router, TimedDetourPlanner(g, speed), f).detour);
+    }
+}
+
+TEST_CASE("Only the last fork before a confirmed opposing passage is decisive", "[last-fork]") {
+    // A → X → Y → B → M → G. Встречный едет M → B → T.
+    // Объезд X → D → M. Временная остановка в D, а не в M.
+    Graph g;
+    g.map_id = "fork";
+    g.version = 1;
+    g.nodes = {{"P"}, {"A"}, {"X"}, {"Y"}, {"B"}, {"M"}, {"G"}, {"D"}, {"T"}};
+    g.edges = {{"PA",0,1,1}, {"AX",1,2,1}, {"XY",2,3,1}, {"YB",3,4,1}, {"BM",4,5,1},
+               {"MG",5,6,1}, {"XD",2,7,2}, {"DM",7,5,2}, {"MB",5,4,1}, {"BT",4,8,10}};
+    const ProtectedRoute self{"r", "r/s", "fork", 1, {0,1}, {0}, 1};
+    const ProtectedRoute peer{"p", "p/s", "fork", 1, {5,4,8}, {8,9}, 0};
+    const ProtectedRoute wanted{"r", "r/s", "fork", 1, {0,1,2,3,4,5,6}, {0,1,2,3,4,5}, 1};
+    const std::array occupants{TrafficOccupant{"r","fork","A"}, TrafficOccupant{"p","fork","M"}};
+    bool turn = true;
+    SECTION("one fork before the conflict") {}
+    SECTION("another fork ahead") {
+        g.edges.push_back({"YT",3,8,1});
+        turn = false;
+    }
+    const TimedDetourPlanner planner(g, 1);
+    routing::Router router(g, 1);
+    const DetourTiming timing{planner, [](const auto&) {
+        return DetourObservation{.moving_order = DetourOrder{1,1}, .confirmed_exit_edges = 2};
+    }, {}};
+    const auto choice = FixedRouteGate{}.plan_extension(g, occupants, std::array{self, peer}, wanted,
+        [](auto) { return true; }, &router, &timing, false, &planner.grant_window);
+    REQUIRE(choice.granted);
+    REQUIRE(choice.detour.has_value() == turn);
+    if (turn) {
+        CHECK(choice.detour->nodes == std::vector<std::uint32_t>{1,2,7,5,6});
+        CHECK(choice.released_nodes == self.nodes.size() + 2);
+    }
+}
