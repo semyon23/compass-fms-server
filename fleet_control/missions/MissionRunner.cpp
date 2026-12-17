@@ -2708,8 +2708,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (recheck_departure && !at_boundary) continue;
                 bool recheck_clear_tail = recheck_departure ||
                     (at_boundary && !stage_first_base && plan.traffic_detours[step]);
-                bool recheck_cyclic_approach = recheck_clear_tail && step == 1 &&
-                    plan.routes.front().size() == 1 && work_point::move_only(*mission);
+                // Только у выезда после первого шага на месте есть временная точка.
+                const bool local_departure = step == 1 && plan.routes.front().size() == 1 &&
+                    work_point::move_only(*mission);
+                bool recheck_cyclic_approach = recheck_clear_tail && local_departure;
 
                 capture.begin(mission->id, *graph, maps_.default_speed(), [&](json& f) {
                     f = {{"mission", mission->id}, {"step", step}, {"attempt", candidate.step_attempt},
@@ -3209,9 +3211,20 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         common_approach = true;
                     }
                 }
+                // На ходу не меняем заказ. Оставляем уже выданный подход до P.
+                // После подтверждения остановки обычный recheck_clear_tail заново
+                // проверит путь, очередь и выход, даже если ситуация изменилась.
+                const bool check_loop = local_departure && plan.traffic_detours[step] &&
+                    candidate.step_attempt == 1 && !at_boundary && !stage_first_base &&
+                    !mission->transit_yield && !group && !detour && grant_edges >= 2;
+                const bool hold_for_review = check_loop && traffic::FixedRouteGate::review_departure_loop(
+                    window, current, wanted, allowed, grant_edges, [&](auto i) {
+                        return (i + 1 == next_nodes.size() || can_wait(next_nodes[i])) && can_stop(i);
+                    });
                 capture.observe([&](json& f) {
                     f["clears_future"] = distant_opponent != nullptr;
-                    f["window_edges"] = grant_edges;
+                    if (check_loop) f["check_departure_loop"] = true;
+                    f["window_edges"] = hold_for_review ? 0 : grant_edges;
                     if (shared.any()) f["shared_edges"] = shared.to_ullong();
                     if (before_conflict) {
                         f["staged_before_group"] = true;
@@ -3254,6 +3267,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     }
                 }
                 capture.finish(*graph, next_nodes, opposing, mission->robot_id);
+                if (hold_for_review) continue;
                 std::string_view approach_after;
                 if (group && (group->peer || (detour && group_exit && grant_edges))) {
                     // Сравнили два пути на одном снимке. Сразу защищаем выход

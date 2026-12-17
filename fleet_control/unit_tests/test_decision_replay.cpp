@@ -249,6 +249,10 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
             result = actual.released_nodes - old;
         }
     }
+    if (frame.value("check_departure_loop", false) &&
+        FixedRouteGate::review_departure_loop(planner.grant_window, *owner, wanted, actual, result,
+            [&](auto i) { return (i + 1 == nodes.size() || can_wait(nodes[i])) && stop(i); }))
+        result = 0;
     REQUIRE(result == frame.at("window_edges").get<std::size_t>());
     return actual;
 }
@@ -3402,6 +3406,129 @@ TEST_CASE("A common approach stops before the fork and keeps both choices", "[co
         else {
             REQUIRE(next.detour);
             CHECK(next.detour->nodes == std::vector<std::uint32_t>{2,3,5,6});
+        }
+    }
+}
+
+TEST_CASE("A temporary exit can be skipped before the turn is granted", "[departure-loop][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_departure_loop.json";
+    const auto data = json::parse(std::ifstream(file));
+    auto graph = read_map(data.at("map"));
+    const double speed = data.at("map").at("speed");
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    auto f = data.at("before");
+
+    // Кадр 1811. На ходу обычное продление уже захватывало поворот в карман.
+    REQUIRE(f.at("window_edges") == 2);
+    REQUIRE(replay_frame(graph, router, planner, f).granted);
+    // В старом кадре проверяли только n044. Моделируем разрешённые
+    // остановки перед развилкой и на выходе короткой ветки.
+    f["check_departure_loop"] = true;
+    f["parking"]["0"] = f["parking"]["8"] = true;
+    f["can_wait"][std::to_string(graph.node_index.at("n055"))] = true;
+    f["window_edges"] = 0;
+    const auto held = replay_frame(graph, router, planner, f);
+    CHECK_FALSE(held.detour);
+
+    // Запрет ожидания перед X или на выходе сохраняет обычное продление.
+    for (auto index : {"0", "8"}) {
+        auto denied = f;
+        denied["parking"][index] = false;
+        denied["window_edges"] = 2;
+        replay_frame(graph, router, planner, denied);
+    }
+    // Свободная по габаритам точка может уже понадобиться встречному.
+    f["can_wait"][std::to_string(graph.node_index.at("n055"))] = false;
+    f["window_edges"] = 2;
+    replay_frame(graph, router, planner, f);
+    // Кадр 1487 — путь до цели занят. Кадр 1900 — поворот в n044 уже выдан.
+    for (auto key : {"start", "after"}) {
+        auto unchanged = data.at(key);
+        unchanged["check_departure_loop"] = true;
+        replay_frame(graph, router, planner, unchanged);
+    }
+}
+
+TEST_CASE("A pocket cannot override the next stop or traffic", "[departure-loop][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_departure_loop.json";
+    const auto data = json::parse(std::ifstream(file));
+    auto graph = read_map(data.at("map"));
+    const double speed = data.at("map").at("speed");
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    const auto& window = planner.grant_window;
+    auto f = data.at("before");
+    auto wanted = f.at("wanted").get<ProtectedRoute>();
+    auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto owner = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    REQUIRE(owner != held.end());
+    auto base = *owner;
+    const auto id = [&](const char* key) { return graph.node_index.at(key); };
+    const auto yes = [](auto) { return true; };
+    const auto review = [&] {
+        const auto choice = FixedRouteGate{}.plan_extension(graph, fleet, held, wanted, yes);
+        return FixedRouteGate::review_departure_loop(window, base, wanted, choice, 2, yes);
+    };
+    REQUIRE(review());
+
+    SECTION("the shortcut has become occupied") {
+        fleet.push_back({"parked", graph.map_id, "n055", true, false, 0.55});
+        CHECK_FALSE(review());
+    }
+    SECTION("a required visit ends this step, even if the next step comes back") {
+        // n073 — цель самого шага. Последующее движение к n064 в него не входит.
+        const auto end = std::ranges::find(wanted.nodes, id("n073"));
+        REQUIRE(end != wanted.nodes.end());
+        wanted.nodes.erase(end + 1, wanted.nodes.end());
+        wanted.edges.resize(wanted.nodes.size() - 1);
+        CHECK_FALSE(review());
+    }
+    SECTION("a free route with no loop keeps moving") {
+        // Оставляем прямую ветку X → Q без заезда в карман.
+        const auto fork = std::ranges::find(wanted.nodes, id("n006"));
+        REQUIRE(fork != wanted.nodes.end());
+        const auto back = std::find(fork + 1, wanted.nodes.end(), *fork);
+        REQUIRE(back != wanted.nodes.end());
+        wanted.edges.erase(wanted.edges.begin() + (fork - wanted.nodes.begin()),
+                           wanted.edges.begin() + (back - wanted.nodes.begin()));
+        wanted.nodes.erase(fork + 1, back + 1);
+        CHECK_FALSE(review());
+    }
+    SECTION("confirmed stop uses a new snapshot") {
+        // Кадр 1872. У соседей уже другие резервы. У №9 моделируем остановку
+        // без прежнего продления, которое мы удержали в кадре 1811.
+        const auto& arrival = data.at("arrival");
+        held = arrival.at("held").get<std::vector<ProtectedRoute>>();
+        fleet = arrival.at("occupants").get<std::vector<TrafficOccupant>>();
+        const auto self = std::ranges::find(fleet, wanted.robot, &TrafficOccupant::robot);
+        REQUIRE(self != fleet.end());
+        REQUIRE(self->node == "n018");
+        self->stationary = true;
+        base.reached = wanted.reached = base.nodes.size() - 1;
+        held.push_back(base);
+        const auto replan = [&] {
+            return FixedRouteGate{}.plan_extension(graph, fleet, held, wanted, yes, &router,
+                nullptr, false, &window, false, {}, true, false, true);
+        };
+        const auto next = replan();
+        REQUIRE(next.shorter_tail);
+        REQUIRE(next.detour);
+        CHECK(next.detour->nodes == std::vector<std::uint32_t>{
+            id("n018"), id("n006"), id("n055"), id("n005"), id("n004"),
+            id("n076"), id("n056"), id("n001"), id("n064")});
+
+        // Выйти в n055 не разрешаем по старому решению, если за время
+        // подъезда место занял ещё один робот.
+        fleet.push_back({"parked", graph.map_id, "n055", true, false, 0.55});
+        const auto changed = replan();
+        if (changed.granted) {
+            const auto path = changed.detour ? std::span(changed.detour->nodes) :
+                std::span<const std::uint32_t>(wanted.nodes).subspan(base.nodes.size() - 1);
+            const auto count = changed.released_nodes - base.nodes.size() + 1;
+            REQUIRE(count <= path.size());
+            CHECK_FALSE(std::ranges::contains(path.first(count), id("n055")));
         }
     }
 }

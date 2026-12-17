@@ -182,6 +182,11 @@ namespace traffic {
     public:
         using CanWait = std::function<bool(std::uint32_t)>;
 
+        // Оставить прежнюю base для пересчёта после State. Индексы от её конца.
+        static bool review_departure_loop(
+            const GrantWindow& window, const ProtectedRoute& base, const ProtectedRoute& wanted,
+            const GateResult& choice, std::size_t grant, const std::function<bool(std::size_t)>& safe_stop);
+
         // Если объезд не дал места остановки, пробуем продлить прежний путь.
         // Индексы проверок отсчитываются от последнего узла base.
         static std::optional<GateResult> common_approach(

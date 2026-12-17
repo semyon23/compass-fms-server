@@ -217,6 +217,32 @@ bool can_wait_before_crossing(std::span<const std::uint32_t> path, std::size_t b
 
 }  // namespace
 
+bool FixedRouteGate::review_departure_loop(
+    const GrantWindow& window, const ProtectedRoute& base, const ProtectedRoute& wanted,
+    const GateResult& choice, std::size_t grant, const std::function<bool(std::size_t)>& safe_stop) {
+    // Удаление петли оставит подмножество уже проверенных рёбер одного шага.
+    // При неполной проверке пути до цели сохраняем обычную выдачу.
+    const auto old = base.nodes.size();
+    if (grant < 2 || !choice.granted || choice.detour || choice.wait || choice.first_approach ||
+        choice.released_nodes != wanted.nodes.size() || wanted.nodes.size() != wanted.edges.size() + 1 ||
+        old < 2 || old > wanted.nodes.size() || wanted.nodes[old - 1] != base.nodes.back()) return false;
+
+    // P → X → ... → карман → ... → X → Q. Поворот после X ещё не выдан.
+    const auto path = std::span(wanted.nodes).subspan(old - 1);
+    if (path.size() < 5 || window.is_junction(path[0]) || !window.is_junction(path[1])) return false;
+    const auto back = std::ranges::find(path.subspan(2), path[1]);
+    if (back == path.end() || back + 1 == path.end()) return false;
+    const auto exit = static_cast<std::size_t>(back - path.begin()) + 1;
+    const auto loop = path.subspan(1, exit - 1);
+    if (loop.size() < 3 || !std::equal(loop.begin(), loop.end(), loop.rbegin()) ||
+        path[exit] == path[0] || path[exit] == path[2] || window.is_junction(path[exit])) return false;
+
+    // Ждать можно в P, а пересечь X после пересчёта можно только с выходом в Q.
+    const auto extra = std::span(wanted.edges).subspan(old, loop.size() - 1);
+    return window.remaining_time(extra, {0, 1.0}) > DetourTiming::limits.release_margin &&
+           safe_stop(0) && safe_stop(exit);
+}
+
 std::optional<GateResult> FixedRouteGate::common_approach(
     const GrantWindow& window, const ProtectedRoute& base, const ProtectedRoute& wanted,
     const GateResult& choice, const std::function<bool(std::size_t)>& opposing,
