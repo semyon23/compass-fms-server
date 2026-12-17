@@ -4182,3 +4182,116 @@ TEST_CASE("A rolling extension preserves the wait at the fork", "[leader-extensi
         CHECK_FALSE(prior->blocker_order);
     }
 }
+
+TEST_CASE("Rank the opposing queue up to its checked exit on v10", "[group-base][decision-replay]") {
+    // Два снимка из control.log и MQTT. В первом №1 конкурирует с №7,
+    // №8 и №9 ещё подъезжают. Во втором №4 и №2 стоят у встречных входов.
+    const auto sample = GENERATE(0, 1);
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto frame = json::parse(std::ifstream(dir / "v10_group_base.json")).at(sample);
+    const auto graph = read_map(map);
+    const GrantWindow window(graph, map.at("speed").get<double>());
+    routing::Router router(graph, map.at("speed").get<double>());
+    const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto claims = frame.at("claims").get<std::vector<std::vector<std::string>>>();
+    const auto& group = frame.at("members");
+    REQUIRE(group.size() == (sample ? 2 : 4));
+    const std::size_t older = sample ? 1 : 0;
+    const auto exit = sample ? "n050" : "n044";
+    const auto node = graph.node_index.at(exit);
+    CAPTURE(sample, exit);
+
+    // Кроме двух встречных учитываем занятость всех шести роботов и их horizon.
+    TrafficPassages passages;
+    std::vector<std::uint32_t> parked;
+    for (std::size_t i = 0; i < held.size(); ++i) {
+        const auto& base = held[i];
+        if (base.terminal_parking) parked.push_back(base.nodes.back());
+        for (auto v : std::span(base.nodes).subspan(base.reached))
+            passages.add(base.map, graph.nodes[v].id, base.robot, TrafficPassages::Part::Retained);
+        for (const auto& id : std::span(claims[i]).subspan(1))
+            passages.add(base.map, id, base.robot, TrafficPassages::Part::UnreleasedTail);
+    }
+    std::vector<ProtectedRoute> routes;
+    for (const auto& m : group) routes.push_back(m.at("route").get<ProtectedRoute>());
+    const auto index = [&](std::size_t i) { return group.at(i).at("index").get<std::size_t>(); };
+    const auto start = [&](std::size_t i) { return held.at(index(i)).edges.size(); };
+    const auto prefix = [&](auto i, auto count) {
+        auto path = routes[i];
+        path.edges.resize(start(i) + count);
+        path.nodes.resize(path.edges.size() + 1);
+        return path;
+    };
+    const FixedRouteGate gate;
+    const auto can_stop = [&](std::size_t i, std::size_t end) {
+        const auto path = prefix(i, end);
+        const auto at = path.nodes.back();
+        if (!passages.can_wait(graph.map_id, graph.nodes[at].id, path.robot) ||
+            !gate.check(graph, fleet, held, path).granted) return false;
+        std::vector<ParkingContinuation> exits;
+        for (std::size_t j = 0; j < held.size(); ++j)
+            if (held[j].robot != path.robot && claims[j].size() > 1)
+                exits.push_back({held[j].nodes.back(), graph.node_index.at(claims[j].back())});
+        return !parking_blocks_exit(router, at, parked, exits);
+    };
+    const auto choose = [&] {
+        std::vector<StoppedPassage> stopped;
+        std::vector<PassageTiming> timing;
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            const auto& m = group[i];
+            const auto& path = claims.at(index(i));
+            const auto nodes = std::span(routes[i].nodes).subspan(start(i));
+            const auto edges = std::span(routes[i].edges).subspan(start(i));
+            GrantWindow::PassageEdges mask;
+            auto common = nodes.size();
+            for (std::size_t j = 0; j < group.size(); ++j) {
+                if (i == j) continue;
+                mask |= opposing_passage_edges(path, claims.at(index(j)));
+                const auto peer = std::span(routes[j].nodes).subspan(start(j));
+                const auto first = std::ranges::find_first_of(nodes, peer);
+                common = std::min(common, static_cast<std::size_t>(first - nodes.begin()));
+            }
+            REQUIRE(common < edges.size());
+            const GrantRank rank{m.at("rank").get<unsigned>(), m.at("wait_ms").get<unsigned>()};
+            const bool terminal = nodes.size() == path.size();
+            stopped.push_back({nodes, rank, mask, m.at("ready").get<bool>(), false, edges, common, terminal});
+            timing.push_back({m.at("approach_ms").get<Time>() + window.remaining_time(edges.first(common), {0, 1}),
+                window.remaining_time(edges.subspan(common), {0, 1}), rank, terminal && can_stop(i, edges.size())});
+        }
+        return plan_opposing_passage(window, timing, stopped, can_stop);
+    };
+
+    SECTION("the waiting robot clears the whole lane and leaves its tail unreleased") {
+        REQUIRE(group[older].at("previous_edges") == 0);
+        REQUIRE(group[1 - older].at("previous_edges") == 8);
+        REQUIRE(can_stop(older, 8));
+        const auto pick = choose();
+        REQUIRE(pick);
+        REQUIRE(pick->member == older);
+        CHECK(pick->edges == 8);
+        CHECK(pick->shared.to_ulong() == 0b1111110);
+        const auto grant = prefix(older, pick->edges);
+        CHECK(grant.nodes.back() == node);
+        CHECK(claims[index(older)].size() - 1 - pick->edges == (sample ? 3 : 5));
+        // Повторная проверка перед отправкой оставляет ту же границу.
+        const auto& base = held.at(index(older));
+        const auto issued = std::span(base.nodes).subspan(base.reached);
+        const auto tail = std::span(grant.nodes).subspan(base.edges.size());
+        CHECK(window.junction_end(issued, tail, pick->edges, false,
+            [&](auto at) { return at == pick->edges; }, pick->shared) == pick->edges);
+        // После выдачи встречный по-прежнему закрыт до подтверждения выезда.
+        auto updated = held;
+        updated.at(index(older)) = grant;
+        CHECK_FALSE(gate.check(graph, fleet, updated, routes[1 - older]).granted);
+    }
+    SECTION("a parked robot blocks the exit, never split the oncoming lane") {
+        fleet.push_back({"parked", graph.map_id, exit, true, false, 0.55});
+        REQUIRE_FALSE(can_stop(older, 8));
+        const auto pick = choose();
+        REQUIRE(pick);
+        CHECK(pick->member == 1 - older);
+        CHECK(pick->edges == 8);
+    }
+}

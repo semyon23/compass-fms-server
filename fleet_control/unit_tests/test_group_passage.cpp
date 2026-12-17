@@ -133,6 +133,48 @@ TEST_CASE("Only a confirmed leader gets an immediate exit in an opposing group",
     CHECK_FALSE(future->shared.any());
 }
 
+TEST_CASE("Rank only the passage to the first safe exit", "[group-base][group-passage]") {
+    // A–X–Y–P–E и B–Y–X–F. За выездом P остаётся 50 метров до E.
+    Graph graph;
+    graph.nodes.resize(7);
+    graph.edges = {{"AX", 0, 2, 1}, {"XY", 2, 3, 2}, {"YP", 3, 4, 1}, {"PE", 4, 5, 50},
+                   {"BY", 1, 3, 1}, {"YX", 3, 2, 2}, {"XF", 2, 6, 2}};
+    const GrantWindow window(graph, 1.0);
+    constexpr std::array a{0U, 2U, 3U, 4U, 5U};
+    constexpr std::array b{1U, 3U, 2U, 6U};
+    constexpr std::array ea{0U, 1U, 2U, 3U};
+    constexpr std::array eb{4U, 5U, 6U};
+    const GrantWindow::PassageEdges lane{0b10};
+    std::array<PassageTiming, 2> timing{{
+        {1'000, 53'000, {1, 5'000}, true}, {1'000, 4'000, {1, 0}, true},
+    }};
+    std::array group{
+        StoppedPassage{a, timing[0].rank, lane, true, false, ea, 1, true},
+        StoppedPassage{b, timing[1].rank, lane, true, false, eb, 1, true},
+    };
+    const auto clear = [](auto, auto) { return true; };
+    // При сравнении до цели B выигрывал из-за длинного хвоста P–E.
+    REQUIRE(first_stopped_pair(timing) == 1);
+    const auto pick = plan_opposing_passage(window, timing, group, clear);
+    REQUIRE(pick);
+    CHECK(pick->member == 0);
+    CHECK(pick->edges == 3); // A получает только A–X–Y–P.
+    CHECK(pick->shared == lane);
+
+    // За P путь может быть закрыт. Важно, что до P можно доехать и встать.
+    timing[0].can_go_first = false;
+    const auto partial = plan_opposing_passage(window, timing, group, clear);
+    REQUIRE(partial);
+    CHECK(partial->member == 0);
+    CHECK(partial->edges == 3);
+
+    // Без подтверждения остановки нельзя воспользоваться этим выездом.
+    group[0].ready = false;
+    const auto pending = plan_opposing_passage(window, timing, group, clear);
+    REQUIRE(pending);
+    CHECK(pending->member == 1);
+}
+
 TEST_CASE("A detour and the current route compete for the same passage", "[alternate-group-passage]") {
     Graph graph;
     graph.map_id = "test";

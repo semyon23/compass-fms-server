@@ -376,11 +376,15 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         }
         if (shared >= member.edges.size()) return std::nullopt;
 
+        stopped.back().edges = member.edges;
+        stopped.back().first_common = shared;
+        stopped.back().ends_step = member.nodes.size() == member.path.size();
+
         const auto stop = member.nodes.back();
         // Для стоящей пары конечная точка на встречном ребре не освобождает полосу.
         // После прохода соседа здесь можно будет закончить обычной выдачей.
         const bool parks_in_lane = !checked_exit && group.size() == 2 && opposing_edges[member.edges.size() - 1];
-        const bool can_go_first = checked_exit || (member.nodes.size() == member.path.size() && !parks_in_lane &&
+        const bool can_go_first = checked_exit || (stopped.back().ends_step && !parks_in_lane &&
             traffic_gate_.check(graph, occupants, held, proposed(member, member.edges.size())).granted &&
             stop_admitted(mission, *entry.plan, entry.step, stop, true, false) &&
             !traffic::parking_blocks_exit(*router, stop, parked, departures) &&

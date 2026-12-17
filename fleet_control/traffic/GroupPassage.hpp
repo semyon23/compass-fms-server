@@ -110,6 +110,11 @@ struct StoppedPassage {
     GrantWindow::PassageEdges shared;
     bool ready;
     bool checked_exit_after_lookahead = false;
+    // У обычной очереди путь может заканчиваться на границе обзора.
+    // Номер первого общего узла тот же, что и при расчёте времени входа.
+    std::span<const std::uint32_t> edges{};
+    std::size_t first_common = 0;
+    bool ends_step = true;
 };
 
 // Если встречная полоса дошла до границы расчёта, проверяем
@@ -216,10 +221,36 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
         if (!exit) return std::nullopt;
         return PassageExit{approach->waiting, exit, waiting.shared};
     }
-    const auto first = timings.size() == 2 ? first_stopped_pair(timings.first<2>()) : first_passage(timings);
+    if (timings.empty()) return first_stopped_exit(window, stopped, can_stop);
+    if (timings.size() != stopped.size() || timings.size() > max_passage_group) return std::nullopt;
+
+    // До выбора очереди проверяем, где каждый уже остановившийся робот
+    // может целиком освободить встречную полосу. Остаток пути остаётся в horizon.
+    std::array<PassageTiming, max_passage_group> scores;
+    std::array<std::size_t, max_passage_group> exits{};
+    auto bids = std::span(scores).first(timings.size());
+    std::ranges::copy(timings, bids.begin());
+    for (std::size_t i = 0; i < bids.size(); ++i) {
+        const auto& member = stopped[i];
+        if (!member.ready || member.checked_exit_after_lookahead || member.edges.empty()) continue;
+        const auto count = member.edges.size();
+        if (member.nodes.size() != count + 1 || member.first_common >= count) return std::nullopt;
+        const auto exit = window.shared_exit(member.nodes, count, member.shared, [&](auto end) {
+            // У конечной точки есть собственный допуск и проверка парковки.
+            return (end < count || !member.ends_step) && can_stop(i, end);
+        });
+        if (!exit || exit <= member.first_common) continue;
+        const auto crossing = member.edges.subspan(member.first_common, exit - member.first_common);
+        bids[i].crossing = window.remaining_time(crossing, {0, 1.0});
+        bids[i].can_go_first = true;
+        exits[i] = exit;
+    }
+    const auto first = bids.size() == 2 ? first_stopped_pair(bids.first<2>()) : first_passage(bids);
     if (!first) return first_stopped_exit(window, stopped, can_stop);
 
     const auto& leader = stopped[*first];
+    // Выдаём ровно тот выход, по которому сравнивали время проезда.
+    if (exits[*first]) return PassageExit{*first, exits[*first], leader.shared};
     const auto edges = leader.nodes.size() - 1;
     // У такого кандидата узлы уже обрезаны по проверенному выходу.
     // Сохраняем защиту общей полосы для следующего прохода планировщика.
