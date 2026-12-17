@@ -4571,3 +4571,107 @@ TEST_CASE("A shorter estimate must not reset an expensive reversal to ten second
         CHECK_FALSE(wait);
     }
 }
+
+TEST_CASE("A return along the last base edge needs a reason", "[stable-turn][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto data = json::parse(std::ifstream(dir / "v10_stable_turn.json"));
+    const auto index = GENERATE(0, 1, 2);
+    auto f = data.at("turns").at(index);
+    CAPTURE(f.at("mission"), f.at("line"));
+    auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    const auto wanted = f.at("wanted").get<ProtectedRoute>();
+    const auto path = std::span(wanted.nodes).subspan(wanted.reached);
+    const auto back = f.at("previous").get<std::vector<std::uint32_t>>();
+    REQUIRE(back.at(1) == wanted.nodes.at(wanted.reached - 1));
+    const auto plan = [&] {
+        routing::Router router(graph, speed);
+        TimedDetourPlanner planner(graph, speed);
+        return replay_frame(graph, router, planner, f, false);
+    };
+    const auto expect_return = [&] {
+        const auto choice = plan();
+        REQUIRE(choice.detour);
+        CHECK(choice.detour->nodes == back);
+        CHECK_FALSE(choice.wait);
+    };
+
+    // Если только обратный путь обходит готовую встречную заявку, он полезен.
+    SECTION("ready opposing traffic on the original path only") {
+        f["ready_opposing"] = {{{"path", std::vector(path.begin(), path.end())}, {"queued", true}},
+                               {{"path", back}, {"queued", false}}};
+        expect_return();
+        return;
+    }
+    SECTION("compare the available routes") {
+        const auto choice = plan();
+        REQUIRE_FALSE(choice.detour);
+        if (index == 2) {
+            // n030. Выигрыш 1,64 с меньше цены первого обратного ребра.
+            REQUIRE(choice.granted);
+            CHECK_FALSE(choice.wait);
+            CHECK(choice.released_nodes == wanted.nodes.size());
+            // При существенной экономии возврат по тому же ребру допустим.
+            graph.edges.at(wanted.edges.at(wanted.reached)).cost += 12.0;
+            expect_return();
+            return;
+        }
+
+        // n004 и n086. Позиция уже устарела, но робот подтвердил выезд.
+        REQUIRE_FALSE(choice.granted);
+        REQUIRE(choice.wait);
+        const auto& wait = *choice.wait;
+        const auto deadline = wait.until;
+        CHECK(deadline > Clock::time_point{} + 10s);
+        CHECK(deadline <= Clock::time_point{} + 30s);
+        auto& state = f.at("observations").at(wait.blocker);
+        REQUIRE_FALSE(state.at("fresh").get<bool>());
+        CHECK(wait.blocker_order == state.at("moving_order").get<DetourOrder>());
+        SECTION("same State spends the original budget") {
+            f["prior_wait"] = replay::wait_record(&wait, Clock::time_point{} + 100ms);
+            const auto retry = plan();
+            REQUIRE(retry.wait);
+            CHECK(retry.wait->until == deadline - 100ms);
+            CHECK_FALSE(retry.granted);
+        }
+        SECTION("expiry cannot grant a blocked road") {
+            f["prior_wait"] = replay::wait_record(&wait, deadline);
+            expect_return();
+        }
+        SECTION("stationary robot") {
+            state.erase("moving_order");
+            expect_return();
+        }
+        SECTION("permission ends at the contested node") {
+            auto& count = state.at("confirmed_exit_edges");
+            count = count.get<std::size_t>() - 1;
+            expect_return();
+        }
+        if (index == 0) {
+            SECTION("the leader advances and then actually clears the passage") {
+                // Удерживаем №4 у n004. Меняем только данные №8 из последующих кадров.
+                const auto advance = [&](const json& sample, const DetourWait& prior, Time from) {
+                    const auto elapsed = std::chrono::milliseconds(sample.at("at_ms").get<Time>() - from);
+                    f["prior_wait"] = replay::wait_record(&prior, Clock::time_point{} + elapsed);
+                    for (auto& base : f["held"])
+                        if (base.at("robot") == wait.blocker) base = sample.at("base");
+                    for (auto& robot : f["occupants"])
+                        if (robot.at("robot") == wait.blocker) robot = sample.at("robot");
+                    state = sample.value("observation", json::object());
+                    return plan();
+                };
+                const auto& progress = data.at("progress");
+                const auto next = advance(progress, wait, f.at("at_ms").get<Time>());
+                REQUIRE(next.wait);
+                CHECK_FALSE(next.granted);
+                CHECK(next.wait->until == deadline - 210ms);
+                const auto open = advance(data.at("clear"), *next.wait, progress.at("at_ms").get<Time>());
+                CHECK(open.granted);
+                CHECK_FALSE(open.detour);
+                CHECK_FALSE(open.wait);
+            }
+        }
+    }
+}

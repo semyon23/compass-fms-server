@@ -722,6 +722,14 @@ GateResult FixedRouteGate::check_impl(
         // Ищем путь до той же физической точки прибытия.
         const auto goal = wanted.nodes.back();
         const auto start = old.nodes.back();
+        // Разворот возникает только при смене направления на стыке с выданной base.
+        const auto returns_along_base = [&](const routing::Route& route) {
+            return old_size > 1 && old_size < wanted.nodes.size() && !route.edges.empty() &&
+                route.nodes[1] == old.nodes[old_size - 2] && route.nodes[1] != wanted.nodes[old_size];
+        };
+        const auto opposed = [&](std::span<const std::uint32_t> path) {
+            return timing && timing->ready_opposing && !path.empty() && timing->ready_opposing(path);
+        };
         // Сначала ищем первый занятый ресурс по ходу движения. Если путь
         // открыт до цели, промежуточная точка ожидания не требуется.
         for (auto i = old_size; i < wanted.nodes.size(); ++i) {
@@ -805,9 +813,6 @@ GateResult FixedRouteGate::check_impl(
                     // При воспроизведении старого журнала номер заказа мог отсутствовать.
                     return wait->blocker_order ? observed.moving_order == wait->blocker_order : observed.fresh;
                 };
-                const auto opposed = [&](std::span<const std::uint32_t> path) {
-                    return timing && timing->ready_opposing && !path.empty() && timing->ready_opposing(path);
-                };
                 constexpr auto queue_reason = " (ready opposing request on the SIPP route)";
                 const bool waiting_path_opposed = wait && opposed(wait->timed_path);
 
@@ -841,11 +846,6 @@ GateResult FixedRouteGate::check_impl(
                     const auto bypassed = node_blocked && !lane_blocked ? std::optional{free_nodes} : std::nullopt;
                     if (timing && !geometry_blocked) {
                         const auto direct = detour_router->path_seconds(std::span(wanted.edges).subspan(old_size - 1));
-                        const auto returns_along_base = [&](const routing::Route& route) {
-                            return old_size > 1 && !route.edges.empty() &&
-                                route.nodes[1] == old.nodes[old_size - 2] &&
-                                route.nodes[1] != wanted.nodes[old_size];
-                        };
                         const auto reverses_at_boundary = [&](const routing::Route& route) {
                             return i == old_size && returns_along_base(route);
                         };
@@ -980,7 +980,12 @@ GateResult FixedRouteGate::check_impl(
                             const bool starting = !review && followed_exit && state.departure_state_ms;
                             if ((review || followed_exit) && !state.moving_order && !starting && !awaiting_final_state)
                                 return std::nullopt;
-                            const bool confirmed_motion = state.moving_order && (state.fresh || (followed_exit && same_base));
+                            // Между State координаты устаревают раньше подтверждённой base.
+                            // При первом выборе считаем весь выезд от последнего узла.
+                            // Для повторного решения действуют прежние заказ и срок.
+                            const bool confirmed_motion = state.moving_order &&
+                                (state.fresh || (followed_exit && same_base) ||
+                                 (!wait && state.confirmed_exit_edges > 0));
                             const bool long_reverse_wait = !clearance && confirmed_motion &&
                                 allow_long_reverse_wait(*detour, owner, state);
                             const auto exit_limit = long_reverse_wait || extended
@@ -1226,9 +1231,18 @@ GateResult FixedRouteGate::check_impl(
             const auto remaining = std::span(wanted.edges).subspan(old_size - 1);
             const auto seconds = detour_router->path_seconds(remaining);
             auto shorter = detour_router->route(start, std::span(&goal, 1), free, max_expansions);
-            // При близких оценках сохраняем уже выбранный свободный хвост.
-            if (shorter && !shorter->edges.empty() && shorter->seconds +
-                DetourTiming::limits.release_margin / 1'000.0 < seconds &&
+            // Оба пути свободны. Для возврата по только что пройденному ребру
+            // требуем выигрыша хотя бы на один такой проезд, но не более 10 с.
+            // Если возврат выводит из встречной очереди, сохраняем обычный порог.
+            const auto worthwhile = [&](const routing::Route& route) {
+                const double gain = seconds - route.seconds;
+                if (gain <= DetourTiming::limits.release_margin / 1'000.0) return false;
+                if (!returns_along_base(route)) return true;
+                const auto back = detour_router->path_seconds(std::span(route.edges).first(1));
+                return gain > std::min(back, DetourTiming::max_exit_wait / 1'000.0) ||
+                    (opposed(std::span(wanted.nodes).subspan(old_size - 1)) && !opposed(route.nodes));
+            };
+            if (shorter && !shorter->edges.empty() && worthwhile(*shorter) &&
                 !guard.extend(robot, 1, shorter->nodes, shorter->edges)) {
                 return {
                     .granted = true,
