@@ -873,13 +873,21 @@ GateResult FixedRouteGate::check_impl(
                                 [&](auto released_edge) { return parked.edge_blocker(owner.robot, released_edge).has_value(); });
                         };
                         const auto allow_long_reverse_wait = [&](const routing::Route& route,
-                                const ProtectedRoute& owner, std::size_t confirmed) {
+                                const ProtectedRoute& owner, const DetourObservation& state) {
                             if (!reverses_at_boundary(route)) return false;
                             const auto limit = std::min<double>(saving(route), max_expensive_wait);
                             if (!(limit > DetourTiming::max_exit_wait)) return false;
+                            const auto confirmed = state.confirmed_exit_edges;
                             const auto exit = confirmed_exit_time(owner, resources, edge, node,
                                 timing->planner.grant_window, confirmed, static_cast<Time>(limit), false);
-                            return exit && *exit > DetourTiming::max_exit_wait && waiting_leaves_exit(owner, confirmed);
+                            // Сосед приблизился к выезду. Короткий прогноз не должен заново
+                            // ограничивать остаток уже согласованного срока для того же заказа.
+                            // Ниже по-прежнему берём минимум из wait->until и цены объезда.
+                            const bool keep_limit = exit_order && state.moving_order == exit_order &&
+                                wait->continuation_deadline && wait->until <= *wait->continuation_deadline &&
+                                wait->until - timing->tick > std::chrono::milliseconds(DetourTiming::max_exit_wait);
+                            return exit && (*exit > DetourTiming::max_exit_wait || keep_limit) &&
+                                waiting_leaves_exit(owner, confirmed);
                         };
                         const auto review_before_reversing = [&](const routing::Route& route) -> std::optional<GateResult> {
                             if (clearance || expired || (wait && wait->review) || !reverses_at_boundary(route) ||
@@ -897,7 +905,7 @@ GateResult FixedRouteGate::check_impl(
                             if (opposed(path) && !opposed(route.nodes)) return std::nullopt;
 
                             // Считаем объезд целиком от стыка, включая рёбра обратного хода.
-                            const auto limit = allow_long_reverse_wait(route, owner, state.confirmed_exit_edges)
+                            const auto limit = allow_long_reverse_wait(route, owner, state)
                                 ? max_expensive_wait : DetourTiming::max_exit_wait;
                             const auto budget = static_cast<Time>(std::min<double>(saved_ms, limit));
                             auto until = timing->tick + std::chrono::milliseconds(budget);
@@ -974,7 +982,7 @@ GateResult FixedRouteGate::check_impl(
                                 return std::nullopt;
                             const bool confirmed_motion = state.moving_order && (state.fresh || (followed_exit && same_base));
                             const bool long_reverse_wait = !clearance && confirmed_motion &&
-                                allow_long_reverse_wait(*detour, owner, state.confirmed_exit_edges);
+                                allow_long_reverse_wait(*detour, owner, state);
                             const auto exit_limit = long_reverse_wait || extended
                                 ? max_expensive_wait : DetourTiming::max_exit_wait;
                             // Служебному выезду уже выделен срок на этой границе.

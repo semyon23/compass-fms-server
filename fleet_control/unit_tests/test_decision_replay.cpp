@@ -4464,3 +4464,110 @@ TEST_CASE("A detour review leaves contested crossings in their own queue", "[exi
     });
     CHECK(order == expected);
 }
+
+TEST_CASE("A shorter estimate must not reset an expensive reversal to ten seconds",
+          "[reverse-deadline][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto data = json::parse(std::ifstream(dir / "v10_reverse_deadline.json"));
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+
+    // Передаём решение нового кода со сдвигом времени между реальными кадрами.
+    // Старый prior_wait уже содержит ошибочно сокращённый срок.
+    std::optional<DetourWait> wait;
+    Time last = 0;
+    const auto step = [&](json frame) {
+        const auto now = frame.at("at_ms").get<Time>();
+        REQUIRE(now >= last);
+        frame["prior_wait"] = replay::wait_record(wait ? &*wait : nullptr,
+            Clock::time_point{} + std::chrono::milliseconds(now - last));
+        auto result = replay_frame(graph, router, planner, frame, false);
+        wait = result.wait;
+        last = now;
+        return result;
+    };
+    const auto hold = [&](const json& frame) {
+        CAPTURE(frame.at("line"), frame.at("at_ms"));
+        const auto result = step(frame);
+        REQUIRE_FALSE(result.granted);
+        REQUIRE_FALSE(result.detour);
+        REQUIRE(wait);
+        REQUIRE(wait->blocker == "amr-03");
+    };
+    const auto& turn = data.at("turn");
+    const auto stop = std::to_string(graph.node_index.at("n048"));
+    SECTION("same exit, shorter forecast, no new time") {
+        hold(turn.at(0));
+        CHECK(wait->until == Clock::time_point{} + 20125ms);
+        hold(turn.at(1));
+        CHECK(wait->until == Clock::time_point{} + 17496ms);
+        hold(turn.at(2));
+        hold(turn.at(3));
+
+        // Через 90 мс в журнале выдали разворот. Нового State ещё не было.
+        auto tick = turn.at(3);
+        tick["at_ms"] = data.at("turnTime");
+        hold(tick);
+        CHECK(wait->until == Clock::time_point{} + 7494ms);
+
+        SECTION("the original deadline is final") {
+            tick["at_ms"] = last + 7494;
+            tick["can_wait"][stop] = true;
+            REQUIRE(step(tick).detour);
+            CHECK_FALSE(wait);
+        }
+        SECTION("number 2 stays put until number 10 leaves") {
+            // Сохраняем прежнюю base №2. Для №10 берём реальный снимок после выезда.
+            const auto& arrival = data.at("arrival");
+            tick["at_ms"] = arrival.at("at_ms");
+            for (auto& base : tick["held"])
+                if (base.at("robot") == wait->blocker) base = arrival.at("base");
+            for (auto& robot : tick["occupants"])
+                if (robot.at("robot") == wait->blocker) robot = arrival.at("robot");
+            tick["observations"].clear();
+            const auto open = step(tick);
+            REQUIRE(open.granted);
+            CHECK_FALSE(open.detour);
+            CHECK_FALSE(wait);
+        }
+    }
+    SECTION("a different revision cannot inherit the long wait") {
+        hold(turn.at(0));
+        auto changed = turn.at(1);
+        changed["observations"]["amr-03"]["moving_order"]["revision"] = 99;
+        hold(changed);
+        CHECK(wait->until == Clock::time_point{} + 10s);
+    }
+    SECTION("the robot stops without confirming arrival") {
+        hold(turn.at(0));
+        hold(turn.at(1));
+        auto stopped = turn.at(2);
+        stopped["observations"]["amr-03"] = {{"fresh", false}, {"progress", nullptr}};
+        stopped["can_wait"][stop] = true;
+        REQUIRE(step(stopped).detour);
+        CHECK_FALSE(wait);
+    }
+    SECTION("a ready opponent can make the bypass preferable") {
+        hold(turn.at(0));
+        auto queued = turn.at(1);
+        queued["ready_opposing"][0]["queued"] = true;
+        queued["ready_opposing"].push_back({{"path", data.at("bypass")}, {"queued", false}});
+        queued["can_wait"][stop] = true;
+        REQUIRE(step(queued).detour);
+        CHECK_FALSE(wait);
+    }
+    SECTION("the repeat run waits for both arrival and release") {
+        const auto& frames = data.at("direct");
+        for (std::size_t i = 0; i + 1 < frames.size(); ++i) hold(frames.at(i));
+        REQUIRE(wait->review);
+        CHECK(wait->review->awaiting_arrival);
+        const auto open = step(frames.back());
+        REQUIRE(open.granted);
+        CHECK_FALSE(open.detour);
+        CHECK_FALSE(wait);
+    }
+}
