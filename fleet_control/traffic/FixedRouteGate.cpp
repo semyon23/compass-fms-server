@@ -837,6 +837,8 @@ GateResult FixedRouteGate::check_impl(
 
                 auto detour = detour_router->route(start, std::span(&goal, 1), free);
                 if (detour && !detour->edges.empty()) {
+                    // Сохраняем место конфликта до усечения подъезда до безопасной остановки.
+                    const auto bypassed = node_blocked && !lane_blocked ? std::optional{free_nodes} : std::nullopt;
                     if (timing && !geometry_blocked) {
                         const auto direct = detour_router->path_seconds(std::span(wanted.edges).subspan(old_size - 1));
                         const auto returns_along_base = [&](const routing::Route& route) {
@@ -1089,7 +1091,9 @@ GateResult FixedRouteGate::check_impl(
                                     // SIPP вернул тот же свободный объезд. Проверяем короткое ожидание.
                                     if (auto choice = wait_for_exit()) return std::move(*choice);
                                 }
-                                return {true, comparison, old_size + route.edges.size(), std::move(route)};
+                                return {.granted = true, .reason = comparison,
+                                        .released_nodes = old_size + route.edges.size(), .detour = std::move(route),
+                                        .bypassed_node = bypassed};
                             }
 
                             const auto holder = std::ranges::find_if(by_robot, [&](const auto& entry) {
@@ -1130,8 +1134,9 @@ GateResult FixedRouteGate::check_impl(
                         if (auto review = review_at_boundary()) return std::move(*review);
                     }
                     if (!guard.extend(robot, 1, detour->nodes, detour->edges)) {
-                        return {true, std::format("{} (free detour {:.2f}s)", reason, detour->seconds),
-                                old_size + detour->edges.size(), std::move(detour)};
+                        return {.granted = true, .reason = std::format("{} (free detour {:.2f}s)", reason, detour->seconds),
+                                .released_nodes = old_size + detour->edges.size(), .detour = std::move(detour),
+                                .bypassed_node = bypassed};
                     }
                 }
                 if (!detour && old_size > 1 && grant_window && timing && !wait && !clearance &&

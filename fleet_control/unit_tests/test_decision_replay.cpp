@@ -4295,3 +4295,172 @@ TEST_CASE("Rank the opposing queue up to its checked exit on v10", "[group-base]
         CHECK(pick->edges == 8);
     }
 }
+
+TEST_CASE("A forward extension changes the cost of a detour beyond the first junction",
+          "[exit-before-detour][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto frame = json::parse(std::ifstream(dir / "v10_exit_before_detour.json"));
+    const auto& a = frame.at("turn");
+    const auto& b = frame.at("exit");
+    REQUIRE(a.at("at_ms") == b.at("at_ms"));
+    REQUIRE(a.at("held") == b.at("held"));
+    REQUIRE(a.at("occupants") == b.at("occupants"));
+    const auto graph = read_map(map);
+    TimedDetourPlanner planner(graph, map.at("speed").get<double>());
+    routing::Router router(graph, map.at("speed").get<double>());
+    const auto& window = planner.grant_window;
+    auto held = a.at("held").get<std::vector<ProtectedRoute>>();
+    const auto fleet = a.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto direct = a.at("wanted").get<ProtectedRoute>();
+    auto exit = b.at("wanted").get<ProtectedRoute>();
+    // Две строки одного прохода control, включая исходные решения и границы base.
+    const auto turn = replay_frame(graph, router, planner, a);
+    REQUIRE(turn.detour);
+    REQUIRE(turn.bypassed_node);
+    const auto at = *turn.bypassed_node;
+    REQUIRE(graph.nodes.at(direct.nodes.at(at)).id == "n048");
+    const auto& via = *turn.detour;
+    const auto grant = a.at("window_edges").get<std::size_t>();
+    REQUIRE(graph.nodes.at(via.nodes.at(grant)).id == "n046");
+    REQUIRE(replay_frame(graph, router, planner, b).granted);
+    REQUIRE(exit.reached + b.at("window_edges").get<std::size_t>() == exit.edges.size());
+    const auto review = [&] {
+        return recheck_after_extension(router, direct, at, via, grant, exit);
+    };
+    REQUIRE(review());
+
+    SECTION("same decision regardless of the order of the two bids") {
+        const auto reverse = GENERATE(false, true);
+        const auto accepted = GENERATE(false, true);
+        std::vector bids{
+            junction_bid(window, graph.map_id,
+                {std::span(via.nodes).first(grant + 1), std::span(via.edges).first(grant), 0},
+                {a.at("rank"), a.at("wait_ms")}, true),
+            junction_bid(window, graph.map_id,
+                {std::span(exit.nodes).subspan(exit.reached), std::span(exit.edges).subspan(exit.reached), 0},
+                {b.at("rank"), b.at("wait_ms")}, true)};
+        REQUIRE(junction_order(bids).front() == 0);
+        if (reverse) std::ranges::reverse(bids);
+        const std::size_t leader = reverse ? 0 : 1;
+        std::optional<std::size_t> after;
+        const auto order = junction_order(bids, {}, [&](std::size_t i) -> std::optional<std::size_t> {
+            if (i == leader || !review()) return {};
+            return after = leader;
+        });
+        REQUIRE(after == leader);
+        REQUIRE(order == std::vector<std::size_t>{leader, 1 - leader});
+
+        // Пока продление не прошло допуск, его нельзя подставлять в резервы.
+        const FixedRouteGate gate;
+        const auto leader_base = std::ranges::find(held, exit.robot, &ProtectedRoute::robot);
+        REQUIRE(leader_base != held.end());
+        auto& owner = *leader_base;
+        REQUIRE(owner.reached == owner.edges.size());
+        REQUIRE(gate.check(graph, fleet, held, exit).granted);
+        if (accepted) {
+            owner = exit;
+            owner.terminal_parking = true;
+        }
+        // Воспроизводим следующий расчёт без нового State и без снятия старых резервов.
+        TrafficPassages claims;
+        const auto paths = frame.at("claims").get<std::vector<std::vector<std::string>>>();
+        REQUIRE(paths.size() == held.size());
+        for (std::size_t i = 0; i < held.size(); ++i)
+            claims.add_active_step(graph.map_id, held[i].robot, std::span(paths).subspan(i, 1),
+                {0, 0, held[i].nodes.size() - held[i].reached, true});
+        const auto can_wait = [&](auto n) { return claims.can_wait(graph.map_id, graph.nodes[n].id, direct.robot); };
+        REQUIRE(can_wait(direct.nodes[direct.reached]));
+        // Как в MissionRunner, включаем проверку выхода за перекрёстком.
+        // Наблюдения соседей остаются прежними, меняется только резерв.
+        auto updated = a;
+        updated["held"] = held;
+        for (auto node : direct.nodes) updated["can_wait"][std::to_string(node)] = can_wait(node);
+        const auto next = replay_frame(graph, router, planner, updated, false);
+        if (!accepted) {
+            REQUIRE(next.detour);
+            CHECK(next.detour->edges == via.edges);
+            return;
+        }
+        REQUIRE(next.granted);
+        CHECK_FALSE(next.detour);
+        REQUIRE(next.released_nodes == at);
+        CHECK(graph.nodes[direct.nodes[at - 1]].id == "n083");
+        REQUIRE(can_wait(direct.nodes[at - 1]));
+        // Даже после такого подъезда первому надо выехать с общей цели.
+        std::map<std::string, ProtectedRoute> bases;
+        std::vector<ParkingContinuation> exits;
+        std::vector<std::uint32_t> goals;
+        for (const auto& id : frame.at("remaining_goals"))
+            goals.push_back(graph.node_index.at(id.get<std::string>()));
+        for (std::size_t i = 0; i < held.size(); ++i) {
+            const auto& base = held[i];
+            bases.emplace(base.robot, base);
+            const auto goal = graph.node_index.at(paths[i].back());
+            if (base.robot != exit.robot && base.nodes.back() != goal)
+                exits.push_back({base.nodes.back(), goal, false, base.robot});
+        }
+        for (auto node : {direct.nodes.front(), direct.nodes[at - 1]}) {
+            CAPTURE(node);
+            CHECK(work_point::departure_with_traffic(graph, router, window, exit.nodes.back(), exit.robot,
+                {fleet, bases, goals, exits}, ProjectedStop{direct.robot, node}));
+        }
+        auto approach = direct;
+        approach.nodes.resize(at);
+        approach.edges.resize(at - 1);
+        CHECK(gate.check(graph, fleet, held, approach).granted);
+        // Ни занятый n048, ни общая цель n060 не стали свободными.
+        approach.nodes.push_back(direct.nodes[at]);
+        approach.edges.push_back(direct.edges[at - 1]);
+        CHECK_FALSE(gate.check(graph, fleet, held, approach).granted);
+        CHECK_FALSE(gate.check(graph, fleet, held, direct).granted);
+    }
+
+    SECTION("a horizon, a different map or the common approach alone changes nothing") {
+        CHECK_FALSE(recheck_after_extension(router, direct, at, via, 1, exit));
+        ++exit.version;
+        CHECK_FALSE(review());
+        --exit.version;
+        exit.nodes.resize(exit.reached + 1);
+        exit.edges.resize(exit.reached);
+        CHECK_FALSE(review());
+    }
+}
+
+TEST_CASE("Only an inexpensive forward departure changes the detour decision", "[exit-before-detour]") {
+    // Другая карта. Оба пути выходят к M, затем ведут к разным целям.
+    Graph graph;
+    graph.nodes = {{"A"}, {"B"}, {"X"}, {"M"}, {"G"}, {"D"}};
+    graph.edges = {{"AB",0,1,1}, {"BX",1,2,1}, {"XM",2,3,1}, {"MG",3,4,1},
+                   {"AD",0,5,4}, {"DM",5,3,5}, {"BA",1,0,1}};
+    const ProtectedRoute direct{"back", "a", "site", 8, {0,1,2,3,4}, {0,1,2,3}};
+    const routing::Route via{{0,5,3,4}, {4,5,3}};
+    const ProtectedRoute ahead{"front", "b", "site", 8, {1,2,3}, {1,2}};
+    const routing::Router router(graph, 1.0);
+    CHECK(recheck_after_extension(router, direct, 1, via, 1, ahead));
+    // До M пока только horizon, либо сосед едет в другую сторону.
+    CHECK_FALSE(recheck_after_extension(router, direct, 1, via, 1, {"front", "b", "site", 8, {1,2}, {1}}));
+    CHECK_FALSE(recheck_after_extension(router, direct, 1, via, 1, {"front", "b", "site", 8, {1,0}, {6}}));
+    // Цена ребра из карты делает выигрыш меньше времени выезда с запасом.
+    graph.edges[0].cost = 5;
+    CHECK_FALSE(recheck_after_extension(routing::Router(graph, 1.0), direct, 1, via, 1, ahead));
+}
+
+TEST_CASE("A detour review leaves contested crossings in their own queue", "[exit-before-detour]") {
+    // Два независимых объезда зависят от одной выдачи. У третьего есть конкурент.
+    std::vector<JunctionBid> bids{
+        {"map", {{1, 200}}, 900, {1,0}, true}, {"map", {{2, 200}}, 900, {1,0}, true},
+        {"map", {{3, 200}}, 900, {1,0}, true}, {"map", {{2, 300}}, 900, {1,0}, true},
+        {"map", {{4, 200}}, 900, {1,0}, true}};
+    auto expected = junction_order(bids);
+    std::erase(expected, 0);
+    std::erase(expected, 2);
+    expected.insert(expected.end(), {0, 2});
+    const auto order = junction_order(bids, {}, [](auto i) -> std::optional<std::size_t> {
+        CHECK(i != 1);
+        CHECK(i != 3);
+        if (i == 4) return {};
+        return 4;
+    });
+    CHECK(order == expected);
+}

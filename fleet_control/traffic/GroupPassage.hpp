@@ -296,7 +296,8 @@ inline JunctionBid junction_bid(const GrantWindow& window, std::string_view map,
 // Вход уже упорядочен по приоритету и возрасту. Меняем только порядок
 // кандидатов с общим пересечением. Фактический резерв проверяет вызывающий.
 inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids,
-    const std::function<bool(std::size_t, std::size_t)>& prefer_exit = {}) {
+    const std::function<bool(std::size_t, std::size_t)>& prefer_exit = {},
+    const std::function<std::optional<std::size_t>(std::size_t)>& review_after = {}) {
     using Key = std::pair<std::string_view, std::uint32_t>;
     using Visit = std::pair<std::size_t, Time>;
     std::map<Key, std::vector<Visit>> at;
@@ -352,6 +353,22 @@ inline std::vector<std::size_t> junction_order(std::span<const JunctionBid> bids
             for (auto j = *first; j > 0; --j) order[group[j]] = group[j - 1];
             order[group.front()] = group[*first];
         }
+    }
+    // У независимого объезда может быть общая с продлением цель за пределом
+    // текущей выдачи. Переносим только его, сохраняя порядок всех спорных проездов.
+    if (review_after) {
+        std::vector<std::pair<std::size_t, bool>> place(order.size());
+        for (std::size_t i = 0; i < order.size(); ++i) place[order[i]] = {i, false};
+        bool changed = false;
+        for (auto i : order) {
+            if (entry[i] != kForever) continue;
+            const auto leader = review_after(i);
+            if (leader && place[i] < place[*leader]) {
+                place[i] = {place[*leader].first, true};
+                changed = true;
+            }
+        }
+        if (changed) std::ranges::stable_sort(order, {}, [&](auto i) { return place[i]; });
     }
     return order;
 }

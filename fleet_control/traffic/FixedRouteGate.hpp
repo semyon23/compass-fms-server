@@ -99,6 +99,9 @@ namespace traffic {
         std::size_t free_nodes = 0;
         bool first_approach = false;  // Разрешение только на подъезд к первому перекрёстку.
         bool shorter_tail = false; // Исходный хвост проходим, найден более быстрый.
+        // Индекс первого занятого узла на исходном пути при свободном объезде.
+        // Для конфликта на ребре или по габаритам такого вывода не делаем.
+        std::optional<std::size_t> bypassed_node;
     };
 
     // All possibly issued step bases from one verified mission/attempt.

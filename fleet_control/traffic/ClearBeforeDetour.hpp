@@ -6,6 +6,35 @@
 
 namespace traffic {
 
+// Если продление ведёт по исходному пути и занимает часть объезда за
+// развилкой, прежнее сравнение с полностью свободным объездом устарело.
+inline bool recheck_after_extension(const routing::Router& router, const ProtectedRoute& direct,
+    std::size_t blocked, const routing::Route& via, std::size_t grant, const ProtectedRoute& exit) {
+    if (direct.map != exit.map || direct.version != exit.version || direct.robot == exit.robot ||
+        direct.nodes.size() != direct.edges.size() + 1 || exit.nodes.size() != exit.edges.size() + 1 ||
+        via.nodes.size() != via.edges.size() + 1 || !grant || grant >= via.edges.size() ||
+        blocked <= direct.reached || blocked >= direct.edges.size() || exit.reached >= exit.edges.size() ||
+        direct.nodes[direct.reached] != via.nodes.front() || direct.nodes.back() != via.nodes.back() ||
+        direct.nodes[blocked] != exit.nodes[exit.reached]) return false;
+
+    // Только реальные рёбра выдачи. Встречный выезд и один horizon не подходят.
+    const auto ahead = std::span(exit.edges).subspan(exit.reached);
+    const auto path = std::span(direct.edges).subspan(direct.reached);
+    if (ahead.size() > direct.edges.size() - blocked ||
+        !std::equal(ahead.begin(), ahead.end(), direct.edges.begin() + blocked)) return false;
+    // Подъезд по общей части ещё оставляет выбор. Его задерживать незачем.
+    if (grant <= path.size() && std::equal(via.edges.begin(), via.edges.begin() + grant, path.begin()))
+        return false;
+    const auto added = std::span(exit.nodes).subspan(exit.reached + 1);
+    const auto tail = std::span(via.nodes).subspan(grant + 1);
+    if (std::ranges::find_first_of(added, tail) == added.end()) return false;
+
+    // Сравниваем от одной границы до одной цели. Время влияет только на порядок.
+    const auto saved = router.path_seconds(via.edges) - router.path_seconds(path);
+    const auto leave = router.path_seconds(ahead.first(1));
+    return std::isfinite(saved) && saved > leave + DetourTiming::limits.release_margin / 1'000.0;
+}
+
 inline bool clear_after_exit(const Graph& graph, std::span<const TrafficOccupant> occupants,
     std::span<const ProtectedRoute> held, const ProtectedRoute& direct, const ProtectedRoute& exit) {
     const auto owner = std::ranges::find(held, exit.robot, &ProtectedRoute::robot);

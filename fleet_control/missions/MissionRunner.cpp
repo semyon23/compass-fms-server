@@ -2658,6 +2658,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 std::optional<traffic::ProtectedRoute> direct;
                 const GrantCandidate* clears_for = nullptr;
                 Exit::Clock::time_point until{};
+                std::optional<std::size_t> bypassed_node;
+                std::optional<std::size_t> review_after;
+                bool reserved = false;
             };
             std::vector<PendingGrant> pending;
             std::vector<traffic::JunctionBid> bids;
@@ -3619,9 +3622,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 // Сохраняем исходную цель только там, где разрешено ждать.
                 // Срок ранее исчерпанного ожидания не начинаем заново.
                 if (detour && at_boundary && !allowed.shorter_tail && !mission->transit_yield &&
-                    !bids.back().junctions.empty() && can_wait(current.nodes.back()) &&
-                    (!detour_waits_.contains(mission->id) || detour_waits_.at(mission->id).until > decision_tick))
+                    (!bids.back().junctions.empty() || allowed.bypassed_node) && can_wait(current.nodes.back()) &&
+                    (!detour_waits_.contains(mission->id) || detour_waits_.at(mission->id).until > decision_tick)) {
+                    if (!group && mission->yield_from.empty() && approach_after.empty())
+                        pending.back().bypassed_node = allowed.bypassed_node;
                     pending.back().direct = std::move(wanted);
+                }
             }
             if (grants == kMaxGrantsPerTick) continue;
 
@@ -3650,10 +3656,51 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 pending[other].until = *until;
                 return true;
             };
-            for (auto i : traffic::junction_order(bids, prefer_exit)) {
+            // Сопоставляем по первому занятому узлу, даже если у двух коротких
+            // base пока разные перекрёстки. Не перебираем все пары роботов.
+            using Origin = std::pair<std::string_view, std::uint32_t>;
+            std::map<Origin, std::size_t> departures;
+            if (std::ranges::any_of(pending, [](const auto& p) { return p.bypassed_node.has_value(); })) {
+                for (std::size_t i = 0; i < pending.size(); ++i) {
+                    const auto& p = pending[i];
+                    if (!p.detour && p.grants_when_checked == grants && bids[i].can_go_first &&
+                        p.route.reached < p.route.edges.size() && !p.candidate->mission->transit_yield)
+                        departures.emplace(Origin{p.candidate->mission->map_id, p.route.nodes[p.route.reached]}, i);
+                }
+            }
+            const auto review_after = [&](std::size_t i) -> std::optional<std::size_t> {
+                auto& turn = pending[i];
+                if (!turn.bypassed_node || turn.grants_when_checked != grants) return {};
+                const auto& path = *turn.direct;
+                const auto at = *turn.bypassed_node;
+                const auto found = departures.find({path.map, path.nodes[at]});
+                if (found == departures.end()) return {};
+                const auto& exit = pending[found->second];
+                const auto& a = *turn.candidate;
+                const auto& b = *exit.candidate;
+                const auto* graph = maps_.find(path.map);
+                const auto* router = maps_.router(path.map);
+                if (!graph || !router || a.mission->priority != b.mission->priority ||
+                    a.rank.score != b.rank.score || !confirmed_boundary(*b.mission, *b.plan, b.step, *graph) ||
+                    !traffic::recheck_after_extension(*router, path, at, *turn.detour,
+                        turn.route.edges.size() - path.reached, exit.route) ||
+                    !stop_admitted(*a.mission, *a.plan, a.step, path.nodes[path.reached], false, false)) return {};
+                turn.review_after = found->second;
+                return turn.review_after;
+            };
+            const auto order = departures.empty() ? traffic::junction_order(bids, prefer_exit)
+                : traffic::junction_order(bids, prefer_exit, review_after);
+            for (auto i : order) {
                 auto& proposal = pending[i];
                 const auto& candidate = *proposal.candidate;
                 const auto& mission = *candidate.mission;
+                // Только успешно установленный резерв отменяет старый расчёт.
+                // В следующем проходе обычный планировщик заново проверит оба пути.
+                if (proposal.review_after && pending[*proposal.review_after].reserved) {
+                    spdlog::info("[traffic] mission {}: recheck detour after extension of {}", mission.id,
+                                 pending[*proposal.review_after].candidate->mission->id);
+                    continue;
+                }
                 const auto* graph = maps_.find(mission.map_id);
                 // Очерёдность относится к одному снимку. После чужой новой выдачи
                 // пересчитаем её в следующем проходе с уже установленным резервом.
@@ -3730,6 +3777,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                              proposal.checked_exit_after_lookahead);
                 }
                 if (!queued) continue;
+                proposal.reserved = true;
                 update_held(candidate);
                 detour_waits_.erase(mission.id);
                 // Запоминаем решение только после успешной постановки команды
