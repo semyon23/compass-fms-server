@@ -3532,3 +3532,80 @@ TEST_CASE("A pocket cannot override the next stop or traffic", "[departure-loop]
         }
     }
 }
+
+TEST_CASE("v10 distinguishes a nearby exit from an occupied access", "[near-point-exit][decision-replay]") {
+    std::ifstream in(std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_near_exit.json");
+    REQUIRE(in.is_open());
+    const auto data = json::parse(in);
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const GrantWindow window(graph, speed);
+    REQUIRE(data.at("cases").size() == 7);
+
+    for (const auto& frame : data.at("cases")) {
+        const auto line = frame.at("i").get<int>();
+        CAPTURE(line);
+        const auto robot = frame.at("robot").get<std::string>();
+        const auto from = frame.at("from").get<std::uint32_t>();
+        const auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+        const auto goals = frame.at("goals").get<std::vector<std::uint32_t>>();
+        const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+        std::map<std::string, ProtectedRoute> bases;
+        std::vector<ProtectedRoute> others;
+        std::vector<TransitPassage> passages;
+        std::vector<ParkingContinuation> exits;
+        for (const auto& h : held) {
+            bases.emplace(h.robot, h);
+            if (h.robot == robot) continue;
+            others.push_back(h);
+            const auto edges = frame.at("tails").at(h.robot).get<std::vector<std::uint32_t>>();
+            for (auto e : edges) passages.push_back({h.robot, e});
+            if (!edges.empty() && graph.edges.at(edges.back()).to != h.nodes.back())
+                exits.push_back({h.nodes.back(), graph.edges.at(edges.back()).to, false, h.robot});
+        }
+        if (frame.at("n") == 4) {
+            // №9 идёт к той же точке. Её путь нельзя использовать для стоянки №4.
+            const ServiceDepartureLimits limits{window, {}, exits, [&](auto node) {
+                return !std::ranges::contains(goals, node) && std::ranges::none_of(passages, [&](auto p) {
+                    const auto& edge = graph.edges.at(p.edge);
+                    return edge.from == node || edge.to == node;
+                });
+            }};
+            const auto planned = data.at("next").get<ProtectedRoute>();
+            const auto exit = service_departure_route(graph, router, planned, window.single_access(from),
+                                                      fleet, bases, true, &limits);
+            if (line == 2276) {
+                CHECK_FALSE(exit); // №1 ещё держит n001.
+                continue;
+            }
+            REQUIRE(exit);
+            CHECK(graph.nodes[exit->nodes.back()].id == (line == 2449 ? "n086" : "n059"));
+            if (line == 2449) {
+                CHECK(exit->nodes == std::vector<std::uint32_t>{from, graph.node_index.at("n001"),
+                                                                graph.node_index.at("n086")});
+                CHECK_FALSE(service_departure_route(graph, router, planned, window.single_access(from),
+                                                     fleet, bases, false, &limits));
+                auto busy = limits;
+                busy.can_wait = [](auto) { return false; };
+                CHECK_FALSE(service_departure_route(graph, router, planned, window.single_access(from),
+                                                     fleet, bases, true, &busy));
+                // №9 не может поехать вслед за прогнозом. Её n005 ещё держит №1.
+                auto nine = bases.at("amr-04");
+                nine.nodes.push_back(graph.node_index.at("n005"));
+                nine.edges.push_back(graph.edge_index.at("n055_n005"));
+                CHECK_FALSE(FixedRouteGate{}.check(graph, fleet, held, nine).granted);
+            }
+            continue;
+        }
+        // №3 и №12. Дальний карман стал доступен только после State от №6.
+        const auto far = work_point::departure_with_traffic(graph, router, window, from, robot,
+                                                            {fleet, bases, goals, exits});
+        CHECK(far.has_value() == (line >= 1295));
+        const auto near = near_point_departure(graph, router, window, {fleet, others, goals, exits, passages},
+                                               robot, from);
+        REQUIRE(near);
+        CHECK(graph.nodes[near->nodes.back()].id == (frame.at("n") == 3 ? "n050" : "n017"));
+        if (far) CHECK(near->seconds < far->seconds);
+    }
+}

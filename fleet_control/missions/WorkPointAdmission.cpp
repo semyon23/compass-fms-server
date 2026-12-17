@@ -213,16 +213,28 @@ bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& g
 
 std::optional<routing::Route> MissionRunner::point_departure_path(const Graph& graph, std::uint32_t from,
     const std::string& robot, std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
-    std::optional<traffic::ProjectedStop> waiting) {
+    std::optional<traffic::ProjectedStop> waiting, std::optional<std::uint32_t> destination) {
     auto* router = maps_.router(graph.map_id);
     const auto* planner = maps_.timed_detour(graph.map_id);
     if (!router || !planner) return {};
 
-    // У самого выезжающего робота текущая base может ещё вести к этой точке.
-    // При проверке выезда считаем, что он уже доехал.
-    const auto protection = departure_protection(graph, active, robot);
-    return work_point::departure_with_traffic(graph, *router, planner->grant_window, from, robot,
-        {occupants, traffic_routes_, protection.goals, protection.exits}, waiting);
+    // Для подъезда следующего сохраняем строгую проверку с его будущей остановкой.
+    const bool check_near = !waiting && traffic_ready();
+    const auto protection = departure_protection(graph, active, robot, check_near);
+    std::optional<routing::Route> regular;
+    if (!destination)
+        regular = work_point::departure_with_traffic(graph, *router, planner->grant_window, from, robot,
+            {occupants, traffic_routes_, protection.goals, protection.exits}, waiting);
+    if (!check_near) return regular;
+
+    // Свой подъезд моделируем пройденным. Все чужие base сохраняем.
+    std::vector<traffic::ProtectedRoute> others;
+    for (const auto& [id, base] : traffic_routes_)
+        if (id != robot && base.map == graph.map_id) others.push_back(base);
+    auto near = traffic::near_point_departure(graph, *router, planner->grant_window,
+        {occupants, others, protection.goals, protection.exits, protection.passages}, robot, from, destination);
+    if (near && (!regular || near->seconds < regular->seconds)) return near;
+    return regular;
 }
 
 MissionRunner::DepartureProtection MissionRunner::departure_protection(const Graph& graph,

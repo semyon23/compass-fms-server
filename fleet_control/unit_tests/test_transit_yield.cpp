@@ -244,3 +244,69 @@ TEST_CASE("A confirmed transit departure can finish after the ordinary short wai
         CHECK_FALSE(traffic::FixedRouteGate{}.check(graph, occupants, held, wanted).granted);
     }
 }
+
+TEST_CASE("A short work point exit must leave room for the queue", "[near-point-exit][transit-yield]") {
+    using namespace traffic;
+    enum Node : std::uint32_t { Point, Entry, Stop, East, Top, Corner, West, North };
+    Graph g{.map_id = "yard", .version = 1};
+    g.nodes = {{"P", 0, -4}, {"J", 0, 0}, {"S", 4, 0}, {"E", 8, 0},
+               {"T", 0, 6}, {"C", 8, 6}, {"W", -6, 0}, {"N", 0, 10}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    const auto both = [&](auto from, auto to) {
+        const auto i = static_cast<std::uint32_t>(g.edges.size());
+        g.edges.push_back({std::to_string(i), from, to, 4});
+        g.edges.push_back({std::to_string(i + 1), to, from, 4});
+        return i;
+    };
+    // Два подхода W и N. После выезда P → J → S остаётся путь J ↔ T ↔ C ↔ E.
+    const auto enter = both(Entry, Point);
+    const auto side = both(Entry, Stop);
+    both(Stop, East);
+    const auto west = both(West, Entry);
+    const auto north = both(North, Top);
+    const auto down = both(Top, Entry);
+    both(Top, Corner);
+    both(Corner, East);
+    std::vector<TrafficOccupant> fleet{{"first", "yard", "P", true, false, 0.6},
+        {"w", "yard", "W", true, true, 0.6}, {"n", "yard", "N", true, true, 0.6}};
+    std::vector<ProtectedRoute> held{{"w", "w/0/s0", "yard", 1, {West}, {}, 0},
+                                     {"n", "n/0/s0", "yard", 1, {North}, {}, 0}};
+    std::vector<ParkingContinuation> exits{{West, Point, true, "w"}, {North, Point, true, "n"}};
+    std::vector<TransitPassage> passages{{"w", west}, {"w", enter}, {"n", north}, {"n", down}, {"n", enter}};
+    std::vector<std::uint32_t> goals{Point, East, Corner};
+    bool allowed = false;
+    SECTION("both approaches remain usable") { allowed = true; }
+    SECTION("the passage is the last way back") { g.edges.pop_back(); } // Нет E → C.
+    SECTION("a later step needs the stop") { goals.push_back(Stop); }
+    SECTION("an unconfirmed replacement still needs the lane") { passages.push_back({"w", side}); }
+    SECTION("the entrance is reserved") {
+        held[0].nodes.push_back(Entry);
+        held[0].edges.push_back(west);
+    }
+    SECTION("the body would overlap the approach from W") { g.nodes[Stop].x = 0.8; }
+    SECTION("the next robot has no route yet and its footprint needs the entrance") {
+        passages.clear();
+        exits.clear();
+        // На схеме S не входит в J → P, но стоящий там робот перекроет въезд.
+        g.nodes[Stop].x = 1.1;
+        g.nodes[Stop].y = -2;
+        fleet[1].radius = 0.3;
+    }
+    SECTION("a footprint is missing") { fleet[1].radius.reset(); }
+    SECTION("a base belongs to a previous map") { held[1].version = 0; }
+    routing::Router router(g, 1);
+    const GrantWindow window(g, 1);
+    const auto find = [&](std::optional<std::uint32_t> target = {}) {
+        return near_point_departure(g, router, window, {fleet, held, goals, exits, passages},
+                                    "first", Point, target);
+    };
+    const auto route = find();
+    REQUIRE(route.has_value() == allowed);
+    if (route) {
+        CHECK(route->nodes == std::vector<std::uint32_t>{Point, Entry, Stop});
+        CHECK(find(Stop));
+        // Между расчётом и записью команды появилась чужая заявка на S.
+        goals.push_back(Stop);
+        CHECK_FALSE(find(Stop));
+    }
+}

@@ -70,6 +70,12 @@ std::optional<routing::Route> transit_parking_path(const Graph& graph, routing::
     const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
     std::uint32_t from, std::uint32_t destination);
 
+// Временная остановка после освобождения общей точки. В bases только соседи.
+// destination задан при повторной проверке перед выдачей служебной поездки.
+std::optional<routing::Route> near_point_departure(const Graph& graph, routing::Router& router,
+    const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
+    std::uint32_t from, std::optional<std::uint32_t> destination = {});
+
 // Служебный выезд заканчивается на проверенной стоянке. Частичный
 // проезд через перекрёсток не считаем допустимой первой base.
 GateResult transit_departure_grant(const Graph& graph, const GrantWindow& window,

@@ -13,9 +13,8 @@ constexpr std::size_t max_movers = 2;
 constexpr std::size_t max_parking_choices = 3;
 constexpr std::size_t search_limit = 4'000;
 
-bool preserves_passages_at_stop(const Graph& graph, const TransitSnapshot& snapshot,
-                               const std::string& robot, std::uint32_t stop) {
-    if (snapshot.passages.empty()) return true;
+PointPassage body_at_stop(const Graph& graph, const TransitSnapshot& snapshot,
+                          const std::string& robot, std::uint32_t stop) {
     std::vector dimensions(snapshot.occupants.begin(), snapshot.occupants.end());
     for (auto& occupant : dimensions) {
         occupant.node.clear();
@@ -24,7 +23,13 @@ bool preserves_passages_at_stop(const Graph& graph, const TransitSnapshot& snaps
 
     // Сравниваем корпус уступающего в новой точке с рёбрами соседей.
     // Реальные положения и уже выданные base проверяются отдельно.
-    const PointPassage parked(graph, dimensions, {}, ProjectedStop{robot, stop});
+    return PointPassage(graph, dimensions, {}, ProjectedStop{robot, stop});
+}
+
+bool preserves_passages_at_stop(const Graph& graph, const TransitSnapshot& snapshot,
+                               const std::string& robot, std::uint32_t stop) {
+    if (snapshot.passages.empty()) return true;
+    const auto parked = body_at_stop(graph, snapshot, robot, stop);
     return !parked.unknown_geometry() && std::ranges::none_of(snapshot.passages, [&](const auto& passage) {
         return passage.robot != robot && parked.edge_blocker(passage.robot, passage.edge).has_value();
     });
@@ -32,7 +37,8 @@ bool preserves_passages_at_stop(const Graph& graph, const TransitSnapshot& snaps
 
 std::optional<routing::Route> parking_path(const Graph& graph, routing::Router& router,
     const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
-    std::uint32_t from, const std::function<bool(std::uint32_t)>& can_park) {
+    std::uint32_t from, const std::function<bool(std::uint32_t)>& can_park,
+    const std::function<bool(const routing::Route&, std::span<const std::uint32_t>)>& accept = {}) {
     const ResourceMap resources(graph);
     std::vector<std::uint32_t> occupied, parked;
     std::vector<const ProtectedRoute*> issued;
@@ -85,7 +91,8 @@ std::optional<routing::Route> parking_path(const Graph& graph, routing::Router& 
         const auto stop = path->nodes.back();
         const ProtectedRoute wanted{robot, origin.key, graph.map_id, graph.version, path->nodes, path->edges, 0};
         if ((!window.inside_corridor(stop) || preserves_passages_at_stop(graph, snapshot, robot, stop)) &&
-            transit_departure_grant(graph, window, snapshot.occupants, bases, wanted).granted) return path;
+            transit_departure_grant(graph, window, snapshot.occupants, bases, wanted).granted &&
+            (!accept || accept(*path, parked))) return path;
         rejected.push_back(stop);
     }
     return {};
@@ -190,6 +197,64 @@ std::optional<routing::Route> transit_parking_path(const Graph& graph, routing::
     occupant->pose.reset();
     return parking_leaves_exits(graph, router, snapshot, projected)
         ? std::move(path) : std::nullopt;
+}
+
+std::optional<routing::Route> near_point_departure(const Graph& graph, routing::Router& router,
+    const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
+    std::uint32_t from, std::optional<std::uint32_t> destination) {
+    // Въезд только рассматривается. Меняем положение владельца на копии.
+    std::vector fleet(snapshot.occupants.begin(), snapshot.occupants.end());
+    const auto owner = std::ranges::find(fleet, robot, &TrafficOccupant::robot);
+    if (from >= graph.nodes.size() || owner == fleet.end() || owner->map != graph.map_id) return {};
+    owner->node = graph.nodes[from].id;
+    owner->pose.reset();
+    owner->has_mission = true;
+    const TransitSnapshot at_point{fleet, snapshot.bases, snapshot.goals, snapshot.exits, snapshot.passages};
+    // У заявки в очереди может ещё не быть исполнителя. Проверяем габарит
+    // самого широкого из остальных роботов этой карты.
+    std::string_view guest;
+    double radius = -1;
+    for (const auto& peer : fleet) {
+        if (peer.map == graph.map_id && peer.robot != robot && peer.radius && *peer.radius > radius) {
+            guest = peer.robot;
+            radius = *peer.radius;
+        }
+    }
+    const auto candidate = [&](auto node) {
+        return window.inside_corridor(node) && (!destination || node == *destination);
+    };
+    const auto safe = [&](const routing::Route& path, std::span<const std::uint32_t> parked) {
+        // Выехать из общей точки и освободить въезд надо одной обычной base.
+        const auto count = path.edges.size();
+        const auto end = window.junction_end(std::span(path.nodes).first(1), path.nodes, count, true,
+                                              [&](auto i) { return i == count; });
+        if (end && *end != count) return false;
+        const auto stop = path.nodes.back();
+        if (std::ranges::any_of(snapshot.goals, [&](auto goal) { return window.single_access(goal) == stop; }))
+            return false;
+
+        // Для ещё не назначенных заявок сохраняем связь обеих сторон коридора.
+        const auto left = path.nodes[count - 1];
+        const auto other = std::ranges::find_if(graph.edges, [&](const auto& e) {
+            return e.from == stop && e.to != stop && e.to != left;
+        });
+        if (other == graph.edges.end()) return false;
+        const auto body = body_at_stop(graph, at_point, robot, stop);
+        if (window.single_access(from) && body.edge_blocker(guest, path.edges.front())) return false;
+        const auto bypass = [&](std::uint32_t edge, std::uint32_t to) {
+            return to != stop && !std::ranges::contains(parked, to) && !body.edge_blocker(guest, edge);
+        };
+        if (!router.route(left, std::span(&other->to, 1), bypass, search_limit) ||
+            !router.route(other->to, std::span(&left, 1), bypass, search_limit)) return false;
+
+        auto after = fleet;
+        auto& idle = after[owner - fleet.begin()];
+        idle.node = graph.nodes[stop].id;
+        idle.stationary = true;
+        idle.has_mission = false;
+        return parking_leaves_exits(graph, router, at_point, after);
+    };
+    return parking_path(graph, router, window, at_point, robot, from, candidate, safe);
 }
 
 std::optional<TransitYield> plan_transit_yield(const Graph& graph, routing::Router& router,

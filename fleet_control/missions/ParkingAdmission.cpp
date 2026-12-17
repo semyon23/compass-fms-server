@@ -99,6 +99,14 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
     // так же, как конечную парковку, для уже разрешённых продолжений соседей.
     parked.insert(parked.end(), reserved_parking.begin(), reserved_parking.end());
     const auto* planner = maps_.timed_detour(mission.map_id);
+    // За время создания служебной миссии сосед мог занять выбранный проезд.
+    // Перепроверяем именно назначенную точку до резервирования последнего ребра.
+    if (parking && !issued && !mission.yield_from.empty() && !mission.transit_yield &&
+        planner && planner->grant_window.inside_corridor(position)) {
+        const auto from = graph->find_node(mission.yield_from);
+        if (!from || !point_departure_path(*graph, *from, mission.robot_id, active, occupants, {}, position))
+            return deny(std::format("work point exit to {} is no longer clear", graph->nodes[position].id));
+    }
     const auto access = finishes_step && planner ? planner->grant_window.single_access(position) : std::nullopt;
     const auto goal_here = plan.routes[step].empty() ? std::nullopt : graph->find_node(plan.routes[step].back());
     const auto preserves_exit = [&] {

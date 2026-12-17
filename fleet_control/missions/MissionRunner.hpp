@@ -349,7 +349,7 @@ private:
                                              std::string_view departing_robot, bool record_passages = false) const;
     std::optional<routing::Route> point_departure_path(const Graph& graph, std::uint32_t from, const std::string& robot,
         std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
-        std::optional<traffic::ProjectedStop> waiting = {});
+        std::optional<traffic::ProjectedStop> waiting = {}, std::optional<std::uint32_t> destination = {});
     const traffic::ProtectedRoute* confirmed_transit_base(const Mission& move) const;
     std::optional<traffic::TransitClearance> transit_clearance(
         const GrantCandidate& candidate, const Graph& graph, const traffic::ProtectedRoute& current,

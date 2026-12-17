@@ -125,7 +125,24 @@ std::optional<routing::Route> service_departure_route(
 
     if (!result.granted || result.released_nodes != nodes.size()) {
         if (!limits || !limits->can_wait || !allow_detour || result.detour) return {};
-        return departure_prefix(graph, router, planned, access, occupants, projected, *limits, result.free_nodes);
+        if (auto direct = departure_prefix(graph, router, planned, access, occupants, projected,
+                                           *limits, result.free_nodes)) return direct;
+
+        // Прямой выезд закрыт. Проверяем, какой подъезд к объезду сможет
+        // выдать обычный планировщик после подтверждения следующего шага.
+        auto alternative = FixedRouteGate{}.plan_extension(graph, occupants, projected, planned,
+            limits->can_wait, &router, nullptr, false, &limits->window);
+        if (!alternative.granted || !alternative.detour) return {};
+        auto& via = *alternative.detour;
+        if (via.nodes.back() != goal || (access && (via.nodes.size() < 3 || via.nodes[1] != *access ||
+            std::ranges::contains(std::span(via.nodes).subspan(2), *access)))) return {};
+        auto branch = planned;
+        branch.nodes = std::move(via.nodes);
+        branch.edges = std::move(via.edges);
+        // Весь оставшийся маршрут остаётся в horizon. Для допуска годится
+        // только проверенная часть до остановки за общим въездом.
+        return departure_prefix(graph, router, branch, access, occupants, projected,
+                                *limits, alternative.released_nodes);
     }
     if (result.detour) return std::move(result.detour);
     return routing::Route{planned.nodes, planned.edges, router.path_seconds(planned.edges)};
