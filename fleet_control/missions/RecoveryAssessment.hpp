@@ -17,6 +17,10 @@ using Local = std::map<std::string, LocalEvidence>;
 bool matches_order(const fms::v1::RobotStatus& status, const std::string& mission,
                    std::size_t step, std::uint32_t revision);
 
+// Итоговый State уже idle, а control ещё удерживает последнее ребро.
+bool matches_idle_exit(const fms::v1::RobotStatus& status, const Graph& graph,
+                       const traffic::ProtectedRoute& base, const traffic::DetourReview& review);
+
 // Compare a first-attempt MoveStep with an accepted state from live_status().
 bool matches_move(const fms::v1::RobotStatus& status, const std::string& mission,
                   std::size_t step, const fms::v1::MoveProgress& progress);

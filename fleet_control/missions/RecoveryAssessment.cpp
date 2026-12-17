@@ -1,4 +1,5 @@
 #include "missions/RecoveryAssessment.hpp"
+#include "fleet/Availability.hpp"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -7,18 +8,36 @@ namespace recovery_assessment {
 using namespace traffic;
 using Inventory = fms::dispatch::v1::GetRecoveryInventoryResponse;
 
-bool matches_order(const fms::v1::RobotStatus& status, const std::string& mission,
-                   std::size_t step, std::uint32_t revision) {
+static bool healthy_order_state(const fms::v1::RobotStatus& status) {
     namespace fms1 = fms::v1;
-    const auto& order = status.observed_order();
     return status.connection() == fms1::CONNECTION_STATE_ONLINE && status.has_observed_order() &&
         !status.paused() && status.safety().emergency_stop() == fms1::EMERGENCY_STOP_NONE &&
         !status.safety().field_violation() && (status.operating_mode() == fms1::OPERATING_MODE_AUTOMATIC ||
         status.operating_mode() == fms1::OPERATING_MODE_SEMIAUTOMATIC) &&
         std::ranges::none_of(status.errors(), [](const auto& error) {
             return error.level() == fms1::ERROR_LEVEL_FATAL || error.level() == fms1::ERROR_LEVEL_CRITICAL;
-        }) && status.mission_id() == mission && !order.idle() &&
+        });
+}
+
+bool matches_order(const fms::v1::RobotStatus& status, const std::string& mission,
+                   std::size_t step, std::uint32_t revision) {
+    const auto& order = status.observed_order();
+    return healthy_order_state(status) && status.mission_id() == mission && !order.idle() &&
         order.order_id() == mission + "-s" + std::to_string(step) && order.update_id() == revision;
+}
+
+bool matches_idle_exit(const fms::v1::RobotStatus& status, const Graph& graph,
+                       const ProtectedRoute& base, const DetourReview& review) {
+    const auto& order = status.observed_order();
+    // dispatch может уже очистить mission_id. Номер заказа и ревизия остаются в State.
+    return order.idle() && healthy_order_state(status) && status.robot_id() == review.robot &&
+        base.robot == review.robot && base.key == review.owner && base.map == graph.map_id &&
+        base.version == graph.version && review.order.map_version == graph.version &&
+        !review.order_id.empty() && order.order_id() == review.order_id &&
+        order.update_id() == review.order.revision &&
+        (status.mission_id().empty() || status.mission_id() == review.mission_id) &&
+        base.reached + 2 == base.nodes.size() && order.node_sequence() == 2 * (base.reached + 1) &&
+        stopped_on_node(status, graph, graph.nodes.at(base.nodes.back()).id);
 }
 
 bool matches_move(const fms::v1::RobotStatus& status, const std::string& mission,

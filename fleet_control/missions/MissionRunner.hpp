@@ -154,6 +154,7 @@ private:
         std::string last_node;                           // где робот сейчас (из стрима)
         std::vector<fms::v1::MoveProgress> progress;
         traffic::GrantWait grant_wait;
+        std::optional<traffic::DetourReview> detour_review;
         traffic::GrantBlockWindow grant_block;
         work_point::ApproachArrival point_arrival;
         std::string stop_wait_reason;
@@ -262,7 +263,8 @@ private:
     traffic::DetourObservation detour_observation(
         const Graph& graph, const traffic::ProtectedRoute& base,
         const traffic::TrafficForecast& forecast, std::int64_t wall_now,
-        traffic::Time max_sample_age = traffic::DetourTiming::limits.max_sample_age) const;
+        traffic::Time max_sample_age = traffic::DetourTiming::limits.max_sample_age,
+        const traffic::DetourReview* review = nullptr) const;
     bool detour_ready(const Mission& mission, const Plan& plan,
                       const fms::dispatch::v1::ExtendMissionRequest& request) const;
     traffic::TrafficPassages traffic_passages(std::span<Mission* const> active) const;

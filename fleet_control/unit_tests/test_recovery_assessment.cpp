@@ -139,6 +139,42 @@ TEST_CASE("The live robot must confirm the current MoveStep", "[recovery-assessm
     CHECK_FALSE(matches());
 }
 
+TEST_CASE("Idle identifies the expected exit without authorizing another move",
+          "[recovery-assessment][detour-arrival]") {
+    namespace fms1 = fms::v1;
+    Stand s;
+    const DetourReview review{"next/0/s0", s.issued.key, 1, {}, "A", {1, 1}, "trip", "trip-s0"};
+    fms1::RobotStatus robot;
+    robot.set_robot_id("A");
+    robot.set_connection(fms1::CONNECTION_STATE_ONLINE);
+    robot.set_operating_mode(fms1::OPERATING_MODE_AUTOMATIC);
+    robot.mutable_safety()->set_emergency_stop(fms1::EMERGENCY_STOP_NONE);
+    robot.set_localized(true);
+    robot.mutable_pose()->set_map_id("map");
+    robot.set_last_node_id("C");
+    auto* order = robot.mutable_observed_order();
+    order->set_idle(true);
+    order->set_order_id("trip-s0");
+    order->set_update_id(1);
+    order->set_node_sequence(2);
+    const auto arrived = [&] { return matches_idle_exit(robot, s.graph, s.issued, review); };
+    // Поток роботов может опередить сообщение о завершении миссии.
+    robot.set_mission_id("trip");
+    REQUIRE(arrived());
+    CHECK_FALSE(matches_order(robot, "trip", 0, 1));
+    robot.clear_mission_id();
+    REQUIRE(arrived());
+    SECTION("pause") { robot.set_paused(true); }
+    SECTION("fault") { robot.add_errors()->set_level(fms1::ERROR_LEVEL_CRITICAL); }
+    SECTION("other order") { order->set_order_id("next-s0"); }
+    SECTION("other revision") { order->set_update_id(2); }
+    SECTION("other attempt") { s.issued.key = "trip/1/s0"; }
+    SECTION("another robot") { robot.set_robot_id("D"); }
+    SECTION("old node") { order->set_node_sequence(0); }
+    SECTION("far from exit") { robot.mutable_pose()->set_x(2.0); }
+    CHECK_FALSE(arrived());
+}
+
 TEST_CASE("An extension rechecks the reserved destination after persistence", "[recovery-send]") {
     Stand s;
     s.record("next", "D");

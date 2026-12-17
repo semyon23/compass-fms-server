@@ -173,6 +173,17 @@ namespace traffic {
         std::optional<TransitClearance> transit_clearance{};
     };
 
+    // Один срок на границу base. Храним только решение подождать, без разрешения ехать.
+    struct DetourReview {
+        std::string route, owner;
+        std::size_t reached;
+        std::chrono::steady_clock::time_point until;
+        // Прибытие должно относиться к тому же роботу и принятому заказу.
+        std::string robot;
+        DetourOrder order;
+        std::string mission_id, order_id;
+    };
+
     // Один поток. Жёсткие резервы освобождаются по подтверждённому прогрессу.
     // Реестр защищённых маршрутов хранится вызывающим кодом.
     //
@@ -181,6 +192,11 @@ namespace traffic {
     class FixedRouteGate {
     public:
         using CanWait = std::function<bool(std::uint32_t)>;
+
+        static const ProtectedRoute* wait_before_detour(
+            const ProtectedRoute& base, const ProtectedRoute& wanted, const routing::Route& via,
+            std::size_t grant, std::span<const ProtectedRoute> held, const DetourTiming& timing,
+            std::optional<DetourReview>& review, const CanWait& safe_here);
 
         // Оставить прежнюю base для пересчёта после State. Индексы от её конца.
         static bool review_departure_loop(

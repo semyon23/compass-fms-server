@@ -1686,7 +1686,7 @@ bool MissionRunner::at_tail_boundary(const Mission& mission, const Plan& plan, s
 traffic::DetourObservation MissionRunner::detour_observation(
     const Graph& graph, const traffic::ProtectedRoute& base,
     const traffic::TrafficForecast& forecast, std::int64_t wall_now,
-    traffic::Time max_sample_age) const {
+    traffic::Time max_sample_age, const traffic::DetourReview* review) const {
     if (base.map != graph.map_id || base.version != graph.version ||
         base.reached >= base.nodes.size()) return {};
     const auto* robot = traffic_availability_->live_status(base.robot, mission_stream_instance_);
@@ -1696,6 +1696,13 @@ traffic::DetourObservation MissionRunner::detour_observation(
     if (!sample || *sample > wall_now) return {};
     const auto age = wall_now - *sample;
     if (age > traffic::DetourTiming::state_interval) return {};
+
+    // У завершённого заказа уже нет активного движения. Узнаём его только
+    // по ранее принятому решению, пока последний проезд ещё защищён.
+    if (review && age <= traffic::DetourTiming::max_state_review &&
+        recovery_assessment::matches_idle_exit(*robot, graph, base, *review))
+        return {.confirmed_exit_edges = 1,
+                .arrival = traffic::DetourObservation::Arrival{*sample, review->order}};
 
     const auto* mission = missions_.find(robot->mission_id());
     if (!mission || mission->robot_id != base.robot || mission->state != "RUNNING" ||
@@ -2778,7 +2785,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const traffic::DetourTiming timing{
                     *timed,
                     [&, timed](const traffic::ProtectedRoute& peer) {
-                        const auto o = detour_observation(*graph, peer, timed->forecast, now);
+                        const auto& review = plan.detour_review;
+                        const auto o = detour_observation(*graph, peer, timed->forecast, now,
+                            traffic::DetourTiming::limits.max_sample_age,
+                            review && decision_tick < review->until ? &*review : nullptr);
                         capture.observe([&](json& f) { f["observations"][peer.robot] = traffic::replay::observation(o); });
                         return o;
                     },
@@ -3364,6 +3374,33 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         stop_admitted(*mission, plan, step, next_nodes[index], index + 1 == next_nodes.size());
                     }
                     continue;
+                }
+
+                // Лидер уже получил резерв. Проверяем, куда теперь ведёт объезд уступающего.
+                if (detour && at_boundary && !mission->transit_yield && mission->yield_from.empty() &&
+                    !allowed.shorter_tail && (!group || !group->first)) {
+                    const auto safe_here = [&](auto node) {
+                        return can_wait(node) && stop_admitted(*mission, plan, step, node, false, false);
+                    };
+                    const auto previous_until = plan.detour_review ? plan.detour_review->until : decision_tick;
+                    const auto* peer = traffic::FixedRouteGate::wait_before_detour(
+                        current, wanted, *detour, grant_edges, held, timing, plan.detour_review, safe_here);
+                    if (peer) {
+                        const auto until = plan.detour_review->until;
+                        watch_state(peer->robot, until);
+                        plan.grant_block.denied(traffic::GrantClock::now());
+                        if (until != previous_until) {
+                            // Запоминаем идентификаторы до того, как dispatch завершит миссию.
+                            if (const auto* robot = traffic_availability_->live_status(peer->robot, mission_stream_instance_)) {
+                                plan.detour_review->mission_id = robot->mission_id();
+                                plan.detour_review->order_id = robot->observed_order().order_id();
+                            }
+                            spdlog::info("[traffic] blocked detour: {} holds at {} for {}, budget {} ms",
+                                mission->id, graph->nodes[current.nodes.back()].id, peer->robot,
+                                std::chrono::ceil<std::chrono::milliseconds>(until - decision_tick).count());
+                        }
+                        continue;
+                    }
                 }
 
                 // Для инициативного продления проверяем границу и все узлы новой выдачи.

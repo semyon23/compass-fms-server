@@ -2462,3 +2462,70 @@ TEST_CASE("The common lane can begin before the first topological junction", "[j
     lane.reset(1); // До разделяемого ребра есть отдельный подход, его пропускать нельзя.
     CHECK(window.junction_end(path.first(1), path, 4, true, exit, lane) == 0);
 }
+
+TEST_CASE("A blocked detour waits through the final State until the exit is released",
+          "[blocked-detour][detour-arrival]") {
+    using namespace std::chrono_literals;
+    // От P прямо через X либо назад через S и R к занятому Y.
+    Graph g{.map_id = "test", .version = 1};
+    enum : std::uint32_t { S, P, X, E, R, Y, G, Z };
+    g.nodes = {{"S"}, {"P"}, {"X"}, {"E"}, {"R"}, {"Y"}, {"G"}, {"Z"}};
+    g.edges = {{"SP", S, P, 3}, {"PX", P, X, 4}, {"XG", X, G, 10}, {"XE", X, E, 5},
+               {"PS", P, S, 3}, {"SR", S, R, 6}, {"RY", R, Y, 4}, {"YG", Y, G, 3}, {"YZ", Y, Z, 2}};
+    const TimedDetourPlanner planner(g, 1);
+    const ProtectedRoute base{"A", "A/s0", "test", 1, {S, P}, {0}, 1};
+    const ProtectedRoute wanted{"A", "A/s0", "test", 1, {S, P, X, G}, {0, 1, 2}, 1};
+    const routing::Route via{{P, S, R, Y, G}, {4, 5, 6, 7}, 16};
+    std::array held{ProtectedRoute{"B", "B/s0", "test", 1, {X, E}, {3}}, route("C", Y)};
+    const DetourOrder order{1, 1};
+    DetourObservation state{.fresh = true, .progress = ForecastProgress{0, 1.0, 351},
+                            .moving_order = order, .confirmed_exit_edges = 1};
+    DetourTiming timing{planner, [&](const auto& peer) {
+        return peer.robot == "B" ? state : DetourObservation{};
+    }, {}};
+    std::optional<DetourReview> review;
+    const auto waiting = [&](bool safe = true) {
+        return FixedRouteGate::wait_before_detour(base, wanted, via, 2, held, timing, review,
+                                                  [&](auto) { return safe; }) != nullptr;
+    };
+    REQUIRE(waiting());
+    REQUIRE(review);
+    const auto deadline = review->until;
+    REQUIRE(deadline == timing.tick + 5851ms);
+    // На стенде в 12:30:13.404 движение закончилось, но lastNodeId ещё X.
+    timing.tick += 4935ms;
+    state = {.confirmed_exit_edges = 1, .arrival = DetourObservation::Arrival{4935, order}};
+    SECTION("arrival with or without a separate stop") {
+        if (GENERATE(false, true)) CHECK(waiting());
+        // Через 101 мс пришёл узел E. До снятия резерва X ещё занят.
+        timing.tick += 101ms;
+        state.arrival->state_at_ms += 101;
+        REQUIRE(waiting());
+        CHECK(review->until == deadline);
+        held[0].reached = 1;
+        CHECK_FALSE(waiting());
+    }
+    SECTION("the last State cannot create or renew a wait") {
+        REQUIRE(waiting());
+        timing.tick = deadline;
+        CHECK_FALSE(waiting());
+        review.reset();
+        CHECK_FALSE(waiting());
+    }
+    SECTION("a real pause or stale order does not imply arrival") {
+        state.arrival.reset();
+        CHECK_FALSE(waiting());
+        state.arrival = DetourObservation::Arrival{4935, {1, 0}};
+        CHECK_FALSE(waiting());
+    }
+    SECTION("only an exit from X counts") {
+        held[0].nodes = {P, X};
+        held[0].edges = {1};
+        CHECK_FALSE(waiting());
+    }
+    SECTION("conditions change while the exit is pending") {
+        CHECK_FALSE(waiting(false));
+        held[1] = route("C", Z);
+        CHECK_FALSE(waiting());
+    }
+}

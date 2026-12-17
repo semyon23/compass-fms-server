@@ -3609,3 +3609,157 @@ TEST_CASE("v10 distinguishes a nearby exit from an occupied access", "[near-poin
         if (far) CHECK(near->seconds < far->seconds);
     }
 }
+
+TEST_CASE("A blocked detour can wait for the other branch to open", "[blocked-detour][decision-replay]") {
+    const auto run = GENERATE("prev", "gpu");
+    CAPTURE(run);
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_blocked_detour.json");
+    const auto saved = json::parse(input);
+    const auto& sample = saved.at(run);
+    const auto& frame = sample.at("frame");
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    const TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    // Воспроизводим старый выбор и фактическую длину первой выдачи.
+    const auto chosen = replay_frame(graph, router, planner, frame);
+    REQUIRE(chosen.detour);
+    const auto& via = *chosen.detour;
+    const auto grant = frame.at("window_edges").get<std::size_t>();
+    const auto wanted = frame.at("wanted").get<ProtectedRoute>();
+    auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    const auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto own = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    REQUIRE(own != held.end());
+    const auto here = *own;
+    if (sample.contains("winner")) {
+        // №11 получила участок между расчётом объезда №9 и его выдачей.
+        const auto winner = sample.at("winner").get<ProtectedRoute>();
+        const auto lead = std::ranges::find(held, winner.robot, &ProtectedRoute::robot);
+        REQUIRE(lead != held.end());
+        *lead = winner;
+    }
+    const auto open = [](auto) { return true; };
+    REQUIRE(FixedRouteGate{}.detour_approach_clear(graph, fleet, held, here, via, grant, open));
+    // В старом кадре gate не запрашивал наблюдение. Восстанавливаем его из MQTT State.
+    const auto& s = sample.at("observed");
+    const auto found = std::ranges::find(held, s.at("robot").get<std::string>(), &ProtectedRoute::robot);
+    REQUIRE(found != held.end());
+    const auto& peer = *found;
+    REQUIRE(graph.nodes[peer.nodes[peer.reached]].id == s.at("node").get<std::string>());
+    DetourObservation motion{.fresh = true, .moving_order = DetourOrder{graph.version, s.at("revision")},
+                             .confirmed_exit_edges = s.at("confirmed")};
+    motion.progress = planner.forecast.progress_at(graph, std::span(peer.edges).first(peer.reached + 1),
+        peer.reached, {DetourTiming::now - s.at("age").get<Time>(), s.at("x"), s.at("y"), s.at("theta")}, 0.5);
+    REQUIRE(motion.progress);
+    motion.progress->confirmed_edges = motion.confirmed_exit_edges;
+    DetourObservation ahead;
+    DetourTiming timing{planner, [&](const auto& r) {
+        return r.robot == peer.robot ? motion : ahead;
+    }, {}};
+    std::optional<DetourReview> review;
+    TrafficPassages claims;
+    std::vector<ParkingContinuation> exits;
+    for (const auto& move : sample.at("moves")) {
+        const auto& id = move.at("robot").get_ref<const std::string&>();
+        const auto other = std::ranges::find(held, id, &ProtectedRoute::robot);
+        REQUIRE(other != held.end());
+        const auto goal = graph.node_index.at(move.at("tail").back().get<std::string>());
+        if (other->nodes.back() != goal) exits.push_back({other->nodes.back(), goal});
+        for (const auto& node : move.at("tail"))
+            claims.add(here.map, node.get_ref<const std::string&>(), id, TrafficPassages::Part::UnreleasedTail);
+    }
+    const auto safe = [&](auto node) {
+        return claims.can_wait(here.map, graph.nodes[node].id, here.robot) &&
+               !parking_blocks_exit(router, node, {}, exits);
+    };
+    const auto pause = [&] {
+        return FixedRouteGate::wait_before_detour(here, wanted, via, grant, held, timing, review, safe);
+    };
+    // Проверяем отказы до первого ожидания и возвращаем исходный State.
+    {
+        const auto initial = motion;
+        motion.fresh = false;
+        CHECK_FALSE(pause());
+        motion.fresh = true;
+        ++motion.moving_order->map_version;
+        CHECK_FALSE(pause());
+        --motion.moving_order->map_version;
+        motion.confirmed_exit_edges = 0;
+        CHECK_FALSE(pause());
+        motion = initial;
+    }
+    REQUIRE(pause() == &peer);
+    REQUIRE(review);
+    const auto deadline = review->until;
+    SECTION("Repeated states cannot renew the deadline") {
+        timing.tick += std::chrono::milliseconds(200);
+        REQUIRE(pause());
+        CHECK(review->until == deadline);
+        timing.tick = deadline;
+        CHECK_FALSE(pause());
+    }
+    SECTION("A new claim or a stopped peer cancels the wait") {
+        motion.moving_order.reset();
+        CHECK_FALSE(pause());
+        motion.moving_order = DetourOrder{graph.version, s.at("revision")};
+        claims.add(here.map, graph.nodes[here.nodes.back()].id, "third", TrafficPassages::Part::UnreleasedTail);
+        CHECK_FALSE(pause());
+    }
+    SECTION("A free or quickly clearing detour remains available") {
+        const std::array only{here, peer};
+        CHECK_FALSE(FixedRouteGate::wait_before_detour(here, wanted, via, grant, only, timing, review, open));
+        // Сосед уходит с ветки до нашего подъезда. Одного резерва для ожидания мало.
+        REQUIRE(via.edges.size() > 4);
+        ProtectedRoute other{"other", "other/s0", here.map, here.version,
+                             {via.nodes[4], via.nodes[5]}, {via.edges[4]}};
+        const std::array busy{here, peer, other};
+        REQUIRE(FixedRouteGate::wait_before_detour(here, wanted, via, grant, busy, timing, review, open));
+        ahead = {.fresh = true, .moving_order = DetourOrder{graph.version, 1}, .confirmed_exit_edges = 1};
+        CHECK_FALSE(FixedRouteGate::wait_before_detour(here, wanted, via, grant, busy, timing, review, open));
+    }
+    SECTION("Do not delay a useful approach or an already released movement") {
+        auto moving = here;
+        --moving.reached;
+        CHECK_FALSE(FixedRouteGate::wait_before_detour(moving, wanted, via, grant, held, timing, review, open));
+        CHECK_FALSE(FixedRouteGate::wait_before_detour(here, wanted, via, via.edges.size(), held, timing, review, open));
+        auto common = here;
+        common.nodes.insert(common.nodes.end(), via.nodes.begin() + 1, via.nodes.end());
+        common.edges.insert(common.edges.end(), via.edges.begin(), via.edges.end());
+        CHECK_FALSE(FixedRouteGate::wait_before_detour(here, common, via, grant, held, timing, review, open));
+    }
+    SECTION("Keep the reservation until the peer actually clears the branch") {
+        // Меняем только положение №9. Все чужие резервы берём из реальных кадров.
+        for (const auto* key : {"before", "after"}) {
+            const auto& snapshot = sample.at(key);
+            auto routes = snapshot.at("held").get<std::vector<ProtectedRoute>>();
+            auto robots = snapshot.at("occupants").get<std::vector<TrafficOccupant>>();
+            const auto replace = [&](auto& list, const auto& value) {
+                const auto it = std::ranges::find(list, here.robot, [](const auto& r) { return r.robot; });
+                REQUIRE(it != list.end());
+                *it = value;
+            };
+            const auto position = std::ranges::find(fleet, here.robot, &TrafficOccupant::robot);
+            REQUIRE(position != fleet.end());
+            replace(routes, here);
+            replace(robots, *position);
+            auto first = here;
+            first.nodes.push_back(wanted.nodes[here.nodes.size()]);
+            first.edges.push_back(wanted.edges[here.edges.size()]);
+            const bool after = std::string_view(key) == "after";
+            CHECK(FixedRouteGate{}.check(graph, robots, routes, first).granted == after);
+            timing.tick = Clock::time_point{} + std::chrono::milliseconds(snapshot.at("ms").get<Time>());
+            motion.fresh = false;
+            motion.progress.reset();
+            const auto* pending = FixedRouteGate::wait_before_detour(here, wanted, via, grant, routes, timing, review, open);
+            CHECK((pending == nullptr) == after);
+            if (!after) continue;
+            CHECK(timing.tick < deadline);
+            const auto next = FixedRouteGate{}.plan_extension(graph, robots, routes, wanted, open, &router,
+                &timing, false, &planner.grant_window, false, {}, true, false, true);
+            REQUIRE(next.granted);
+            REQUIRE(next.detour);
+            CHECK(next.detour->nodes[1] == first.nodes.back());
+        }
+    }
+}
