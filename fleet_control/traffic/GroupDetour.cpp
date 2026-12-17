@@ -1,0 +1,254 @@
+#include "traffic/GroupDetour.hpp"
+#include "traffic/GroupPassage.hpp"
+
+namespace traffic {
+namespace {
+using Path = std::span<const std::uint32_t>;
+constexpr auto horizon = GrantWindow::intersection_lookahead;
+constexpr Time margin = DetourTiming::limits.release_margin;
+
+// Конец встречного участка в каждом из двух путей. Совпадения узла мало.
+std::pair<std::size_t, std::size_t> overlap(Path a, Path b, GrantWindow::PassageEdges* touched = nullptr,
+                                            GrantWindow::PassageEdges* reverse = nullptr) {
+    std::size_t i_end = 0, j_end = 0;
+    for (std::size_t i = 1; i < a.size(); ++i)
+        for (std::size_t j = 1; j < b.size(); ++j)
+            if (a[i - 1] == b[j] && a[i] == b[j - 1]) {
+                if (touched) touched->set(i - 1).set(i);
+                if (reverse) reverse->set(j - 1);
+                i_end = i;
+                j_end = std::max(j_end, j);
+            }
+    return {i_end, j_end};
+}
+} // namespace
+
+void GroupTurn::Cost::add(Time drive, Time delay) {
+    finish = std::max(finish, drive + std::min(delay, kForever - drive));
+    wait += std::min(delay, kForever - wait);
+}
+
+bool GroupTurn::Cost::beats(Cost other) const {
+    // При близких финишах сравниваем суммарный простой.
+    return other.finish - finish > passage_tie ||
+        (finish - other.finish <= passage_tie && other.wait - wait > passage_tie);
+}
+
+std::optional<GroupTurn> group_detour(
+    const GrantWindow& window, const ReadyPassage& self, const routing::Route& via,
+    std::size_t grant, const ProtectedRoute& leader, const DetourObservation& motion,
+    std::span<const ReadyPassage> peers, GroupTurn::Clock::time_point now,
+    const FixedRouteGate::CanWait& safe) {
+    const auto& a = self.path;
+    const auto valid = [&](const ProtectedRoute& p) {
+        return p.map == a.map && p.version == a.version && p.nodes.size() == p.edges.size() + 1 &&
+               p.reached < p.edges.size();
+    };
+    if (!valid(a) || !valid(leader) || !motion.fresh || !motion.moving_order ||
+        motion.moving_order->map_version != a.version || peers.empty() ||
+        !grant || grant > horizon || grant > via.edges.size() || via.nodes.size() != via.edges.size() + 1 ||
+        via.nodes.front() != a.nodes[a.reached] || via.nodes.back() != a.nodes.back()) return {};
+
+    const auto drive = [&](Path edges) { return window.remaining_time(edges, {0, 1.0}); };
+    const auto edges = Path(a.edges).subspan(a.reached);
+    const auto path = Path(a.nodes).subspan(a.reached, 1 + std::min(horizon, edges.size()));
+    const auto around = Path(via.nodes).first(grant + 1);
+    const auto straight = drive(edges), detour = drive(via.edges);
+    if (detour == kForever || detour <= straight) return {};
+    const auto budget = std::min(detour - straight, GroupTurn::max_wait);
+
+    // Учитываем только подтверждённую часть base. Лидер должен выйти
+    // за последний общий узел, не заезжая на занятую нами точку.
+    GrantWindow::PassageEdges touched;
+    auto leave = leader.reached;
+    std::size_t last = 0;
+    for (auto i = leader.reached; i < leader.nodes.size(); ++i) {
+        const auto pos = std::ranges::find(path, leader.nodes[i]);
+        if (pos == path.begin()) return {};
+        if (pos == path.end()) continue;
+        const auto index = static_cast<std::size_t>(pos - path.begin());
+        touched.set(index);
+        last = std::max(last, index);
+        leave = i + 1;
+    }
+    const auto count = leave - leader.reached;
+    if (!last || leave >= leader.nodes.size() || count > motion.confirmed_exit_edges) return {};
+    const auto travel = drive(Path(leader.edges).subspan(leader.reached, count));
+    if (travel >= budget - margin) return {};
+    const auto release = travel + margin;
+    if (release <= DetourTiming::max_exit_wait) return {}; // Обычное короткое ожидание.
+
+    GroupTurn turn;
+    turn.detour.add(detour, 0);
+    turn.direct.add(straight, release);
+    // Считаем время до первого узла ПОСЛЕ конфликта. Для проезда
+    // встречных первыми проверяем оптимистичный вариант, без очереди за лидером.
+    struct Bid { Time drive, clear; bool can_pass; };
+    std::vector<Bid> bids;
+    Time after_peers = release;
+    bool queue_on_detour = false;
+    const auto clear = [&](Path route, std::size_t end) {
+        if (!end) return Time{};
+        const auto ms = drive(route.first(end + 1));
+        return ms + std::min(margin, kForever - ms);
+    };
+    for (const auto& peer : peers) {
+        const auto& b = peer.path;
+        if (!valid(b) || b.robot == a.robot || b.robot == leader.robot) return {};
+        const auto tail = Path(b.edges).subspan(b.reached);
+        const auto nodes = Path(b.nodes).subspan(b.reached, 1 + std::min(horizon, tail.size()));
+        const auto [end, back] = overlap(path, nodes, &touched);
+        const auto via_end = overlap(around, nodes).first;
+        if (!end && !via_end) continue;
+        if (end + 1 >= path.size() || via_end >= grant || peer.rank.score > self.rank.score) return {};
+        const auto through = clear(edges, end), around_time = clear(via.edges, via_end);
+        const auto duration = drive(tail);
+        if (through >= kForever - release || duration == kForever) return {};
+        turn.detour.add(duration, around_time);
+        turn.direct.add(duration, end ? release + through : 0);
+        turn.participants.push_back(b.key);
+        last = std::max(last, end);
+        queue_on_detour |= around_time > through;
+        // Тот, кому нужна наша стартовая точка, первым проехать не может.
+        const bool can_pass = end && !via_end && !std::ranges::contains(nodes, path.front());
+        if (can_pass) {
+            if (back >= tail.size()) return {};
+            turn.yielding.push_back(b.key);
+            after_peers = std::max(after_peers, clear(tail, back));
+        }
+        bids.push_back({duration, through, can_pass});
+    }
+    if (!queue_on_detour || turn.yielding.empty()) return {};
+    turn.peers_first.add(straight, after_peers);
+    for (const auto& bid : bids)
+        turn.peers_first.add(bid.drive, bid.can_pass || !bid.clear ? 0 :
+            after_peers + std::min(bid.clear, kForever - after_peers));
+    const bool peers_first = after_peers < budget && !turn.direct.beats(turn.peers_first);
+    const auto best = peers_first ? turn.peers_first : turn.direct;
+    if (!best.beats(turn.detour)) return {};
+
+    // Не склеиваем два разных перекрёстка в одну длинную base.
+    for (std::size_t i = 0; i < last; ++i) {
+        if (!touched[i + 1]) return {};
+        turn.shared.set(i);
+    }
+    const auto exit = window.shared_exit(path, path.size() - 1, turn.shared,
+        [&](auto i) { return safe(path[i]); });
+    if (!exit) return {};
+    turn.route = a;
+    turn.route.nodes.resize(a.reached + exit + 1);
+    turn.route.edges.resize(a.reached + exit);
+    if (peers_first) {
+        // Запоминаем конкретную заявку и её выход. Порядок обхода роботов не важен.
+        const ReadyPassage* first = nullptr;
+        for (const auto& candidate : peers) {
+            if (!std::ranges::contains(turn.yielding, candidate.path.key)) continue;
+            if (first && (candidate.rank < first->rank ||
+                (candidate.rank == first->rank && candidate.path.key >= first->path.key))) continue;
+            const auto& b = candidate.path;
+            const auto nodes = Path(b.nodes).subspan(b.reached, 1 + std::min(horizon, b.edges.size() - b.reached));
+            GrantWindow::PassageEdges reverse;
+            const auto back = overlap(path, nodes, nullptr, &reverse).second;
+            const auto end = window.shared_exit(nodes, nodes.size() - 1, reverse, [&](auto i) {
+                return i > back && !std::ranges::contains(path, nodes[i]);
+            });
+            if (!end) continue;
+            first = &candidate;
+            turn.peer = b;
+            turn.peer->nodes.resize(b.reached + end + 1);
+            turn.peer->edges.resize(b.reached + end);
+            turn.shared = reverse;
+        }
+        if (!turn.peer) return {};
+        // Лидер мог уже освободить прямой путь, но ещё занимать выезд встречного.
+        const auto crossing = Path(turn.peer->nodes).subspan(turn.peer->reached);
+        for (auto i = leave; i < leader.nodes.size(); ++i)
+            if (std::ranges::contains(crossing, leader.nodes[i])) leave = i + 1;
+        const auto needed = leave - leader.reached;
+        if (leave >= leader.nodes.size() || needed > motion.confirmed_exit_edges ||
+            drive(Path(leader.edges).subspan(leader.reached, needed)) >= budget - margin) return {};
+    }
+    // Завершение лидера возможно при любом выбранном порядке проезда.
+    turn.terminal_exit = leader.terminal_parking && leave + 1 == leader.nodes.size();
+    turn.leader = leader.robot;
+    turn.key = leader.key;
+    turn.leave = leave;
+    turn.exit_node = leader.nodes[leave];
+    turn.revision = motion.moving_order->revision;
+    turn.until = now + std::chrono::milliseconds(budget);
+    return turn;
+}
+GroupTurn::Next GroupTurn::review(const Graph& graph, std::span<const TrafficOccupant> fleet,
+    std::span<const ProtectedRoute> bases, const DetourObservation& motion, Clock::time_point now) const {
+    // У обоих участников должна остаться прежняя подтверждённая граница.
+    const auto at_boundary = [&](const ProtectedRoute& path) {
+        const auto base = std::ranges::find(bases, path.robot, &ProtectedRoute::robot);
+        return base != bases.end() && base->key == path.key && base->map == path.map &&
+            base->version == path.version && base->reached == path.reached &&
+            base->edges.size() == path.reached && base->nodes.size() == path.reached + 1 &&
+            std::ranges::mismatch(base->nodes, path.nodes).in1 == base->nodes.end() &&
+            std::ranges::mismatch(base->edges, path.edges).in1 == base->edges.end();
+    };
+    const auto front = std::ranges::find(bases, leader, &ProtectedRoute::robot);
+    if (!active || now >= until || route.map != graph.map_id || route.version != graph.version ||
+        !at_boundary(route) || (peer && !at_boundary(*peer))) return Next::Replan;
+    const FixedRouteGate gate;
+    const auto clear = [&](const auto& robots, const auto& held) {
+        return gate.check(graph, robots, held, route).granted &&
+            (!peer || gate.check(graph, robots, held, *peer).granted);
+    };
+    // У завершённой миссии резерв заменяется реальной стоянкой лидера.
+    // Само исчезновение записи ничего не подтверждает.
+    const auto idle_at_exit = [&] {
+        const auto r = std::ranges::find(fleet, leader, &TrafficOccupant::robot);
+        return terminal_exit && r != fleet.end() && r->map == route.map &&
+            r->stationary && r->node == graph.nodes[exit_node].id;
+    };
+    if (front == bases.end())
+        return idle_at_exit() && clear(fleet, bases) ? Next::Grant : Next::Replan;
+    if (front->key != key || front->map != route.map || front->version != route.version ||
+        leave >= front->nodes.size() ||
+        front->nodes[leave] != exit_node) return Next::Replan;
+
+    // Выезд уже принят control. Только здесь проверяем настоящую выдачу.
+    if (front->reached >= leave)
+        return clear(fleet, bases) ? Next::Grant : Next::Replan;
+    // Последнее ребро остаётся в резерве до закрытия миссии. Только ждём.
+    if (terminal_exit && front->reached + 1 == leave && (idle_at_exit() ||
+        (motion.arrival && motion.arrival->order.map_version == route.version &&
+         motion.arrival->order.revision >= revision))) return Next::Hold;
+    if (!motion.moving_order || motion.moving_order->map_version != route.version ||
+        motion.moving_order->revision < revision) return Next::Replan;
+    if (motion.confirmed_exit_edges < leave - front->reached) {
+        // State уже впереди, а индекс резерва ещё не обновлён. Можно только ждать.
+        const auto r = std::ranges::find(fleet, leader, &TrafficOccupant::robot);
+        if (r == fleet.end() || !r->pose || r->pose->sequence / 2 <= front->reached ||
+            motion.confirmed_exit_edges) return Next::Replan;
+    }
+
+    // Проверяем на копии, останется ли путь свободным после выезда лидера.
+    // Остальные роботы, их габариты и все последующие резервы сохранены.
+    std::vector<ProtectedRoute> future(bases.begin(), bases.end());
+    std::vector<TrafficOccupant> robots(fleet.begin(), fleet.end());
+    auto& base = future[front - bases.begin()];
+    base.nodes.erase(base.nodes.begin(), base.nodes.begin() + leave);
+    base.edges.erase(base.edges.begin(), base.edges.begin() + leave);
+    base.reached = 0;
+    for (auto& robot : robots) if (robot.robot == leader) {
+        robot.pose.reset();
+        robot.node = graph.nodes[exit_node].id;
+    }
+    return clear(robots, future) ? Next::Hold : Next::Replan;
+}
+
+GroupTurn::Next GroupTurn::advance(const Graph& graph, std::span<const TrafficOccupant> fleet,
+    std::span<const ProtectedRoute> bases, const DetourObservation& motion, Clock::time_point now,
+    const Submit& submit) {
+    auto next = review(graph, fleet, bases, motion, now);
+    // При временном отказе резерв не установлен. Повторяем проверку до исходного срока.
+    if (next == Next::Grant && !submit(first(), shared)) next = Next::Hold;
+    active = next == Next::Hold;
+    return next;
+}
+
+} // namespace traffic

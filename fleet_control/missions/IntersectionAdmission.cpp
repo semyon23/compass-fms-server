@@ -107,8 +107,20 @@ bool MissionRunner::at_opposing_entry(const OpposingRequests& requests, const Mi
     return false;
 }
 
+// Для основного маршрута и всех встречных используем одинаковую границу base.
+traffic::ProtectedRoute MissionRunner::requested_path(
+    const Graph& graph, const GrantCandidate& c, const traffic::ProtectedRoute& base) {
+    auto path = base;
+    for (auto i = base.nodes.size(); i < c.plan->routes[c.step].size(); ++i) {
+        path.nodes.push_back(graph.node_index.at(c.plan->routes[c.step][i]));
+        path.edges.push_back(graph.edge_index.at(c.plan->edges[c.step][i - 1]));
+    }
+    return path;
+}
+
 bool MissionRunner::has_ready_opposing(const Graph& graph, const Mission& mission, const OpposingRequests& requests,
-                                       std::span<const std::uint32_t> path, std::int64_t now) const {
+                                       std::span<const std::uint32_t> path, std::int64_t now,
+                                       std::vector<traffic::ReadyPassage>* group) const {
     // Используем индекс выдачи и тот же горизонт проезда. Встречное ребро
     // должно быть одним из первых двух от уже достигнутой границы соседа.
     for (std::size_t i = 0; i + 1 < path.size() && i < traffic::GrantWindow::intersection_lookahead; ++i) {
@@ -134,10 +146,15 @@ bool MissionRunner::has_ready_opposing(const Graph& graph, const Mission& missio
             const auto sample = google::protobuf::util::TimeUtil::TimestampToMilliseconds(robot->last_state_at());
             // Подтверждённая остановка действует в пределах штатного интервала state.
             if (sample <= now && now - sample <= traffic::DetourTiming::state_interval &&
-                stopped_for_passage(other, *peer.plan, peer.step, graph, base, *robot)) return true;
+                stopped_for_passage(other, *peer.plan, peer.step, graph, base, *robot)) {
+                if (!group) return true;
+                // Один встречный робот может входить в оба пути и занимать несколько рёбер.
+                if (std::ranges::none_of(*group, [&](const auto& p) { return p.path.robot == base.robot; }))
+                    group->push_back({requested_path(graph, peer, base), peer.rank});
+            }
         }
     }
-    return false;
+    return group && !group->empty();
 }
 
 std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(

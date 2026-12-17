@@ -31,6 +31,7 @@
 #include "services/Services.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "traffic/FixedRouteGate.hpp"
+#include "traffic/GroupDetour.hpp"
 #include "traffic/AssignmentTraffic.hpp"
 #include "traffic/GrantWait.hpp"
 #include "traffic/ForkReview.hpp"
@@ -134,6 +135,7 @@ public:
 
 private:
     bool traffic_ready(std::string_view planning_mission) const;
+    bool traffic_inputs_ready(std::string_view planning_mission) const;
     using StreamRPC = agrpc::ClientRPC<&fms::dispatch::v1::FleetDispatch::Stub::PrepareAsyncStreamMissionStatus>;
 
     // Маршрут отправленной миссии
@@ -284,7 +286,10 @@ private:
     static bool at_opposing_entry(const OpposingRequests& requests, const Mission& mission,
                                   std::span<const std::string> path);
     bool has_ready_opposing(const Graph& graph, const Mission& mission, const OpposingRequests& requests,
-                            std::span<const std::uint32_t> path, std::int64_t now) const;
+                            std::span<const std::uint32_t> path, std::int64_t now,
+                            std::vector<traffic::ReadyPassage>* group = nullptr) const;
+    static traffic::ProtectedRoute requested_path(const Graph&, const GrantCandidate&,
+                                                  const traffic::ProtectedRoute&);
     struct GroupPassage {
         bool first;
         std::size_t edge_limit;
@@ -438,6 +443,7 @@ private:
     std::map<std::string, traffic::ProtectedRoute> traffic_routes_;
     std::map<std::string, std::string> traffic_wait_reason_;
     std::map<std::string, traffic::DetourWait> detour_waits_;
+    std::set<std::string> group_holds_; // Запрет вторичной выдачи в этом проходе.
     std::map<std::string, std::chrono::steady_clock::time_point> detour_state_deadlines_;
     std::map<std::string, Mission> drop_documents_;
     std::map<std::string, std::chrono::steady_clock::time_point> drop_lookup_due_;

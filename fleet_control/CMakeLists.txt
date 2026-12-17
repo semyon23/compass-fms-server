@@ -48,6 +48,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/BasePlanner.cpp
         missions/ExtensionCommand.cpp
         traffic/FixedRouteGate.cpp
+        traffic/GroupDetour.cpp
         traffic/PointPassage.cpp
         traffic/ParkingExit.cpp
         traffic/TransitYield.cpp
@@ -123,6 +124,7 @@ if(FMS_BUILD_TESTS)
             traffic/BasePlanner.cpp
             missions/ExtensionCommand.cpp
             traffic/FixedRouteGate.cpp
+            traffic/GroupDetour.cpp
             traffic/PointPassage.cpp
             traffic/Deadlock.cpp
             traffic/ParkingExit.cpp

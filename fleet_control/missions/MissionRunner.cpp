@@ -8,6 +8,7 @@
 #include "traffic/GroupPassage.hpp"
 #include "missions/DecisionCapture.hpp"
 #include "missions/ExitConfirmation.hpp"
+#include "missions/GroupTurnPause.hpp"
 #include "env_config.hpp"
 #include "traffic/IntersectionRequests.hpp"
 #include "traffic/SideExit.hpp"
@@ -1484,6 +1485,7 @@ bool MissionRunner::queue_extension(
     if (!planner || base.nodes.empty() || base.reached >= base.nodes.size() ||
         reserved.nodes.size() <= base.nodes.size()) return false;
     const auto scope = decision.kind == traffic::GrantKind::Recovery;
+    if (!scope && group_holds_.contains(mission->id)) return false;
     const bool transit_departure = mission->transit_yield && base.edges.empty();
     if (transit_departure) {
         // Служебный выезд резервируем до стоянки. Усечение здесь снова
@@ -2231,9 +2233,12 @@ bool MissionRunner::traffic_ready() const {
 }
 
 bool MissionRunner::traffic_ready(std::string_view planning_mission) const {
+    return checkpoint_jobs_.empty() && traffic_inputs_ready(planning_mission);
+}
+
+bool MissionRunner::traffic_inputs_ready(std::string_view planning_mission) const {
     if (!journal_loaded_ ||
         traffic_fault_ ||
-        !checkpoint_jobs_.empty() ||
         !traffic_availability_ ||
         !traffic_snapshot_ ||
         !maps_.loaded() ||
@@ -2432,6 +2437,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
     traffic::replay::DecisionCapture capture(env_or("FMS_TRAFFIC_REPLAY_MISSIONS", ""));
     using Exit = traffic::ExitConfirmation;
     std::map<std::string, Exit> confirmations;
+    std::map<std::string, traffic::GroupTurn> turns;
     std::map<std::string, traffic::JointBoundary> deferred;
     std::map<std::string, traffic::JointApproach> approaches;
     while (!stopped_) {
@@ -2454,14 +2460,36 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             std::erase_if(traffic_wait_reason_, no_longer_running);
             std::erase_if(detour_waits_, no_longer_running);
             std::erase_if(confirmations, no_longer_running);
+            std::erase_if(turns, no_longer_running);
+            group_holds_.clear();
             std::erase_if(deferred, no_longer_running);
             auto previous = std::exchange(approaches, {});
             std::set<std::string> postponed;
+            const auto now = now_ms();
+            const auto healthy = [&](const std::string& id) {
+                const auto* r = traffic_availability_->live_status(id, mission_stream_instance_);
+                if (!r || r->paused() || r->safety().field_violation() ||
+                    r->safety().emergency_stop() != fms1::EMERGENCY_STOP_NONE) return false;
+                const auto at = millis(r->last_state_at());
+                return at && *at <= now && now - *at <= traffic::DetourTiming::state_interval &&
+                    std::ranges::none_of(r->errors(), [](const auto& error) {
+                        return error.level() == fms1::ERROR_LEVEL_CRITICAL || error.level() == fms1::ERROR_LEVEL_FATAL;
+                    });
+            };
             if (!traffic_ready()) {
                 confirmations.clear();
+                const traffic::GroupTurnPause pause{waiting_plans_, traffic_routes_, mission_stream_epoch_,
+                                                    traffic::GrantClock::now()};
+                const auto held_keys = pause.hold(turns,
+                    !turns.empty() && !checkpoint_jobs_.empty() && traffic_inputs_ready({}) && uncertain_.empty(),
+                    checkpoint_jobs_, [&](const auto& id) { return journal_attempt(id); }, healthy);
                 for (auto& [mission_id, plan] : plans_) plan.grant_block.reset();
-                for (const auto* mission : active)
+                for (const auto* mission : active) {
+                    // Адресное восстановление не должно выдать base в обход очереди.
+                    const auto base = traffic_routes_.find(mission->robot_id);
+                    if (base != traffic_routes_.end() && held_keys.contains(base->second.key)) continue;
                     if (queue_recovery_extension(*mission)) break;
+                }
                 continue;
             }
 
@@ -2528,7 +2556,6 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             std::vector<GrantCandidate> ordered;
             ordered.reserve(active.size());
             const auto tick = traffic::GrantWait::Clock::now();
-            const auto now = now_ms();
             const auto watch_state = [&](const std::string& robot, Exit::Clock::time_point until) {
                 const auto [it, fresh] = detour_state_deadlines_.try_emplace(robot, until);
                 if (!fresh) it->second = std::min(it->second, until);
@@ -2673,6 +2700,111 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 bool can_replace_tail;
                 bool opposing_stop = false;
             };
+            // Истёкший срок помним до смены шага или границы, чтобы не завести новый таймер.
+            std::erase_if(turns, [&](const auto& entry) {
+                const auto& route = entry.second.route;
+                const auto owner = traffic_routes_.find(route.robot);
+                return owner == traffic_routes_.end() || owner->second.key != route.key ||
+                    owner->second.edges.size() != route.reached;
+            });
+            // Проверяем выбранный порядок до обхода заявок. Иначе встречный
+            // успеет получить участок в том же цикле, в котором лидер вышел.
+            using Turn = traffic::GroupTurn;
+            const auto follow_turn = [&](const GrantCandidate& c, Turn& turn) {
+                const auto& m = *c.mission;
+                const auto* graph = maps_.find(m.map_id);
+                const auto* planner = maps_.timed_detour(m.map_id);
+                const auto lead = traffic_routes_.find(turn.leader);
+                if (!graph || !planner || turn.epoch != mission_stream_epoch_ ||
+                    postponed.contains(m.id) || extensions_.contains(m.id) || confirmations.contains(m.id) ||
+                    !healthy(m.robot_id) || !healthy(turn.leader) ||
+                    !at_tail_boundary(m, *c.plan, c.step, *graph)) return false;
+                const auto& owner = traffic_routes_.at(m.robot_id);
+                if (owner.key != turn.route.key || owner.reached != turn.route.reached) return false;
+                const auto observed = lead == traffic_routes_.end() ? traffic::DetourObservation{} :
+                    detour_observation(*graph, lead->second, planner->forecast, now);
+                if (!passages) passages.emplace(traffic_passages(active));
+                const auto valid = [&](const GrantCandidate& entry, const traffic::ProtectedRoute& path) {
+                    const auto& job = *entry.mission;
+                    const auto& base = traffic_routes_.at(job.robot_id);
+                    if (base.key != path.key || base.robot != path.robot || base.reached != path.reached ||
+                        base.edges.size() != path.reached || entry.plan->traffic_version != path.version) return false;
+                    // Сверяем только выдаваемый отрезок, не копируем весь оставшийся маршрут.
+                    const auto& nodes = entry.plan->routes[entry.step];
+                    const auto& edges = entry.plan->edges[entry.step];
+                    if (nodes.size() < path.nodes.size() || edges.size() < path.edges.size()) return false;
+                    for (auto i = path.reached; i < path.edges.size(); ++i)
+                        if (graph->edges.at(path.edges[i]).id != edges[i] ||
+                            graph->nodes.at(path.nodes[i + 1]).id != nodes[i + 1]) return false;
+                    const auto stop = path.nodes.back();
+                    return passages->can_wait(job.map_id, graph->nodes[stop].id, job.robot_id) &&
+                        stop_admitted(job, *entry.plan, entry.step, stop,
+                                      reaches_step_end(*entry.plan, entry.step, path), false);
+                };
+                if (!valid(c, turn.route)) return false;
+
+                // Не удерживаем сменившуюся миссию или уже выехавшего робота.
+                std::vector<const GrantCandidate*> behind;
+                const GrantCandidate* first = &c;
+                for (const auto& key : turn.yielding) {
+                    const auto peer = std::ranges::find_if(ordered, [&](const auto& p) {
+                        return traffic_routes_.at(p.mission->robot_id).key == key;
+                    });
+                    if (peer == ordered.end() || extensions_.contains(peer->mission->id) ||
+                        postponed.contains(peer->mission->id) || confirmations.contains(peer->mission->id) ||
+                        !healthy(peer->mission->robot_id) ||
+                        !confirmed_boundary(*peer->mission, *peer->plan, peer->step, *graph)) return false;
+                    if (turn.peer && key == turn.peer->key) first = &*peer;
+                    behind.push_back(&*peer);
+                }
+                if (turn.peer && (first == &c || first->mission->transit_yield || !valid(*first, *turn.peer)))
+                    return false;
+                // Если у любого въезда появился новый встречный, пересчитываем группу.
+                std::vector<traffic::ReadyPassage> ready;
+                has_ready_opposing(*graph, m, opposing, std::span(turn.route.nodes).subspan(owner.reached),
+                                   now, &ready);
+                if (turn.peer)
+                    has_ready_opposing(*graph, *first->mission, opposing,
+                        std::span(turn.peer->nodes).subspan(turn.peer->reached), now, &ready);
+                if (std::ranges::any_of(ready, [&](const auto& p) {
+                    return p.path.key != owner.key && !std::ranges::contains(turn.participants, p.path.key);
+                })) return false;
+                // Заявка, ревизия, маршрут и запись резерва относятся к одному победителю.
+                const auto submit = [&](const auto& route, const auto& shared) {
+                    const auto& winner = *first->mission;
+                    const auto decision = traffic::grant_decision(traffic::GrantKind::Extension,
+                        traffic::GrantClock::now(), first->rank.wait_ms, first->step_attempt, first->plan->grant_block.sample());
+                    dpv1::ExtendMissionRequest request;
+                    request.set_mission_id(winner.id);
+                    request.set_move_node_id(std::format("s{}", first->step));
+                    request.set_revision(first->plan->progress[first->step].revision() + 1);
+                    request.set_released_nodes(static_cast<std::uint32_t>(route.nodes.size()));
+                    if (!queue_extension(std::move(request), route, decision, shared)) return false;
+                    update_held(*first);
+                    detour_waits_.erase(winner.id);
+                    spdlog::info("[traffic] group direct: {} to {} after {}", winner.id,
+                                 graph->nodes[route.nodes.back()].id, turn.key);
+                    return true;
+                };
+                if (turn.advance(*graph, occupants, held, observed, traffic::GrantClock::now(), submit)
+                    != Turn::Next::Hold) return false;
+                watch_state(turn.leader, turn.until);
+                behind.push_back(&c);
+                for (const auto* p : behind) {
+                    group_holds_.insert(p->mission->id);
+                    postponed.insert(p->mission->id);
+                    p->plan->grant_block.denied(traffic::GrantClock::now());
+                }
+                return true;
+            };
+            for (auto& [id, turn] : turns) {
+                if (!turn.active) continue;
+                const auto owner = std::ranges::find_if(ordered, [&](const auto& c) { return c.mission->id == id; });
+                turn.active = owner != ordered.end() && follow_turn(*owner, turn);
+                if (grants == kMaxGrantsPerTick) break;
+            }
+            if (grants == kMaxGrantsPerTick) continue;
+
             std::vector<BlockedGrant> blocked;
             std::vector<traffic::TrafficDependency> dependencies;
             // Ссылки на идентификаторы сохраняются только до конца этого прохода.
@@ -2721,30 +2853,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     }
                 }
 
-                auto wanted = current;
-
-                const auto old_size = wanted.nodes.size();
-
-                for (std::size_t i = old_size;
-                     i < plan.routes[step].size(); ++i) {
-                    const auto node =
-                        graph->find_node(plan.routes[step][i]);
-
-                    if (!node) {
-                        throw std::runtime_error(
-                            "traffic node missing");
-                    }
-
-                    wanted.nodes.push_back(*node);
-
-                    const auto edge = graph->edge_index.find(plan.edges[step][i - 1]);
-                    if (edge == graph->edge_index.end()) {
-                        throw std::runtime_error(
-                            "traffic edge missing");
-                    }
-
-                    wanted.edges.push_back(edge->second);
-                }
+                const auto old_size = current.nodes.size();
+                auto wanted = requested_path(*graph, candidate, current);
 
                 const bool at_boundary = at_tail_boundary(*mission, plan, step, *graph);
                 const auto& actions = mission->steps.at(step).actions;
@@ -3316,6 +3426,40 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     if (group) f["group_stop"] = {{"first", group->first}, {"edge_limit", group->edge_limit},
                                                    {"lead_robot", group->lead_robot}, {"clearance", group_exit}};
                 });
+                // Сравниваем только готовые заявки двух ветвей. Horizon не резервируем.
+                if (detour && group_exit && grant_edges && !group->peer && !group->joint && !group->merge &&
+                    at_boundary && !mission->transit_yield && allowed.bypassed_node &&
+                    *allowed.bypassed_node < wanted.nodes.size() && !turns.contains(mission->id)) {
+                    const auto blocked = wanted.nodes[*allowed.bypassed_node];
+                    const auto leader = std::ranges::find_if(held, [&](const auto& base) {
+                        return base.map == current.map && base.robot != current.robot &&
+                            std::ranges::contains(std::span(base.nodes).subspan(base.reached), blocked);
+                    });
+                    if (leader != held.end()) {
+                        std::vector<traffic::ReadyPassage> peers;
+                        has_ready_opposing(*graph, *mission, opposing, direct_nodes, now, &peers);
+                        has_ready_opposing(*graph, *mission, opposing, next_nodes.first(grant_edges + 1), now, &peers);
+                        auto turn = traffic::group_detour(window, {wanted, candidate.rank}, *detour, grant_edges,
+                            *leader, timing.observe(*leader), peers, decision_tick, can_wait);
+                        if (turn) {
+                            turn->epoch = mission_stream_epoch_;
+                            if (follow_turn(candidate, *turn)) {
+                                capture.observe([&](json& f) {
+                                    f["group_wait"] = {{"leader", turn->key}, {"leave", turn->leave},
+                                        {"peers_first", turn->peer.has_value()}, {"yielding", turn->yielding},
+                                        {"first", turn->first().key}, {"exit", turn->first().nodes.back()},
+                                        {"finish_ms", {turn->detour.finish, turn->direct.finish, turn->peers_first.finish}}};
+                                });
+                                spdlog::info("[traffic] group wait: {} for {} to {} (detour/direct/others {} / {} / {} ms)",
+                                    mission->id, turn->key, graph->nodes[turn->exit_node].id,
+                                    turn->detour.finish, turn->direct.finish, turn->peers_first.finish);
+                                turns.emplace(mission->id, std::move(*turn));
+                                capture.finish(*graph, next_nodes, opposing, mission->robot_id);
+                                continue;
+                            }
+                        }
+                    }
+                }
                 // Условный подъезд не резервируем до подтверждения замены у соседа.
                 if (detour && group_exit && grant_edges && group->joint) {
                     const auto& [c, paths, ready] = *group->joint;
