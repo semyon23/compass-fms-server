@@ -33,6 +33,7 @@
 #include "traffic/FixedRouteGate.hpp"
 #include "traffic/AssignmentTraffic.hpp"
 #include "traffic/GrantWait.hpp"
+#include "traffic/ForkReview.hpp"
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/JointPassage.hpp"
 #include "traffic/TransitYield.hpp"
@@ -155,6 +156,7 @@ private:
         std::vector<fms::v1::MoveProgress> progress;
         traffic::GrantWait grant_wait;
         std::optional<traffic::DetourReview> detour_review;
+        std::optional<traffic::ForkReview> fork_review;
         traffic::GrantBlockWindow grant_block;
         work_point::ApproachArrival point_arrival;
         std::string stop_wait_reason;
@@ -260,6 +262,8 @@ private:
                       traffic::GrantDecision decision, const traffic::GrantWindow::PassageEdges& shared = {});
     bool at_tail_boundary(const Mission& mission, const Plan& plan, std::size_t step,
                           const Graph& graph) const;
+    traffic::ForkReview::Peer fork_peer(const Graph& graph, const traffic::ProtectedRoute& peer,
+                                        std::int64_t now) const;
     traffic::DetourObservation detour_observation(
         const Graph& graph, const traffic::ProtectedRoute& base,
         const traffic::TrafficForecast& forecast, std::int64_t wall_now,

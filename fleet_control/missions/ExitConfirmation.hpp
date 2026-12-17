@@ -3,6 +3,7 @@
 #include "missions/ExtensionCommand.hpp"
 #include "missions/RecoveryAssessment.hpp"
 #include "traffic/GrantWait.hpp"
+#include <algorithm>
 
 namespace traffic {
 
@@ -17,6 +18,34 @@ struct ExitConfirmation {
     std::size_t step, released;
     std::uint64_t epoch;
     Clock::time_point until;
+    std::size_t extended_from = 0; // Ненулевое только при продлении уже ожидаемого выезда.
+
+    // Учитываем только принятую control команду, которая дописала узлы
+    // после прежней base. Один новый номер в State этого не доказывает.
+    static std::optional<ExitConfirmation> follow(
+        Clock::time_point now, const DetourWait& wait, std::uint32_t waiting_revision,
+        const ProtectedRoute& before, const ProtectedRoute& after, const ExtensionCommand& command,
+        std::size_t step, std::uint32_t attempt, std::uint64_t stream) {
+        const auto& req = command.request();
+        if (!wait.confirmed_exit || !wait.blocker_order || now >= wait.until ||
+            wait.blocker != before.robot || wait.blocker_key != before.key ||
+            wait.blocker_reached != before.reached || before.reached >= before.edges.size() ||
+            command.requires_scope() || command.state() == ExtensionCommand::State::Blocked ||
+            req.has_replace_tail() || !req.revision() || req.released_nodes() != after.nodes.size() ||
+            req.move_node_id() != "s" + std::to_string(step) ||
+            *wait.blocker_order != DetourOrder{before.version, req.revision() - 1} ||
+            after.key != before.key || after.robot != before.robot || after.reached != before.reached ||
+            after.map != before.map || after.version != before.version ||
+            before.nodes.size() >= after.nodes.size() || before.edges.size() >= after.edges.size() ||
+            !std::equal(before.nodes.begin(), before.nodes.end(), after.nodes.begin()) ||
+            !std::equal(before.edges.begin(), before.edges.end(), after.edges.begin())) return std::nullopt;
+
+        // Секунда на рассинхронизацию двух потоков входит в старый срок.
+        const auto end = now + std::chrono::milliseconds(DetourTiming::max_state_review);
+        return ExitConfirmation{wait.route_key, before.key, req.mission_id(), before.robot,
+            waiting_revision, req.revision(), attempt, before.version, step, after.nodes.size(),
+            stream, std::min(end, wait.until), before.nodes.size()};
+    }
 
     static std::optional<Clock::time_point> deadline(Clock::time_point now, Time budget,
                                                      Time needed, const DetourWait* prior) {
@@ -40,6 +69,9 @@ struct ExitConfirmation {
         const auto previous = exit_revision - 1;
         const auto seen = state.observed_order().update_id();
         const auto seq = state.observed_order().node_sequence();
+        if (extended_from && (!state.driving() || progress.waiting_for_release() ||
+            (progress.revision() == previous && progress.released_nodes() != extended_from) ||
+            (seen == previous && seq / 2 >= extended_from))) return Result::Replan;
         if (seq % 2 || seq / 2 < peer.reached || seq / 2 >= released ||
             seen < previous || seen > exit_revision || progress.revision() < previous ||
             progress.revision() > exit_revision || progress.confirmed_revision() < previous ||
@@ -61,6 +93,17 @@ struct ExitConfirmation {
         // После ответа dispatch команда уже может исчезнуть из очереди,
         // пока оба потока ещё показывают предыдущую ревизию. Резерв остаётся.
         return Result::Pending;
+    }
+
+    // У промежуточного ожидания свой срок. Переносим только номер
+    // принятой команды, затем планировщик заново проверит сам выезд.
+    Result continue_wait(DetourWait& wait, Result result) const {
+        if (!extended_from || wait.route_key != waiting_key || wait.blocker_key != exit_key ||
+            wait.blocker != robot || !wait.confirmed_exit ||
+            wait.blocker_order != DetourOrder{version, exit_revision - 1}) return Result::Replan;
+        if (result == Result::Confirmed) wait.blocker_order = DetourOrder{version, exit_revision};
+        else if (result != Result::Pending) wait.blocker_order.reset();
+        return result;
     }
 
     // Сохраняем номер именно принятого заказа. Истечение срока
