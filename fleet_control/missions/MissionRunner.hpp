@@ -37,6 +37,7 @@
 #include "traffic/ForkReview.hpp"
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/JointPassage.hpp"
+#include "traffic/JointBase.hpp"
 #include "traffic/TransitYield.hpp"
 
 class AlarmEngine;
@@ -253,7 +254,7 @@ private:
                          traffic::ProtectedRoute reserved, traffic::GrantDecision decision,
                          const traffic::GrantWindow::PassageEdges& shared = {},
                          std::size_t before_conflict = 0, bool rolling_junction = false,
-                         bool checked_exit_after_lookahead = false);
+                         bool checked_exit_after_lookahead = false, bool allow_shorter = false);
     bool queue_detour(const Mission& mission, const Plan& plan, std::size_t step, const Graph& graph,
                       traffic::ProtectedRoute base, const routing::Route& route, std::size_t grant_edges,
                       traffic::GrantDecision decision, const traffic::GrantWindow::PassageEdges& shared = {});
@@ -338,6 +339,11 @@ private:
         const IntersectionProposal& proposal, const WaitingGoals& waiting_goals,
         std::span<const traffic::TrafficOccupant> occupants, std::span<const traffic::ProtectedRoute> held);
     bool reserved_route_clear(const Graph& graph, const traffic::ProtectedRoute& base) const;
+    bool with_joint_exits(const Graph& graph, const std::string& robot,
+        const std::function<bool(routing::Router&, std::span<const traffic::TrafficOccupant>,
+                                 std::span<const traffic::RequiredDeparture>)>& check,
+        std::span<const std::string> guards = {});
+    bool joint_ready(const Mission& mission, const ExtensionCommand& command);
     static bool can_replan_actions(const nlohmann::json& actions);
     static std::size_t next_moving_step(const Plan& plan, std::size_t step);
     static bool reaches_step_end(const Plan& plan, std::size_t step, const traffic::ProtectedRoute& base,
@@ -358,6 +364,10 @@ private:
     };
     DepartureProtection departure_protection(const Graph& graph, std::span<Mission* const> active,
                                              std::string_view departing_robot, bool record_passages = false) const;
+    std::optional<traffic::RequiredDeparture> required_departure(
+        const Graph& graph, const Mission& mission, const Plan& plan, std::size_t step,
+        std::span<Mission* const> active, std::span<const std::uint32_t> parked,
+        DepartureProtection& protection, std::optional<traffic::TrafficPassages>& passages);
     std::optional<routing::Route> point_departure_path(const Graph& graph, std::uint32_t from, const std::string& robot,
         std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
         std::optional<traffic::ProjectedStop> waiting = {}, std::optional<std::uint32_t> destination = {});

@@ -7,8 +7,10 @@
 #include <utility>
 #include <vector>
 
+#include "missions/ExtensionCommand.hpp"
 #include "traffic/FixedRouteGate.hpp"
 #include "traffic/GrantWindow.hpp"
+#include "traffic/JointBase.hpp"
 #include "traffic/ParkingExit.hpp"
 
 namespace {
@@ -218,7 +220,7 @@ TEST_CASE("A shared visit can use a free departure around a blocked route", "[se
     }
 }
 
-TEST_CASE("A shared point departure preserves access for two waiting robots", "[shared-point-clearance]") {
+TEST_CASE("A shared point departure preserves access for two waiting robots", "[shared-point-clearance][joint-grant]") {
     using namespace traffic;
     enum Node : std::uint32_t { Point, Access, Stop, Busy, Goal, West, North };
     enum Edge : std::uint32_t { Egress, Enter, Side, Onward, ToGoal, WestIn, NorthIn };
@@ -254,6 +256,23 @@ TEST_CASE("A shared point departure preserves access for two waiting robots", "[
         parked.push_back(Busy);
         expect_exit = false;
     }
+    SECTION("a proposed final parking spot must still leave a way out from S") {
+        // Пока B временно занят, можно выехать в S. Если сосед закончит
+        // миссию в G, то из S уже не доехать до цели.
+        routing::Router router(graph, 1);
+        const GrantWindow window(graph, 1);
+        std::array exits{RequiredDeparture{"test/0/s0", planned, true,
+            {window, parked, waiters, [](auto node) { return node == Stop; }}}};
+        auto proposal = held.at("blocker");
+        proposal.nodes.push_back(Goal);
+        proposal.edges.push_back(ToGoal);
+        std::vector<std::string> keys;
+        auto through = proposal;
+        CHECK(fit_joint_grant(graph, router, fleet, held, exits, through, {}, keys));
+        proposal.terminal_parking = true;
+        keys.clear();
+        CHECK_FALSE(fit_joint_grant(graph, router, fleet, held, exits, proposal, {}, keys));
+    }
 
     routing::Router router(graph, 1);
     const GrantWindow window(graph, 1);
@@ -261,4 +280,196 @@ TEST_CASE("A shared point departure preserves access for two waiting robots", "[
     const auto departure = service_departure_route(graph, router, planned, Access, fleet, held, true, &limits);
     REQUIRE(departure.has_value() == expect_exit);
     if (departure) CHECK(departure->nodes == std::vector<std::uint32_t>{Point, Access, Stop});
+}
+
+TEST_CASE("Two independent extensions can close the last exit together", "[joint-base][joint-base-limit][joint-grant]") {
+    using namespace traffic;
+    enum Node : std::uint32_t { P, J, X, Y, G, A, B, T, U, V };
+    Graph g{.map_id = "yard", .version = 3};
+    g.nodes = {{"P",0,0},{"J",0,5},{"X",-5,5},{"Y",5,5},{"G",0,10},{"A",-5,0},{"B",5,0}};
+    g.edges = {{"PJ",P,J,5},{"JP",J,P,5},{"JX",J,X,5},{"XG",X,G,7.1},
+               {"JY",J,Y,5},{"YG",Y,G,7.1},{"AX",A,X,5},{"BY",B,Y,5},{"BX",B,X,11.2}};
+    g.nodes.push_back({"T",7,2.5});
+    g.edges.push_back({"BT",B,T,3.2});
+    g.edges.push_back({"TY",T,Y,3.2});
+    g.nodes.push_back({"U",15,0});
+    g.nodes.push_back({"V",15,5});
+    g.edges.push_back({"UV",U,V,5});
+    routing::Router router(g, 1);
+    GrantWindow window(g, 1);
+    std::vector<TrafficOccupant> fleet{
+        {"v","yard","P",true,true}, {"a","yard","A",true,true}, {"b","yard","B",true,true}};
+    const std::map<std::string, ProtectedRoute> held{
+        {"v", {"v","in","yard",3,{P},{}}}, {"a", {"a","a0","yard",3,{A},{}}},
+        {"b", {"b","b0","yard",3,{B},{}}}};
+    ProtectedRoute a{"a","a0","yard",3,{A,X},{6}};
+    ProtectedRoute b{"b","b0","yard",3,{B,Y},{7}};
+    std::array exits{RequiredDeparture{"in", {"v","out","yard",3,{P,J,X,G},{0,2,3}},
+                                       true, {window, {}, {}, {}}}};
+    const auto check = [&](auto proposals) {
+        return joint_base_issue(g, router, fleet, held, proposals, exits);
+    };
+
+    // У каждого соседа есть свой проезд. Вместе они закрывают обе ветки.
+    CHECK_FALSE(check(std::array{a}));
+    CHECK_FALSE(check(std::array{b}));
+    CHECK(check(std::array{a,b}) == JointBaseIssue{JointBaseIssue::NoExit, "v"});
+    CHECK_FALSE(check(std::array{a})); // Отказ не изменил исходные резервы.
+
+    // У a приоритет на X. Робот b может подъехать до T и оставить Y для v.
+    const ProtectedRoute via{"b","b0","yard",3,{B,T,Y},{9,10}};
+    const auto approach = longest_safe_base(g, router, fleet, held, std::array{a}, via, exits,
+                                           [](auto) { return true; });
+    REQUIRE(approach);
+    CHECK(approach->nodes == std::vector<std::uint32_t>{B,T});
+    CHECK_FALSE(check(std::array{a, *approach}));
+
+    // Первый резерв уже установлен. Обычную выдачу можно сократить,
+    // а для согласованного разъезда нужна вся предложенная длина.
+    auto live = held;
+    live.at("a") = a;
+    auto trial = via;
+    std::vector<std::string> keys;
+    CHECK_FALSE(fit_joint_grant(g, router, fleet, live, exits, trial, {}, keys));
+    CHECK(trial.nodes == via.nodes);
+    REQUIRE(fit_joint_grant(g, router, fleet, live, exits, trial, [](auto) { return true; }, keys));
+    REQUIRE(keys == std::vector<std::string>{"in"});
+    CHECK(trial.nodes == approach->nodes);
+    live.at("b") = trial;
+
+    fms::v1::MoveProgress previous;
+    previous.set_total_nodes(via.nodes.size());
+    previous.set_released_nodes(1);
+    fms::dispatch::v1::ExtendMissionRequest request;
+    request.set_mission_id("approach");
+    request.set_move_node_id("s0");
+    request.set_revision(1);
+    request.set_released_nodes(trial.nodes.size());
+    ExtensionCommand command(request, previous);
+    command.protected_arrivals = keys;
+    const auto saved = command.request().SerializeAsString();
+    CHECK(command.request().released_nodes() == 2);
+    CHECK(joint_grant_clear(g, router, fleet, live, exits, command.protected_arrivals));
+
+    // Пока БД писала команду, Y занял другой робот. Не меняем команду
+    // и не снимаем резерв до повторной проверки на новом снимке.
+    auto changed = fleet;
+    changed.push_back({"c","yard","Y",true,true});
+    live.emplace("c", ProtectedRoute{"c","c0","yard",3,{Y},{}});
+    CHECK_FALSE(joint_grant_clear(g, router, changed, live, exits, command.protected_arrivals));
+    CHECK(live.at("b").nodes == trial.nodes);
+    live.erase("c");
+    CHECK(joint_grant_clear(g, router, fleet, live, exits, keys));
+    CHECK(command.request().SerializeAsString() == saved);
+    CHECK_FALSE(joint_grant_clear(g, router, fleet, live, {}, keys));
+    live.at("v").key = "next-step";
+    CHECK(joint_grant_clear(g, router, fleet, live, {}, keys));
+
+    // У другого выезда уже была проблема до выдачи. Не блокируем весь парк.
+    auto closed = held;
+    closed.at("a") = a;
+    closed.at("b") = b;
+    auto other_fleet = fleet;
+    other_fleet.push_back({"d","yard","U",true,true});
+    closed.emplace("d", ProtectedRoute{"d","d0","yard",3,{U},{}});
+    ProtectedRoute independent{"d","d0","yard",3,{U,V},{11}};
+    std::vector<std::string> unrelated;
+    CHECK(fit_joint_grant(g, router, other_fleet, closed, exits, independent, {}, unrelated));
+    CHECK(unrelated.empty());
+
+    // Прямой конфликт двух base проверяем до поиска выезда.
+    b.nodes.back() = X;
+    b.edges.back() = 8;
+    const auto conflict = check(std::array{a,b});
+    REQUIRE(conflict);
+    CHECK(conflict->kind == JointBaseIssue::Conflict);
+
+    const JointBaseIssue invalid{JointBaseIssue::Invalid, "a"};
+    CHECK(check(std::array{a,a}) == invalid);
+    ++a.reached; // Предложение не может само подтвердить прибытие.
+    CHECK(check(std::array{a}) == invalid);
+    a.reached = 0;
+    a.edges[0] = 7; // Ребро BY не соединяет A и X.
+    CHECK(check(std::array{a}) == invalid);
+    exits[0].arrival_key = "stale";
+    CHECK(check(std::array<ProtectedRoute, 0>{}) == JointBaseIssue{JointBaseIssue::Invalid, "v"});
+}
+
+TEST_CASE("Choose the furthest safe stop without revoking a grant", "[joint-base][joint-base-limit]") {
+    using namespace traffic;
+    enum Node : std::uint32_t { A, B, C, D, E };
+    Graph g{.map_id = "line", .version = 1};
+    g.nodes = {{"A",0,0},{"B",2,0},{"C",4,0},{"D",6,0},{"E",8,0}};
+    g.edges = {{"AB",A,B,2},{"BC",B,C,2},{"CD",C,D,2},{"DE",D,E,2}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    routing::Router router(g, 1);
+    // Робот ещё у A. Проезд до B ему уже разрешён.
+    std::vector<TrafficOccupant> fleet{{"r","line","A",false,true}, {"park","line","E",true,false}};
+    const std::map<std::string, ProtectedRoute> held{{"r", {"r","step","line",1,{A,B},{0}}}};
+    ProtectedRoute wanted{"r","step","line",1,{A,B,C,D,E},{0,1,2,3},0,true};
+    const auto choose = [&](const std::function<bool(std::size_t)>& stop) {
+        return longest_safe_base(g, router, fleet, held, {}, wanted, {}, stop);
+    };
+    const auto allow = [](auto) { return true; };
+
+    // E занята. Из двух доступных остановок выбираем дальнюю.
+    const auto far = choose(allow);
+    REQUIRE(far);
+    CHECK(far->nodes == std::vector<std::uint32_t>{A,B,C,D});
+    CHECK(far->edges == std::vector<std::uint32_t>{0,1,2});
+    CHECK_FALSE(far->terminal_parking);
+    CHECK(far->reached == 0);
+
+    // Через D можно ехать, но останавливаться там нельзя.
+    const auto near = choose([&](auto i) { return wanted.nodes.at(i) != D; });
+    REQUIRE(near);
+    CHECK(near->nodes.back() == C);
+    const auto wait = choose({});
+    REQUIRE(wait);
+    CHECK(wait->nodes == held.at("r").nodes);
+
+    // На свободном пути сохраняем уже проверенную конечную точку.
+    fleet.pop_back();
+    const auto full = choose({});
+    REQUIRE(full);
+    CHECK(full->nodes == wanted.nodes);
+    CHECK(full->terminal_parking);
+
+    // Повреждённое последнее ребро нельзя отбросить и выдать часть пути.
+    wanted.edges.back() = 0;
+    CHECK_FALSE(choose(allow));
+    wanted = held.at("r");
+    wanted.terminal_parking = true; // Ожидание на границе не завершает миссию.
+    CHECK_FALSE(choose(allow));
+}
+
+TEST_CASE("A recovery grant checks the actual base, not its horizon",
+          "[joint-recovery][joint-grant]") {
+    using namespace traffic;
+    // Впереди ещё два ребра. У перекрёстка разрешён только подъезд до T.
+    enum : std::uint32_t { B, T, Y, Z };
+    ProtectedRoute grant{"b", "right/0/s0", "yard", 1, {B,T,Y,Z}, {0,1,2}};
+    const auto window = [&] {
+        grant.nodes.resize(2);
+        grant.edges.resize(1);
+        return true;
+    };
+    const auto fit = [&](auto& keys) {
+        if (grant.nodes.back() != T) return false;
+        keys.push_back("visit/0/s0");
+        return true;
+    };
+    const auto keys = admit_joint_grant(GrantKind::Recovery, fit, window);
+    REQUIRE(keys);
+    CHECK(*keys == std::vector<std::string>{"visit/0/s0"});
+
+    // Если допустимой границы нет, команду не создаём.
+    CHECK_FALSE(admit_joint_grant(GrantKind::Recovery, fit, [] { return false; }));
+
+    // Для обычного продления сохраняем прежний порядок проверок.
+    grant.nodes = {B,T,Y,Z};
+    grant.edges = {0,1,2};
+    const auto stop = [&] { return grant.nodes.back() == T; };
+    const auto shorten = [&](auto&) { return window(); };
+    REQUIRE(admit_joint_grant(GrantKind::Extension, shorten, stop));
 }

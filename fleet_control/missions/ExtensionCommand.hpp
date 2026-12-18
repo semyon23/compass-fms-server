@@ -39,6 +39,9 @@ public:
     }
     // Локальное условие только этой команды, не передаётся роботу.
     std::optional<traffic::MergeGuard> merge_guard;
+    // Ключи въездов, для которых эта выдача сохранила выезд.
+    // Не храним ссылки на снимок планировщика через co_await.
+    std::vector<std::string> protected_arrivals;
     const std::string& reason() const;
     void block(std::string reason);
     void observe(const fms::v1::MoveProgress& progress);

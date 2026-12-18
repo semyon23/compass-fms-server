@@ -1402,7 +1402,7 @@ asio::awaitable<void> MissionRunner::uncertain_loop() {
 bool MissionRunner::queue_extension(
     dpv1::ExtendMissionRequest request, traffic::ProtectedRoute reserved,
     traffic::GrantDecision decision, const traffic::GrantWindow::PassageEdges& shared,
-    std::size_t before_conflict, bool rolling_junction, bool checked_exit_after_lookahead) {
+    std::size_t before_conflict, bool rolling_junction, bool checked_exit_after_lookahead, bool allow_shorter) {
 
     Mission* mission = missions_.find(request.mission_id());
 
@@ -1474,54 +1474,89 @@ bool MissionRunner::queue_extension(
             request.set_released_nodes(static_cast<std::uint32_t>(stop + 1));
         }
     }
-    const auto tail = std::span(reserved.nodes).subspan(base.nodes.size() - 1);
-    const bool terminal = reaches_step_end(plan->second, step, reserved, &request);
-    const auto issued = std::span(base.nodes).subspan(base.reached);
-    // Для уже проверенного предложения считаем границу от конца base.
-    // Маршрут в резерве и индекс достигнутого узла остаются прежними.
-    if (rolling_junction && (scope || issued.size() < 2)) return false;
-    const auto window_start = rolling_junction ? issued.last(1) : issued;
-    std::optional<std::size_t> limit;
-    if (checked_exit_after_lookahead) {
-        // Резервы и выход проверены на том же снимке в opposing_group.
-        // Повторная проверка не должна укоротить выдачу до узла в полосе.
-        if (scope || rolling_junction || before_conflict || transit_departure || request.has_replace_tail() ||
-            !traffic::matches_opposing_exit_after_lookahead(planner->grant_window, issued, tail, shared)) return false;
-        limit = tail.size() - 1;
-    } else if (rolling_junction && tail.size() == 2) {
-        // В команду попал только подъезд P → X. Перед резервом ещё раз
-        // проверяем X как место ожидания. Готовность по State проверяется ниже.
-        if (terminal || !planner->grant_window.is_junction(tail.back()) ||
-            !can_hold(tail.back(), false)) return false;
-        limit = 1;
-    } else if (!transit_departure) {
-        limit = planner->grant_window.junction_end(window_start,
-            tail, tail.size() - 1, terminal, [&](auto i) {
-                if (!scope) return i + 1 == tail.size();
-                return can_hold(tail[i], terminal && i + 1 == tail.size());
-            }, shared);
-    }
-    if (rolling_junction && !limit) return false;
-    if (before_conflict) {
-        // Перепроверяем выбранную остановку перед общим участком.
-        const auto stop = tail.size() - 1;
-        if (planner->grant_window.stage_before_group(issued, tail, stop, before_conflict,
-                [&](auto i) { return i == stop && can_hold(tail[i], false); }) != stop) return false;
-        limit = stop;
-    }
-    if (limit) {
-        if (!*limit || (!scope && *limit + 1 != tail.size())) return false;
-        if (!scope && (checked_exit_after_lookahead || planner->grant_window.is_junction(tail[1]) ||
-            shared[0] || shared[1])) {
-            if (!ready_to_cross(*mission, plan->second, step, *graph, base)) return false;
+    // Предыдущие решения уже в traffic_routes_. До создания команды можно
+    // сократить обычное продление. Согласованный разъезд выдаём только целиком.
+    const auto fit_exits = [&](std::vector<std::string>& guards) {
+        const auto proposed = reserved.nodes.size();
+        const auto stop = [&](std::size_t i) {
+            return !scope && allow_shorter && !planner->grant_window.is_junction(reserved.nodes[i]) &&
+                can_hold(reserved.nodes[i], false);
+        };
+        reserved.terminal_parking = reaches_step_end(plan->second, step, reserved, &request) &&
+            next_moving_step(plan->second, step) == plan->second.routes.size();
+        if (!with_joint_exits(*graph, mission->robot_id, [&](auto& router, auto fleet, auto exits) {
+                return traffic::fit_joint_grant(*graph, router, fleet, traffic_routes_, exits,
+                                                reserved, stop, guards);
+            })) {
+            const auto reason = std::format("joint base waits before {} to preserve a departure",
+                                            graph->nodes[reserved.nodes.back()].id);
+            if (plan->second.stop_wait_reason != reason) {
+                spdlog::info("[traffic] mission {}: {}", mission->id, reason);
+                plan->second.stop_wait_reason = reason;
+            }
+            plan->second.grant_block.denied(traffic::GrantClock::now());
+            return false;
         }
-        if (scope) {
-            const auto count = base.nodes.size() + *limit;
-            reserved.nodes.resize(count);
-            reserved.edges.resize(count - 1);
-            request.set_released_nodes(static_cast<std::uint32_t>(count));
+        if (reserved.nodes.size() != proposed) {
+            request.set_released_nodes(static_cast<std::uint32_t>(reserved.nodes.size()));
+            spdlog::info("[traffic] joint base: {} limited to {} to preserve a departure",
+                         mission->id, graph->nodes[reserved.nodes.back()].id);
         }
-    }
+        return true;
+    };
+    const auto check_window = [&] {
+        const auto tail = std::span(reserved.nodes).subspan(base.nodes.size() - 1);
+        const bool terminal = reaches_step_end(plan->second, step, reserved, &request);
+        const auto issued = std::span(base.nodes).subspan(base.reached);
+        // Для уже проверенного предложения считаем границу от конца base.
+        // Маршрут в резерве и индекс достигнутого узла остаются прежними.
+        if (rolling_junction && (scope || issued.size() < 2)) return false;
+        const auto window_start = rolling_junction ? issued.last(1) : issued;
+        std::optional<std::size_t> limit;
+        if (checked_exit_after_lookahead) {
+            // Резервы и выход проверены на том же снимке в opposing_group.
+            // Повторная проверка не должна укоротить выдачу до узла в полосе.
+            if (scope || rolling_junction || before_conflict || transit_departure || request.has_replace_tail() ||
+                !traffic::matches_opposing_exit_after_lookahead(planner->grant_window, issued, tail, shared)) return false;
+            limit = tail.size() - 1;
+        } else if (rolling_junction && tail.size() == 2) {
+            // В команду попал только подъезд P → X. Перед резервом ещё раз
+            // проверяем X как место ожидания. Готовность по State проверяется ниже.
+            if (terminal || !planner->grant_window.is_junction(tail.back()) ||
+                !can_hold(tail.back(), false)) return false;
+            limit = 1;
+        } else if (!transit_departure) {
+            limit = planner->grant_window.junction_end(window_start,
+                tail, tail.size() - 1, terminal, [&](auto i) {
+                    if (!scope) return i + 1 == tail.size();
+                    return can_hold(tail[i], terminal && i + 1 == tail.size());
+                }, shared);
+        }
+        if (rolling_junction && !limit) return false;
+        if (before_conflict) {
+            // Перепроверяем выбранную остановку перед общим участком.
+            const auto stop = tail.size() - 1;
+            if (planner->grant_window.stage_before_group(issued, tail, stop, before_conflict,
+                    [&](auto i) { return i == stop && can_hold(tail[i], false); }) != stop) return false;
+            limit = stop;
+        }
+        if (limit) {
+            if (!*limit || (!scope && *limit + 1 != tail.size())) return false;
+            if (!scope && (checked_exit_after_lookahead || planner->grant_window.is_junction(tail[1]) ||
+                shared[0] || shared[1])) {
+                if (!ready_to_cross(*mission, plan->second, step, *graph, base)) return false;
+            }
+            if (scope) {
+                const auto count = base.nodes.size() + *limit;
+                reserved.nodes.resize(count);
+                reserved.edges.resize(count - 1);
+                request.set_released_nodes(static_cast<std::uint32_t>(count));
+            }
+        }
+        return true;
+    };
+    auto guards = traffic::admit_joint_grant(decision.kind, fit_exits, check_window);
+    if (!guards) return false;
     const bool finishes_step = reaches_step_end(plan->second, step, reserved, &request);
     if (!stop_admitted(*mission, plan->second, step, reserved.nodes.back(), finishes_step)) return false;
     reserved.terminal_parking = finishes_step &&
@@ -1529,6 +1564,7 @@ bool MissionRunner::queue_extension(
 
     ExtensionCommand command(std::move(request), plan->second.progress[step],
         traffic::GrantTiming{decision, traffic::GrantClock::now(), extensions_.size() + 1});
+    command.protected_arrivals = std::move(*guards);
 
     extensions_.emplace(mission->id, std::move(command));
     // От постановки команды до установки резерва нет await.
@@ -1995,6 +2031,10 @@ asio::awaitable<void> MissionRunner::send_extension(const std::string& id) {
                 co_return;
             }
         }
+        // Проверяем выезды и при адресной выдаче. Если потерян ответ БД,
+        // разрешаем повтор записи. Перед отправкой проверка обязательна.
+        const bool retry_write = entry->second.requires_scope() && !command_journal_.all_stored(id);
+        if (!retry_write && !joint_ready(*mission, entry->second)) co_return;
         saved_command = stage_command(id,
             fms::database::v1::CONTROL_COMMAND_KIND_EXTEND_MISSION,
             request.SerializeAsString(), request.move_node_id(), request.revision());
@@ -2036,19 +2076,8 @@ asio::awaitable<void> MissionRunner::send_extension(const std::string& id) {
             co_return;
         }
     }
-    const auto stop_plan = plans_.find(id);
-    const auto stop_base = traffic_routes_.find(mission->robot_id);
-    if (!mission->current_step || *mission->current_step < 0 ||
-        request.move_node_id() != std::format("s{}", *mission->current_step) ||
-        stop_plan == plans_.end() || stop_base == traffic_routes_.end() ||
-        stop_base->second.nodes.empty() || stop_base->second.nodes.size() != request.released_nodes() ||
-        stop_base->second.map != mission->map_id || stop_base->second.version != stop_plan->second.traffic_version)
-        co_return;
-    const auto stop_step = static_cast<std::size_t>(*mission->current_step);
-    const bool finishes_step = reaches_step_end(stop_plan->second, stop_step, stop_base->second, &request);
-    if (!stop_admitted(*mission, stop_plan->second, stop_step, stop_base->second.nodes.back(), finishes_step))
-        co_return;
-    stop_plan->second.stop_wait_reason.clear();
+    // ACK мог прийти уже при другой обстановке. Резерв и запись не меняем.
+    if (!joint_ready(*mission, entry->second)) co_return;
 
     const bool scoped = entry->second.requires_scope();
     if (scoped) {
@@ -3928,9 +3957,14 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     request.set_move_node_id(std::format("s{}", candidate.step));
                     request.set_revision(candidate.plan->progress[candidate.step].revision() + 1);
                     request.set_released_nodes(static_cast<std::uint32_t>(count));
+                    const bool allow_shorter = !proposal.group_first && !proposal.clears_for &&
+                        proposal.approach_after.empty() && proposal.shared.none() && !proposal.before_conflict &&
+                        !proposal.rolling_junction && !proposal.checked_exit_after_lookahead &&
+                        !proposal.following_approach_exit && !proposal.common_approach &&
+                        !mission.transit_yield && mission.yield_from.empty();
                     queued = queue_extension(std::move(request), std::move(proposal.route), proposal.decision,
                                              proposal.shared, proposal.before_conflict, proposal.rolling_junction,
-                                             proposal.checked_exit_after_lookahead);
+                                             proposal.checked_exit_after_lookahead, allow_shorter);
                 }
                 if (!queued) continue;
                 proposal.reserved = true;
@@ -3969,14 +4003,16 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     spdlog::info("[traffic] following passage: {} clears to {}", mission.id, graph->nodes[stop].id);
                 else if (proposal.rolling_junction)
                     spdlog::info("[traffic] rolling junction: {} extends to {}", mission.id, graph->nodes[stop].id);
-                if (!junctions.empty()) {
+                const auto& accepted = traffic_routes_.at(mission.robot_id);
+                if (!junctions.empty() && accepted.nodes.size() == count) {
                     const auto& first = junctions.front();
                     spdlog::info("[traffic] junction {}: {} released to {} for mission {} (entry {} ms, crossing {} ms)",
                                  graph->nodes[first.node].id, mission.robot_id, graph->nodes[stop].id, mission.id,
                                  first.entry, bids[i].stop_at - first.entry);
                 }
                 spdlog::info("[traffic] mission {}: reserved {} nodes for {} (score {}, wait {} ms)",
-                    mission.id, count, proposal.detour ? "detour" : "extension", candidate.rank.score, candidate.rank.wait_ms);
+                    mission.id, accepted.nodes.size(), proposal.detour ? "detour" : "extension",
+                    candidate.rank.score, candidate.rank.wait_ms);
                 if (grants == kMaxGrantsPerTick) break;
             }
             if (grants == kMaxGrantsPerTick) continue;

@@ -12,6 +12,7 @@
 #include "traffic/PointPassage.hpp"
 #include "traffic/SideExit.hpp"
 #include "traffic/JointPassage.hpp"
+#include "traffic/JointBase.hpp"
 #include "traffic/MergeApproach.hpp"
 #include "traffic/MergeOrder.hpp"
 #include "traffic/TrafficPassages.hpp"
@@ -6504,5 +6505,182 @@ TEST_CASE("v10 compares a local start with the protected job near frame 612",
         next.priority = old.priority;
         local.requested_robot_id = "amr-02";
         CHECK(select(Turn::Protected).empty());
+    }
+}
+
+TEST_CASE("v10 preserves a departure for mission 10 when mission 4 approaches",
+          "[joint-base][joint-base-limit][joint-grant][decision-replay]") {
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_joint_base.json");
+    REQUIRE(input.good());
+    const auto data = json::parse(input);
+    const auto& frames = data.at("frames");
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const GrantWindow window(graph, speed);
+    const auto& before = frames.at("1775").at("held");
+    const auto& after = frames.at("1778").at("held");
+    const auto ten = after.at("amr-03").get<ProtectedRoute>();
+    auto four = after.at("amr-01").get<ProtectedRoute>();
+    const auto node = [&](const char* id) { return graph.find_node(id).value(); };
+    const JointBaseIssue blocked{JointBaseIssue::NoExit, ten.robot};
+
+    // Маршрут второго шага №10 взят из кадра 2064. Проверяем полный выезд.
+    std::array exits{RequiredDeparture{ten.key, data.at("departure").get<ProtectedRoute>(),
+                                       true, {window, {}, {}, {}}}};
+    const auto check = [&](const char* number, std::span<const ProtectedRoute> extensions) {
+        const auto& f = frames.at(number);
+        const auto held = f.at("held").get<std::map<std::string, ProtectedRoute>>();
+        const auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+        return joint_base_issue(graph, router, fleet, held, extensions, exits);
+    };
+
+    REQUIRE(before.at("amr-05") == after.at("amr-05"));
+    REQUIRE(before.at("amr-05").get<ProtectedRoute>().nodes.back() == node("n071"));
+    REQUIRE(before.at("amr-01").get<ProtectedRoute>().nodes.back() == node("n018"));
+    REQUIRE(four.nodes.back() == node("n050"));
+    REQUIRE(ten.nodes.back() == node("n059"));
+
+    // №1 уже получила n071. При ожидании №4 на n018 есть другой выход.
+    CHECK_FALSE(check("1775", std::array{ten}));
+    exits[0].allow_detour = false;
+    CHECK(check("1775", std::array{ten}) == blocked);
+    exits[0].allow_detour = true;
+
+    // Проверяем оба порядка подачи и фактическую пару резервов.
+    CHECK(check("1775", std::array{ten, four}) == blocked);
+    CHECK(check("1775", std::array{four, ten}) == blocked);
+    CHECK(check("1778", {}) == blocked);
+
+    // У №1 остаётся n071. Даже если разрешить остановку в n007,
+    // №4 должна сохранить выезд №10 через n050 и n007.
+    using Bases = std::map<std::string, ProtectedRoute>;
+    const auto held = before.get<Bases>();
+    const auto fleet = frames.at("1775").at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto allow = [](std::size_t) { return true; };
+    const auto choose = [&] {
+        return longest_safe_base(graph, router, fleet, held, std::array{ten}, four, exits, allow);
+    };
+    const auto wait = choose();
+    REQUIRE(wait);
+    CHECK(wait->nodes == held.at(four.robot).nodes);
+    CHECK(wait->nodes.back() == node("n018"));
+    // Как в MissionRunner. №10 уже заняла место в очереди до отправки в dispatch.
+    auto reserved = held;
+    reserved.at(ten.robot) = ten;
+    std::vector<std::string> guards;
+    auto request = four;
+    CHECK_FALSE(fit_joint_grant(graph, router, fleet, reserved, exits, request, allow, guards));
+    CHECK(guards.empty());
+    CHECK(request.nodes == four.nodes); // Отказ не меняет ни заявку, ни резерв.
+    CHECK(reserved.at(four.robot).nodes.back() == node("n018"));
+    CHECK(reserved.at("amr-05").nodes.back() == node("n071"));
+    exits[0].allow_detour = false;
+    CHECK_FALSE(choose()); // Без обходного выезда даже ожидание №4 не спасает группу.
+    exits[0].allow_detour = true;
+    CHECK_FALSE(longest_safe_base(graph, router, fleet, after.get<Bases>(), {}, four, exits, allow));
+
+    // В записи №4 уже прошла n007. При ожидании в n018 ей ещё нужно
+    // занять n007. В 1952 этот узел нужен выезду №10 через n012.
+    const auto start = std::ranges::find(fleet, four.robot, &TrafficOccupant::robot);
+    REQUIRE(start != fleet.end());
+    const auto replay = [&](const char* number, const char* expected) {
+        CAPTURE(number);
+        auto bases = frames.at(number).at("held").get<Bases>();
+        auto robots = frames.at(number).at("occupants").get<std::vector<TrafficOccupant>>();
+        // Меняем только №4. Состояние всех соседей берём из указанного кадра.
+        bases.at(four.robot) = held.at(four.robot);
+        const auto current = std::ranges::find(robots, four.robot, &TrafficOccupant::robot);
+        REQUIRE(current != robots.end());
+        *current = *start;
+        const auto result = longest_safe_base(graph, router, robots, bases, {}, four, exits, allow);
+        REQUIRE(result);
+        CHECK(result->nodes.back() == node(expected));
+        auto proposal = four;
+        const bool go = node(expected) != node("n018");
+        std::vector<std::string> protected_keys;
+        REQUIRE(fit_joint_grant(graph, router, robots, bases, exits, proposal, allow, protected_keys) == go);
+        if (go) {
+            CHECK(protected_keys == std::vector{ten.key});
+            bases.at(four.robot) = proposal;
+            CHECK(joint_grant_clear(graph, router, robots, bases, exits, protected_keys));
+        }
+    };
+    replay("1951", "n018");
+    replay("1952", "n018");
+    replay("1995", "n018");
+    replay("1996", "n050"); // Через n019 можно выехать без n007.
+
+    four.nodes.pop_back();
+    four.edges.pop_back();
+    REQUIRE(four.nodes.back() == node("n007"));
+    CHECK(check("1775", std::array{ten, four}) == blocked);
+
+    // После подтверждения n085 у №2 появился другой выход через n012.
+    CHECK(check("1951", {}) == blocked);
+    CHECK_FALSE(check("1952", {}));
+
+    // Нельзя открыть выезд за счёт отмены уже выданного участка №1.
+    auto one = before.at("amr-05").get<ProtectedRoute>();
+    one.nodes.pop_back();
+    one.edges.pop_back();
+    CHECK(check("1775", std::array{one, ten}) == JointBaseIssue{JointBaseIssue::Invalid, one.robot});
+}
+
+TEST_CASE("Recovery cannot reserve the last exit after an independent mission finishes",
+          "[joint-recovery][joint-grant][decision-replay]") {
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/recovery_joint_base.json");
+    REQUIRE(input.good());
+    const auto data = json::parse(input);
+    const auto g = read_map(data.at("map"));
+    routing::Router router(g, 1);
+    const GrantWindow window(g, 1);
+    const auto node = [&](const char* id) { return g.node_index.at(id); };
+    const auto edge = [&](const char* id) { return g.edge_index.at(id); };
+    // После P надо выйти через J. До G можно доехать через X или Y.
+    const ProtectedRoute next{"amr-01", "visit/0/s1", g.map_id, g.version,
+        {node("P"), node("J"), node("X"), node("G")}, {edge("P_J"), edge("J_X"), edge("X_G")}};
+    const std::array parked{node("V")};
+    const std::array exits{RequiredDeparture{"visit/0/s0", next, true, {window, parked, {}, {}}}};
+
+    REQUIRE(data.at("cases").size() == 2);
+    for (const auto& frame : data.at("cases")) {
+        CAPTURE(frame.at("before_ms"), frame.at("after_ms"));
+        // Последний резерв B до ошибки и позиции соседей после завершения U → V.
+        auto held = frame.at("held").get<std::map<std::string, ProtectedRoute>>();
+        auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+        auto grant = frame.at("grant").get<ProtectedRoute>();
+        const auto& base = held.at(grant.robot);
+        REQUIRE(base.nodes == std::vector{node("B")});
+        REQUIRE(grant.nodes == std::vector{node("B"), node("Y"), node("Z")});
+        const auto fit = [&](auto& keys) {
+            return fit_joint_grant(g, router, fleet, held, exits, grant, {}, keys);
+        };
+        const auto crossing = [&] {
+            return window.junction_end(base.nodes, grant.nodes, 2, true,
+                [](auto i) { return i == 2; }) == 2;
+        };
+        REQUIRE(crossing()); // Сам перекрёсток доступен. X ещё занят.
+        CHECK_FALSE(admit_joint_grant(GrantKind::Extension, fit, crossing));
+        CHECK_FALSE(admit_joint_grant(GrantKind::Recovery, fit, crossing));
+        CHECK(base.nodes == std::vector{node("B")});
+
+        // Одного изменения индекса недостаточно. Ждём State для того же заказа.
+        held.at("amr-03").reached = 2;
+        CHECK_FALSE(admit_joint_grant(GrantKind::Recovery, fit, crossing));
+        const auto left = std::ranges::find(fleet, "amr-03", &TrafficOccupant::robot);
+        REQUIRE(left != fleet.end());
+        const auto& s = g.nodes.at(node("S"));
+        left->node = "S";
+        left->pose = ObservedTrafficPose{s.x, s.y, "left-s0", 4};
+        left->stationary = true;
+        const auto keys = admit_joint_grant(GrantKind::Recovery, fit, crossing);
+        REQUIRE(keys);
+        REQUIRE(*keys == std::vector<std::string>{"visit/0/s0"});
+        held.at(grant.robot) = grant;
+        CHECK(joint_grant_clear(g, router, fleet, held, exits, *keys));
+        // Пока БД писала команду, X занял другой робот. Отправку откладываем.
+        fleet.push_back({"neighbor", g.map_id, "X", true, false, 0.55});
+        CHECK_FALSE(joint_grant_clear(g, router, fleet, held, exits, *keys));
     }
 }
