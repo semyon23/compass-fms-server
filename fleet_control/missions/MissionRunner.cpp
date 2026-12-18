@@ -3041,7 +3041,17 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         if (auto group = choose_group(&path, clear)) return group;
                         // Пока нет первого с проверенным выходом, можно двигаться
                         // лишь до точки перед встречным участком.
-                        return GroupPassage{false, i == 0 ? 0 : i - 1, {}};
+                        GroupPassage approach{false, i == 0 ? 0 : i - 1, {}};
+                        // На том же ребре может быть несколько заявок. Будущий
+                        // шаг сам по себе не повод откладывать разворот.
+                        const auto [begin, end] = opposing.equal_range({graph->map_id,
+                            graph->nodes[path.nodes[i + 1]].id, graph->nodes[path.nodes[i]].id});
+                        if (std::any_of(begin, end, [&](const auto& pair) {
+                            const auto& c = pair.second;
+                            return c.mission->robot_id != mission->robot_id &&
+                                c.mission->current_step == static_cast<int>(c.step);
+                        })) approach.contested_edge = i;
+                        return approach;
                     }
                     return std::nullopt;
                 };
@@ -3443,6 +3453,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     if (rolling_candidate) f["rolling_candidate"] = true;
                     if (group) f["group_stop"] = {{"first", group->first}, {"edge_limit", group->edge_limit},
                                                    {"lead_robot", group->lead_robot}, {"clearance", group_exit}};
+                    if (group && group->contested_edge) f["group_stop"]["contested_edge"] = *group->contested_edge;
                 });
                 // Сравниваем только готовые заявки двух ветвей. Horizon не резервируем.
                 if (detour && group_exit && grant_edges && !group->peer && !group->joint && !group->merge &&
@@ -3618,7 +3629,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     };
                     const auto previous_until = plan.detour_review ? plan.detour_review->until : decision_tick;
                     const auto* peer = traffic::FixedRouteGate::wait_before_detour(
-                        current, wanted, *detour, grant_edges, held, timing, plan.detour_review, safe_here);
+                        current, wanted, *detour, grant_edges, held, timing, plan.detour_review, safe_here,
+                        group ? group->contested_edge : std::nullopt);
                     if (peer) {
                         const auto until = plan.detour_review->until;
                         watch_state(peer->robot, until);

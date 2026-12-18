@@ -311,6 +311,8 @@ private:
             bool ready;
         };
         std::optional<JointGrant> joint{};
+        // Первая встречная заявка без выбранного лидера, только на текущем шаге.
+        std::optional<std::size_t> contested_edge{};
     };
     std::optional<GroupPassage> opposing_group(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,

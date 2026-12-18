@@ -221,14 +221,17 @@ bool can_wait_before_crossing(std::span<const std::uint32_t> path, std::size_t b
 const ProtectedRoute* FixedRouteGate::wait_before_detour(
     const ProtectedRoute& base, const ProtectedRoute& wanted, const routing::Route& via,
     std::size_t grant, std::span<const ProtectedRoute> held, const DetourTiming& timing,
-    std::optional<DetourReview>& review, const CanWait& safe_here) {
+    std::optional<DetourReview>& review, const CanWait& safe_here,
+    std::optional<std::size_t> contested_edge) {
     const auto old = base.nodes.size();
     const auto end = std::min(via.edges.size(), GrantWindow::intersection_lookahead);
     if (old < 2 || base.reached != old - 1 || !grant || grant >= end ||
         via.nodes.size() != via.edges.size() + 1 || via.nodes.front() != base.nodes.back() ||
-        base.key != wanted.key || base.version != wanted.version || wanted.nodes.size() <= old ||
+        base.key != wanted.key || base.map != wanted.map || base.robot != wanted.robot ||
+        base.version != wanted.version || wanted.nodes.size() <= old ||
         wanted.nodes[old - 1] != via.nodes.front() || via.nodes.back() != wanted.nodes.back() ||
-        via.nodes[1] == wanted.nodes[old] || timing.waiting || timing.transit_clearance) return nullptr;
+        via.nodes[1] == wanted.nodes[old] || timing.transit_clearance ||
+        (timing.waiting && !contested_edge)) return nullptr;
 
     // Учитываем только выданные участки на этой карте, включая только что выбранного лидера.
     const auto owner = [&](auto node) -> const ProtectedRoute* {
@@ -245,15 +248,37 @@ const ProtectedRoute* FixedRouteGate::wait_before_detour(
                  review->order.map_version != base.version ||
                  timing.tick >= review->until)) return nullptr;
 
-    // Занятая общая часть после слияния не делает один вариант хуже другого.
+    // У физического препятствия на объезде остаётся прежняя проверка.
     auto i = grant + 1;
     const ProtectedRoute* ahead = nullptr;
     while (i <= end && !(ahead = owner(via.nodes[i]))) ++i;
-    if (!ahead || ahead == leaving || std::ranges::contains(
-            std::span(wanted.nodes).subspan(old), via.nodes[i])) return nullptr;
+    const auto& window = timing.planner.grant_window;
+    const auto direct = std::span(wanted.nodes).subspan(old);
+    const bool contested = !ahead && contested_edge && *contested_edge > grant &&
+        *contested_edge < end && via.nodes[1] == base.nodes[old - 2];
+    if (contested) {
+        // Заявка в horizon не занимает дорогу. Она влияет только на дорогой
+        // разворот, если на исходном пути нет того же спорного участка.
+        i = *contested_edge;
+        if (wanted.edges.size() + 1 != wanted.nodes.size() ||
+            std::ranges::contains(direct, via.nodes[i]) ||
+            std::ranges::contains(std::span(leaving->nodes).subspan(leaving->reached), base.nodes.back()))
+            return nullptr;
+        const auto straight = window.remaining_time(std::span(wanted.edges).subspan(old - 1), {0, 1.0});
+        const auto around = window.remaining_time(via.edges, {0, 1.0});
+        if (around == kForever || around - straight <= DetourTiming::max_exit_wait) return nullptr;
+        // Не подменяем чужое ожидание, очередь или уже истёкший срок.
+        const auto* wait = timing.waiting;
+        if (wait && (!wait->confirmed_exit || wait->queue || wait->review ||
+            wait->route_key != base.key || wait->blocker != leaving->robot ||
+            wait->blocker_key != leaving->key || wait->blocker_reached > leaving->reached ||
+            (wait->blocker_order && wait->blocker_order->map_version != base.version) ||
+            wait->until <= timing.tick)) return nullptr;
+    } else if (timing.waiting || !ahead || ahead == leaving || std::ranges::contains(direct, via.nodes[i])) {
+        return nullptr;
+    }
 
     // Считаем до последнего посещения узла в подтверждённой части заказа.
-    const auto& window = timing.planner.grant_window;
     const auto exit_time = [&](const ProtectedRoute& peer, auto node, const DetourObservation& state) -> Time {
         const auto nodes = std::span(peer.nodes).subspan(peer.reached);
         const auto last = std::find(nodes.rbegin(), nodes.rend(), node);
@@ -262,27 +287,35 @@ const ProtectedRoute* FixedRouteGate::wait_before_detour(
         if (!state.moving_order || state.moving_order->map_version != base.version ||
             state.confirmed_exit_edges < count) return kForever;
         const auto edges = std::span(peer.edges).subspan(peer.reached, count);
+        // Без свежей позиции считаем всё ребро от подтверждённого узла.
+        if (contested && !state.fresh) return window.remaining_time(edges, {0, 1.0});
         return window.remaining_time(edges, state.progress.value_or(ForecastProgress{0, 1.0}));
     };
+    // До последней точки, где ещё можно остаться перед встречным участком.
     const auto drive = window.remaining_time(std::span(via.edges).first(i - 1), {0, 1.0});
     const auto state = timing.observe(*leaving);
-    if (!same && (!state.fresh || !state.moving_order)) return nullptr;
+    if (!same && (!state.moving_order || (!contested && !state.fresh))) return nullptr;
+    if (contested && state.moving_order &&
+        ((same && state.moving_order->revision < review->order.revision) ||
+         (timing.waiting && timing.waiting->blocker_order &&
+          state.moving_order->revision < timing.waiting->blocker_order->revision))) return nullptr;
     // У выхода driving уже false. Пока последний резерв на месте, сохраняем
     // только прежнее ожидание. Само прибытие не даёт разрешения ехать.
     const bool arriving = same && !state.moving_order && state.arrival && state.arrival->order == review->order &&
         state.confirmed_exit_edges == 1 && leaving->reached + 2 == leaving->nodes.size() &&
         leaving->edges.size() + 1 == leaving->nodes.size() && leaving->nodes.back() != wanted.nodes[old];
     const auto exit = arriving ? Time{0} : exit_time(*leaving, wanted.nodes[old], state);
-    if (exit > DetourTiming::max_exit_wait - DetourTiming::limits.release_margin ||
+    const auto limit = contested ? GroupTurn::max_wait : DetourTiming::max_exit_wait;
+    if (exit > limit - DetourTiming::limits.release_margin ||
         exit + DetourTiming::limits.release_margin >= drive ||
-        exit_time(*ahead, via.nodes[i], timing.observe(*ahead)) <= drive ||
+        (ahead && exit_time(*ahead, via.nodes[i], timing.observe(*ahead)) <= drive) ||
         !safe_here(base.nodes.back())) return nullptr;
 
     // Повторный State или продление чужой base не дают нового срока.
     if (!same) {
-        review = DetourReview{base.key, leaving->key, base.reached,
-            timing.tick + std::chrono::milliseconds(exit + DetourTiming::limits.release_margin),
-            leaving->robot, *state.moving_order};
+        auto until = timing.tick + std::chrono::milliseconds(exit + DetourTiming::limits.release_margin);
+        if (timing.waiting) until = std::min(until, timing.waiting->until);
+        review = DetourReview{base.key, leaving->key, base.reached, until, leaving->robot, *state.moving_order};
     } else if (state.moving_order) {
         review->order = *state.moving_order;
     }

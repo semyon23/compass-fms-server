@@ -214,10 +214,13 @@ namespace traffic {
     public:
         using CanWait = std::function<bool(std::uint32_t)>;
 
+        // Индекс встречного ребра на объезде передаём только для текущего
+        // шага, когда очередь ещё не выбрала первого с проверенным выходом.
         static const ProtectedRoute* wait_before_detour(
             const ProtectedRoute& base, const ProtectedRoute& wanted, const routing::Route& via,
             std::size_t grant, std::span<const ProtectedRoute> held, const DetourTiming& timing,
-            std::optional<DetourReview>& review, const CanWait& safe_here);
+            std::optional<DetourReview>& review, const CanWait& safe_here,
+            std::optional<std::size_t> contested_edge = {});
 
         // Оставить прежнюю base для пересчёта после State. Индексы от её конца.
         static bool review_departure_loop(

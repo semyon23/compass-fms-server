@@ -2529,3 +2529,85 @@ TEST_CASE("A blocked detour waits through the final State until the exit is rele
         CHECK_FALSE(waiting());
     }
 }
+
+TEST_CASE("A claim beyond the grant changes only a costly reversal with time to spare",
+          "[contested-turn][blocked-detour]") {
+    using namespace std::chrono_literals;
+    // Прямо P–X–G. Назад P–S–R–Y–G, навстречу заявлено G–Y.
+    // До R ехать 13 с. Сосед подтвердил X–E за 12 с плюс запас 0,5 с.
+    Graph g{.map_id = "yard", .version = 1};
+    enum : std::uint32_t { S, P, X, E, R, Y, G, B };
+    g.nodes = {{"S"}, {"P"}, {"X"}, {"E"}, {"R"}, {"Y"}, {"G"}, {"B"}};
+    g.edges = {{"SP", S, P, 6}, {"PX", P, X, 4}, {"XG", X, G, 3}, {"XE", X, E, 12},
+               {"PS", P, S, 6}, {"SR", S, R, 7}, {"RY", R, Y, 6}, {"YG", Y, G, 7}, {"BP", B, P, 1}};
+    const TimedDetourPlanner planner(g, 1);
+    ProtectedRoute base{"A", "A/s0", "yard", 1, {S, P}, {0}, 1};
+    ProtectedRoute wanted{"A", "A/s0", "yard", 1, {S, P, X, G}, {0, 1, 2}, 1};
+    const routing::Route via{{P, S, R, Y, G}, {4, 5, 6, 7}, 26};
+    std::array held{ProtectedRoute{"B", "B/s0", "yard", 1, {X, E}, {3}}};
+    DetourObservation state{.moving_order = DetourOrder{1, 2}, .confirmed_exit_edges = 1};
+    DetourTiming timing{planner, [&](const auto&) { return state; }, {}};
+    std::optional<DetourReview> review;
+    const auto hold = [&](std::optional<std::size_t> edge) {
+        return FixedRouteGate::wait_before_detour(base, wanted, via, 1, held, timing, review,
+                                                  [](auto) { return true; }, edge);
+    };
+    SECTION("a tie, a slower exit or no current opponent keeps the detour") {
+        CHECK_FALSE(hold(std::nullopt));
+        CHECK_FALSE(hold(1));
+        CHECK_FALSE(hold(via.edges.size()));
+        state.fresh = true;
+        state.progress = ForecastProgress{0, 1.0, 500};
+        CHECK_FALSE(hold(3));
+        state.progress->incoming_remaining = 501;
+        CHECK_FALSE(hold(3));
+        state.progress->incoming_remaining = 499;
+        REQUIRE(hold(3));
+        CHECK(review->until == timing.tick + 12999ms);
+    }
+    SECTION("no reversal, a cheap alternative or a different map cannot start a wait") {
+        base.nodes.front() = wanted.nodes.front() = B;
+        base.edges.front() = wanted.edges.front() = 8;
+        CHECK_FALSE(hold(3));
+        base.nodes.front() = wanted.nodes.front() = S;
+        base.edges.front() = wanted.edges.front() = 0;
+        held[0].version = 2;
+        CHECK_FALSE(hold(3));
+        held[0].version = 1;
+        g.edges[2].length = 12; // Разница ровно 10 с.
+        const TimedDetourPlanner other(g, 1);
+        DetourTiming updated{other, timing.observe, {}};
+        CHECK_FALSE(FixedRouteGate::wait_before_detour(base, wanted, via, 1, held, updated,
+                                                      review, [](auto) { return true; }, 3));
+        CHECK_FALSE(review);
+    }
+    SECTION("an extension, an old state and a new attempt cannot buy more time") {
+        REQUIRE(hold(3));
+        const auto until = review->until;
+        timing.tick += 1s;
+        ++state.moving_order->revision;
+        REQUIRE(hold(3));
+        CHECK(review->until == until);
+        --state.moving_order->revision;
+        CHECK_FALSE(hold(3));
+        ++state.moving_order->revision;
+        held[0].key = "B/retry";
+        CHECK_FALSE(hold(3));
+        held[0].key = "B/s0";
+        held[0].reached = 1; // Только после выхода пересчитываем выдачу обычным путём.
+        CHECK_FALSE(hold(3));
+    }
+    SECTION("the original deadline and a previously agreed queue are respected") {
+        DetourWait wait{base.key, "B", "B/s0", 0, timing.tick + 8s, "exit"};
+        wait.confirmed_exit = true;
+        wait.blocker_order = state.moving_order;
+        timing.waiting = &wait;
+        wait.queue.emplace();
+        CHECK_FALSE(hold(3));
+        wait.queue.reset();
+        REQUIRE(hold(3));
+        CHECK(review->until == wait.until);
+        timing.tick = wait.until;
+        CHECK_FALSE(hold(3));
+    }
+}
