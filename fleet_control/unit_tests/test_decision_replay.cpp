@@ -6,6 +6,7 @@
 #include "missions/WorkPoint.hpp"
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/GroupPassage.hpp"
+#include "traffic/EarlyPassage.hpp"
 #include "traffic/ParkingExit.hpp"
 #include "traffic/SideExit.hpp"
 #include "traffic/JointPassage.hpp"
@@ -5648,4 +5649,137 @@ TEST_CASE("A contested reverse turn waits only for a confirmed direct exit",
     motion = original;
     traffic.add(base.map, graph.nodes[base.nodes.back()].id, "third", TrafficPassages::Part::UnreleasedTail);
     CHECK_FALSE(hold());
+}
+
+TEST_CASE("A ready robot clears the opposing lane while its peer can still approach",
+          "[early-passage][decision-replay]") {
+    const std::string number = GENERATE("1578", "1614", "1649", "1742", "1743");
+    CAPTURE(number);
+    std::ifstream in(std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_early_passage.json");
+    const auto data = json::parse(in);
+    const auto& sample = data.at(number);
+    const auto& frame = sample.at("frame");
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    const TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto old = replay_frame(graph, router, planner, frame);
+    if (number == "1742") {
+        // Оба уже у входов. Существующий выбор №4 сохраняется.
+        CHECK(frame.at("group_stop").at("first") == true);
+        CHECK(frame.at("window_edges") == 7);
+        return;
+    }
+    if (number == "1743") {
+        // После выдачи №4 первая встречная полоса защищена.
+        CHECK_FALSE(old.granted);
+        CHECK(old.blocking_robot == "amr-01");
+        return;
+    }
+    REQUIRE(old.granted);
+    REQUIRE(frame.at("window_edges") == 0);
+    const auto want = frame.at("wanted").get<ProtectedRoute>();
+    auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto a = std::ranges::find(held, want.robot, &ProtectedRoute::robot);
+    const auto b = std::ranges::find(held, "amr-01", &ProtectedRoute::robot);
+    REQUIRE(a != held.end());
+    REQUIRE(b != held.end());
+    const auto path = std::span(want.nodes).subspan(a->edges.size());
+    const auto edges = std::span(want.edges).subspan(a->edges.size());
+    const auto& window = planner.grant_window;
+    TrafficPassages claims;
+    for (const auto& r : held) {
+        for (auto v : std::span(r.nodes).subspan(r.reached))
+            claims.add(r.map, graph.nodes[v].id, r.robot, TrafficPassages::Part::Retained);
+        for (const auto& edge : sample.at("orders").at(r.robot).at("tail")) {
+            const auto v = graph.edges[graph.edge_index.at(edge.get<std::string>())].to;
+            claims.add(r.map, graph.nodes[v].id, r.robot, TrafficPassages::Part::UnreleasedTail);
+        }
+    }
+
+    // Конец выдачи выбираем по карте и заявкам, не задаём его в алгоритме.
+    GrantWindow::PassageEdges shared;
+    for (std::size_t i = 0; i < edges.size(); ++i)
+        shared.set(i, !claims.can_wait(a->map, graph.nodes[path[i + 1]].id, a->robot));
+    const auto exit = window.shared_exit(path, edges.size(), shared, [&](auto i) {
+        return claims.can_wait(a->map, graph.nodes[path[i]].id, a->robot);
+    });
+    REQUIRE(exit == 6);
+    REQUIRE(graph.nodes[path[exit]].id == "n044");
+    const auto& order = sample.at("orders").at(b->robot);
+    const auto tail = order.at("tail").get<std::vector<std::string>>();
+    DetourObservation state;
+    state.fresh = order.at("driving").get<bool>() && order.at("age_ms") <= DetourTiming::state_interval;
+    state.moving_order = DetourOrder{graph.version, order.at("revision").get<std::uint32_t>()};
+    state.confirmed_exit_edges = order.at("edges").get<std::size_t>();
+    const auto choose = [&] {
+        return opposing_wait_point(graph, window, claims, occupants, held, a->robot,
+            {path.first(exit + 1), edges.first(exit), 0}, b->robot, tail, state);
+    };
+    if (number == "1649") {
+        // У №4 уже разрешено до самого входа. Поздно менять очередь этим правилом.
+        CHECK_FALSE(choose());
+        return;
+    }
+    REQUIRE(choose() == graph.find_node("n055"));
+    CHECK(window.junction_end(std::span(a->nodes).last(1), path, exit, false,
+        [exit](auto i) { return i == exit; }, shared) == exit);
+    SECTION("the approach stays open but entry needs confirmed clearance") {
+        const FixedRouteGate gate;
+        const auto report = [&](const ProtectedRoute& base) {
+            auto robot = std::ranges::find(occupants, base.robot, &TrafficOccupant::robot);
+            REQUIRE(robot != occupants.end());
+            const auto& node = graph.nodes[base.nodes.at(base.reached)];
+            robot->node = node.id;
+            robot->pose = ObservedTrafficPose{node.x, node.y, robot->pose.value().order,
+                static_cast<std::uint32_t>(2 * base.reached)};
+        };
+        // №1 получила только шесть рёбер, до первого безопасного выхода.
+        a->edges.insert(a->edges.end(), edges.begin(), edges.begin() + exit);
+        a->nodes.insert(a->nodes.end(), path.begin() + 1, path.begin() + exit + 1);
+        auto approach = *b;
+        for (const auto& id : tail) {
+            const auto e = graph.edge_index.at(id);
+            if (graph.nodes[graph.edges[e].to].id == "n006") break;
+            approach.edges.push_back(e);
+            approach.nodes.push_back(graph.edges[e].to);
+        }
+        REQUIRE(graph.nodes[approach.nodes.back()].id == "n055");
+        REQUIRE(gate.check(graph, occupants, held, approach).granted);
+        *b = approach;
+        b->reached = b->edges.size();
+        report(*b);
+        auto enter = *b;
+        enter.edges.push_back(graph.edge_index.at("n055_n006"));
+        enter.nodes.push_back(graph.node_index.at("n006"));
+        // Даже на самом перекрёстке №1 ещё не освободила полосу.
+        a->reached = a->edges.size() - 1;
+        report(*a);
+        CHECK_FALSE(gate.check(graph, occupants, held, enter).granted);
+        ++a->reached;
+        CHECK_FALSE(gate.check(graph, occupants, held, enter).granted);
+        report(*a);
+        CHECK(gate.check(graph, occupants, held, enter).granted);
+    }
+    SECTION("no confirmed movement") {
+        state.fresh = false;
+        CHECK_FALSE(choose());
+        state.fresh = true;
+        --state.confirmed_exit_edges;
+        CHECK_FALSE(choose());
+    }
+    SECTION("another robot needs the waiting point") {
+        claims.add(a->map, "n055", "third", TrafficPassages::Part::UnreleasedTail);
+        CHECK_FALSE(choose());
+    }
+    SECTION("occupied departure or approach") {
+        auto parked = std::ranges::find(occupants, "amr-02", &TrafficOccupant::robot);
+        REQUIRE(parked != occupants.end());
+        parked->pose.reset();
+        for (auto id : {"n044", "n055", "n005"}) {
+            parked->node = id;
+            CHECK_FALSE(choose());
+        }
+    }
 }

@@ -313,6 +313,8 @@ private:
         std::optional<JointGrant> joint{};
         // Первая встречная заявка без выбранного лидера, только на текущем шаге.
         std::optional<std::size_t> contested_edge{};
+        // Проверенное место перед въездом. Само по себе не даёт разрешения ехать.
+        std::optional<std::uint32_t> peer_stop{};
     };
     std::optional<GroupPassage> opposing_group(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
@@ -323,6 +325,7 @@ private:
     std::optional<GroupPassage> early_passage(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
         const traffic::IntersectionApproach& route, std::size_t clear, const traffic::TrafficPassages& passages,
+        std::span<const traffic::TrafficOccupant> occupants, std::span<const traffic::ProtectedRoute> held,
         const OpposingRequests& opposing, const std::function<bool(std::size_t)>& safe_stop, std::int64_t now);
     bool clears_before_next_step(const Graph& graph, const traffic::TimedDetourPlanner& planner,
                                  const GrantCandidate& peer, std::span<const std::uint32_t> edges,

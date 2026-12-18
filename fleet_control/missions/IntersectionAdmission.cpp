@@ -1,6 +1,7 @@
 #include "missions/MissionRunner.hpp"
 
 #include "fleet/Availability.hpp"
+#include "traffic/EarlyPassage.hpp"
 #include "traffic/ParkingExit.hpp"
 #include "traffic/GroupPassage.hpp"
 
@@ -513,6 +514,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
 std::optional<MissionRunner::GroupPassage> MissionRunner::early_passage(
     const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
     const traffic::IntersectionApproach& route, std::size_t clear, const traffic::TrafficPassages& passages,
+    std::span<const traffic::TrafficOccupant> occupants, std::span<const traffic::ProtectedRoute> held,
     const OpposingRequests& opposing, const std::function<bool(std::size_t)>& safe_stop, std::int64_t now) {
     const auto& mission = *candidate.mission;
     const auto& window = planner.grant_window;
@@ -539,6 +541,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::early_passage(
     // Собираем владельцев только у выбранного проезда. Встречная заявка
     // будущего шага может быть в индексе до появления в текущем маршруте.
     std::set<std::string_view> robots;
+    const GrantCandidate* opposite = nullptr;
     for (std::size_t i = 0; i < exit; ++i) {
         const auto next = owners(i + 1);
         if (!next) return std::nullopt;
@@ -546,10 +549,14 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::early_passage(
         const auto lane = against(i);
         if (!lane.shared) continue;
         if (!lane.peer) return std::nullopt;
+        if (i < traffic::opposing_entry_edges) opposite = lane.peer;
         robots.insert(lane.peer->mission->robot_id);
     }
     if (robots.empty() || robots.size() >= traffic::max_passage_group) return std::nullopt;
 
+    for (auto i = exit; i < shared.size(); ++i) shared.reset(i);
+    GroupPassage result{true, exit, mission.robot_id, shared};
+    traffic::DetourObservation single;
     std::vector<traffic::GrantWindow::PeerApproach> peers;
     for (auto robot : robots) {
         const auto entry = traffic_routes_.find(std::string(robot));
@@ -560,20 +567,34 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::early_passage(
             status->safety().emergency_stop() != fms::v1::EMERGENCY_STOP_NONE ||
             base.reached >= base.edges.size()) return std::nullopt;
         constexpr auto age_limit = traffic::DetourTiming::state_interval;
-        const auto motion = detour_observation(graph, base, planner.forecast, now, age_limit).progress;
-        if (!motion) return std::nullopt;
+        const auto state = detour_observation(graph, base, planner.forecast, now, age_limit);
+        if (robots.size() == 1) single = state;
+        if (!state.progress) break;
         const auto remaining = std::span(base.edges).subspan(base.reached);
-        const auto arrival = window.confirmed_approach_time(remaining, *motion, age_limit);
-        if (!arrival || *arrival == 0) return std::nullopt;
+        const auto arrival = window.confirmed_approach_time(remaining, *state.progress, age_limit);
+        if (!arrival || *arrival == 0) break;
         // Убираем запас от округления длительностей вверх. Соседа считаем
         // способным выбрать самый быстрый путь сразу после конца base.
         peers.push_back({base.nodes.back(), std::max<traffic::Time>(0,
             *arrival - static_cast<traffic::Time>(remaining.size() + 1))});
     }
-    if (!window.clears_before_peers(route.nodes.first(exit + 1), route.edges.first(exit), peers))
-        return std::nullopt;
-    for (auto i = exit; i < shared.size(); ++i) shared.reset(i);
-    return GroupPassage{true, exit, mission.robot_id, shared};
+    const traffic::IntersectionApproach through{route.nodes.first(exit + 1), route.edges.first(exit), 0};
+    if (peers.size() == robots.size() && window.clears_before_peers(through.nodes, through.edges, peers))
+        return result;
+
+    // Если времени для проезда по прогнозу нет, проверяем независимый подход.
+    // Сложную группу, будущий шаг и старший приоритет оставляем обычной очереди.
+    if (robots.size() != 1 || !opposite || opposite->rank.score > candidate.rank.score ||
+        opposite->mission->current_step != static_cast<int>(opposite->step) ||
+        extensions_.contains(opposite->mission->id) || opposite->step >= opposite->plan->edges.size()) return {};
+    const auto& base = traffic_routes_.at(opposite->mission->robot_id);
+    const auto& edges = opposite->plan->edges[opposite->step];
+    if (edges.size() <= base.edges.size()) return {};
+    result.peer_stop = traffic::opposing_wait_point(graph, window, passages, occupants, held,
+        mission.robot_id, through, base.robot, std::span(edges).subspan(base.edges.size()), single);
+    if (!result.peer_stop ||
+        !stop_admitted(*opposite->mission, *opposite->plan, opposite->step, *result.peer_stop, false, false)) return {};
+    return result;
 }
 
 bool MissionRunner::clears_before_next_step(const Graph& graph, const traffic::TimedDetourPlanner& planner,

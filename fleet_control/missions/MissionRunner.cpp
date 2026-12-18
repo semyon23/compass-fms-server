@@ -3407,12 +3407,15 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     // подходом соседей, включая заявки за пределом встречного индекса.
                     if (!passages) passages.emplace(traffic_passages(active));
                     group = early_passage(*graph, *timed, candidate, {next_nodes, next_edges, 0},
-                                          clear, *passages, opposing, safe_stop, now);
+                                          clear, *passages, occupants, held, opposing, safe_stop, now);
                     if (group) {
                         grant_edges = group->edge_limit;
                         shared = group->shared;
                         group_exit = at_entry = true;
-                        capture.observe([](json& f) { f["early_clearance"] = true; });
+                        capture.observe([&](json& f) {
+                            f["early_clearance"] = true;
+                            if (group->peer_stop) f["peer_stop"] = graph->nodes[*group->peer_stop].id;
+                        });
                     }
                 }
                 bool common_approach = false;
