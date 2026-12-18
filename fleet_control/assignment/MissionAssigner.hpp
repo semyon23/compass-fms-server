@@ -13,14 +13,15 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <boost/asio/experimental/channel.hpp>
+#include "assignment/ReadyAllocation.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "maps/MapStore.hpp"
 #include "missions/MissionStore.hpp"
 #include "missions/MissionRunner.hpp"
 
 // Назначение миссий из очереди. В штатном режиме сравнивает время до первого
-// шага у нескольких готовых миссий одного приоритета. Скоро свободный робот
-// может получить миссию как следующую по оценке остатка его текущего пути.
+// шага у нескольких готовых миссий одного приоритета. Прогноз финиша
+// используется только при сравнении. Назначение требует подтверждённого IDLE.
 // Запускается по событиям (wake) и страховочно раз в 5 с.
 class MissionAssigner {
 public:
@@ -53,8 +54,8 @@ private:
     asio::steady_timer timer_;      // страховочный проход раз в 5 с
     // Момент, когда IDLE и закрытие прежней миссии вместе позволили назначать.
     std::unordered_map<std::string, Clock::time_point> free_since_;
-    // Один обгон при свободном подходе к первой цели даёт приоритет в следующий раз.
-    std::unordered_set<std::string> overtaken_ready_;
+    // Сохраняем старшинство между пробуждениями очереди.
+    std::unordered_map<std::string, assignment::Turn> overtaken_ready_;
     bool stopped_ = false;
 };
 #endif //FLEETMANAGERSYSTEM_MISSIONASSIGNER_HPP

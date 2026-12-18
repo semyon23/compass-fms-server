@@ -43,11 +43,8 @@ class AlarmEngine;
 
 // Исполнение миссий (M-3c): назначенную миссию — в dispatch, статусы из dispatch — в документ миссии.
 //
-// Каждый шаг миссии — MoveStep "sN": маршрут по графу от того, где робот будет, до узла шага,
-// весь отдан роботу сразу (трафика пока нет); действия шага — на последнем узле маршрута.
-//
-// c1b. Робот, которому осталось только ехать, может получить следующую миссию: она назначена ему (ASSIGNED),
-// но уходит в dispatch, только когда текущая COMPLETED. Не дождалась — обратно в очередь.
+// Для каждого шага dispatch получает маршрут. Движение ограничивает выданная base.
+// Движущийся робот участвует только в расчёте подходов.
 class MissionRunner {
 public:
     MissionRunner(asio::io_context& io_context, Services& services, MissionStore& missions, MapStore& maps);
@@ -79,7 +76,8 @@ public:
 
     traffic::AssignmentTraffic assignment_traffic(const Graph& graph) const;
     bool work_point_assignment(const Mission& mission, const Graph& graph, const std::string& robot,
-                               std::uint32_t from, std::optional<routing::Route>* follow_up = nullptr);
+                               std::uint32_t from, std::optional<routing::Route>* follow_up = nullptr,
+                               bool require_exit = false);
     bool transit_yield_current(const Mission& move);
     std::optional<routing::Route> transit_yield_route(const Mission& move, const Graph& graph,
                                                      const std::string& robot, std::uint32_t from);
@@ -90,6 +88,7 @@ public:
         std::uint32_t map_version;
         routing::Route path;
         bool traffic_detour = false;
+        bool require_exit = false;
     };
 
     // Передаём выбранный при назначении путь до первого шага в AddMission.
@@ -100,17 +99,13 @@ public:
     // Намерение отмены сохраняется; NOT_FOUND не доказывает отмену.
     asio::awaitable<grpc::Status> cancel(const std::string& mission_id);
 
-    // c1b. Робот выполняет миссию, и дальше у него только езда: где и через сколько он освободится
-    struct SoonFree {
+    // Оценка для очереди. Не меняет состояние миссий и не создаёт резервов.
+    struct Finishing {
         std::string robot_id;
-        std::string map_id;
-        std::string end_node;          // последний узел его миссии
-        double remaining_seconds = 0;  // ехать до него от того места, где робот сейчас
+        std::uint32_t end_node;
+        double edge_seconds;
     };
-    std::vector<SoonFree> soon_free();
-
-    // c1b. Миссия назначена роботу, который заканчивает другую: уйдёт в dispatch, когда та будет COMPLETED
-    void set_next(Mission& mission, double remaining_seconds);
+    std::vector<Finishing> finishing_moves(const Graph& graph, routing::Router& router) const;
 
     // c2. Маршруты роботов для UI (GET /routes): что осталось проехать по текущему шагу и цели шагов
     struct RobotRoute {

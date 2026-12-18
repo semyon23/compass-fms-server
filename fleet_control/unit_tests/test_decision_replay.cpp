@@ -1,3 +1,4 @@
+#include "assignment/ReadyAllocation.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "missions/ExitConfirmation.hpp"
 #include "missions/GroupTurnPause.hpp"
@@ -6421,4 +6422,87 @@ TEST_CASE("Merge preference respects readiness, age and the cost of yielding", "
         return;
     }
     CHECK_FALSE(prefer_a());
+}
+
+TEST_CASE("v10 compares a local start with the protected job near frame 612",
+          "[ready-allocation][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_ready_assignment.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const GrantWindow window(graph, speed);
+    const auto node = [&](const std::string& id) { return graph.find_node(id).value(); };
+    auto fleet = saved.at("occupants").get<std::vector<TrafficOccupant>>();
+    std::map<std::string, ProtectedRoute> held;
+    for (const auto& base : saved.at("held").get<std::vector<ProtectedRoute>>())
+        held.emplace(base.robot, base);
+
+    // Запись на 158 мс позже назначения. Возвращаем только AMR 02
+    // в IDLE на n057. Сохраняем позиции и уже выданные base соседей.
+    REQUIRE(held.at("amr-02").nodes == std::vector{node("n057")});
+    held.erase("amr-02");
+    for (auto& o : fleet) if (o.robot == "amr-02") {
+        o.has_mission = false;
+        o.stationary = true;
+    }
+    Mission old{.id="8", .map_id=graph.map_id, .steps={{"n065"}, {"n068"}}, .created_at_ms=303};
+    Mission local{.id="1", .map_id=graph.map_id, .steps={{"n057"}, {"n063"}}, .created_at_ms=361};
+    Mission next{.id="2", .map_id=graph.map_id, .steps={{"n060"}, {"n065"}}, .created_at_ms=408};
+    std::array jobs{&old, &local, &next};
+    std::vector<assignment::Start> starts{{"amr-02", node("n057")}};
+    for (const auto* robot : {"amr-04", "amr-06"}) {
+        const auto& base = held.at(robot);
+        REQUIRE(base.terminal_parking);
+        REQUIRE(base.reached + 2 == base.nodes.size());
+        starts.push_back({robot, base.nodes.back(), router.path_seconds(std::span(base.edges).last(1))});
+    }
+    const auto departure = [&] {
+        std::vector<std::uint32_t> goals;
+        for (auto id : {"n064","n059","n066","n058","n060","n061","n065","n068","n062"})
+            goals.push_back(node(id));
+        std::vector<ParkingContinuation> exits;
+        for (const auto& [robot, goal] : {std::pair{"amr-01","n064"}, {"amr-03","n066"}, {"amr-05","n060"}})
+            exits.push_back({held.at(robot).nodes.back(), node(goal), false, robot});
+        return work_point::follow_up_route(local, graph, router, window, node("n057"), "amr-02",
+                                           {fleet, held, goals, exits});
+    };
+    REQUIRE(departure());
+    const AssignmentTraffic snapshot(graph, fleet, held);
+    const auto select = [&](assignment::Turn turn) {
+        return assignment::choose_starts(graph, router, snapshot, jobs, starts, 1, turn,
+            [&](std::size_t row, std::size_t j) {
+                REQUIRE(row == 0); // прогноз не проходит путь назначения IDLE
+                return assignment::projected_cost(graph, router, snapshot,
+                    starts[row].robot, starts[row].node, 0, *jobs[j]);
+            });
+    };
+    using assignment::Turn;
+    SECTION("only the robot already there gets a job") {
+        CHECK(select(Turn::Protected) == std::vector<std::string>{"amr-02"});
+        CHECK(select(Turn::Next).empty());
+        CHECK_FALSE(assignment::projected_cost(graph, router, snapshot, "amr-06", node("n061"), 0, old));
+    }
+    SECTION("AMR 04 cannot be promised a new job if the final edge is too slow") {
+        starts[1].edge_seconds = 20;
+        CHECK(select(Turn::Protected).empty());
+    }
+    SECTION("a competing local job at n058 changes the price") {
+        // Если вместо №2 готова №9, нельзя терять второй старт на месте.
+        next.steps = {{"n058"}, {"n064"}};
+        CHECK(select(Turn::Protected).empty());
+    }
+    SECTION("a new occupant blocks the only exit on recheck") {
+        fleet.push_back({"parked", graph.map_id, "n051", true, false, 0.55});
+        CHECK_FALSE(departure());
+    }
+    SECTION("priority and manual requests are boundaries") {
+        next.priority = 0;
+        CHECK(select(Turn::Protected).empty());
+        next.priority = old.priority;
+        local.requested_robot_id = "amr-02";
+        CHECK(select(Turn::Protected).empty());
+    }
 }

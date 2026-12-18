@@ -1,4 +1,7 @@
+#include "assignment/ReadyAllocation.hpp"
+#include "missions/FinishingMove.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "assignment/ReadyMissionPair.hpp"
 #include "assignment/ReadyMissionSelection.hpp"
@@ -291,4 +294,292 @@ TEST_CASE("Joint assignment keeps the bounds of the ready queue", "[ready-missio
         expected = 1;
     }
     CHECK(assignment::ready_pair_cohort(queue).size() == expected);
+}
+
+TEST_CASE("A protected job permits one local start only with a real gain", "[ready-allocation]") {
+    using namespace assignment;
+    // 0 на старте младшей. У 1 осталось последнее ребро, его цена уже в ETA.
+    std::array<Costs, 2> rows{};
+    rows[0][0] = ApproachCost{24, 24};
+    rows[0][1] = ApproachCost{0, 0, true};
+    rows[1][0] = ApproachCost{38, 35};
+    rows[1][1] = ApproachCost{18, 18};
+    const auto pick = [&](Turn t) { return local_gain(rows, 2, t, 1); };
+
+    SECTION("only the first protected turn may be deferred") {
+        CHECK_FALSE(pick(Turn::Normal));
+        const auto plan = pick(Turn::Protected);
+        REQUIRE(plan);
+        CHECK(plan->robot[0] == 1);
+        CHECK(plan->robot[1] == 0);
+        CHECK_FALSE(pick(Turn::Next));
+        return;
+    }
+    SECTION("no clear approach for the peer") { rows[1][0].reset(); }
+    SECTION("local exit closed") { rows[0][1].reset(); }
+    SECTION("a short drive is not a local start") { rows[0][1] = ApproachCost{0.1, 0.1}; }
+    SECTION("the last edge consumes the entire gain") { rows[1][0]->seconds = 42; }
+    SECTION("no saving in metres") { rows[1][0]->metres = 42; }
+    SECTION("the baseline already has a local start") { rows[1][1] = ApproachCost{0, 0, true}; }
+    SECTION("a missing reference route cannot prove a saving") { rows[1][1].reset(); }
+    SECTION("unknown ETA") { rows[1][0]->seconds = std::numeric_limits<double>::infinity(); }
+    SECTION("two confirmed idle robots can start together") {
+        REQUIRE(local_gain(rows, 2, Turn::Normal, 2));
+        return;
+    }
+    CHECK_FALSE(pick(Turn::Protected));
+}
+
+TEST_CASE("Group cost accounts for the next job without reusing a robot", "[ready-allocation]") {
+    using namespace assignment;
+    std::array<Costs, 3> rows{};
+    rows[0][0] = ApproachCost{24, 24};
+    rows[0][1] = ApproachCost{0, 0, true};
+    rows[1][0] = ApproachCost{38, 35};
+    rows[1][1] = ApproachCost{18, 18};
+    rows[1][2] = ApproachCost{0, 0, true};
+    rows[2][1] = ApproachCost{20, 20};
+    rows[2][2] = ApproachCost{40, 40};
+    // Выбор только по первой паре заставил бы третьего ехать 40 м вместо нуля.
+    REQUIRE(local_gain(std::span(rows).first(2), 2, Turn::Protected, 1));
+    CHECK_FALSE(local_gain(rows, 3, Turn::Protected, 1));
+    rows[2][2] = ApproachCost{1, 1};
+    rows[1][2] = ApproachCost{8, 8};
+    const auto plan = local_gain(rows, 3, Turn::Protected, 1);
+    REQUIRE(plan);
+    CHECK(plan->robot[2] == 2);
+    CHECK_FALSE(allocate(rows, 4));
+    std::array<Costs, kReadyMissionWindow + 1> many{};
+    for (auto& row : many) row.fill(ApproachCost{1, 1});
+    CHECK_FALSE(allocate(many, kReadyMissionWindow + 1));
+    const auto full = allocate(many, kReadyMissionWindow);
+    REQUIRE(full);
+    for (std::size_t n = 0; n < kReadyMissionWindow; ++n) CHECK(full->robot[n] == n);
+}
+
+TEST_CASE("Only independent automatic moves take part in the comparison", "[ready-allocation]") {
+    auto m = job("local", "P", 5);
+    m.steps.push_back({"Q"});
+    REQUIRE(assignment::comparable_move(m));
+    SECTION("manual") { m.requested_robot_id = "R"; }
+    SECTION("yield") { m.yield_from = "P"; }
+    SECTION("action") { m.steps.back().actions.push_back({{"actionType", "pick"}}); }
+    SECTION("dependency") { m.steps.front().after_drop_mission_id = "source"; }
+    SECTION("already assigned") { m.state = "ASSIGNED"; }
+    CHECK_FALSE(assignment::comparable_move(m));
+}
+
+TEST_CASE("A finishing robot is a forecast only on its confirmed last edge", "[finishing-move]") {
+    namespace v = fms::v1;
+    Graph g;
+    g.map_id = "warehouse";
+    g.version = 2;
+    g.nodes = {{"A"}, {"B"}, {"C"}};
+    g.node_index = {{"A", 0}, {"B", 1}, {"C", 2}};
+    g.edges = {{"AB", 0, 1, 2}, {"BC", 1, 2, 3}};
+    auto m = job("trip", "A", 10);
+    m.steps.push_back({"C"});
+    m.state = "RUNNING";
+    m.current_step = 1;
+    m.robot_id = "R";
+    traffic::ProtectedRoute base{"R", "trip/0/s1", g.map_id, g.version, {0, 1, 2}, {0, 1}, 1, true};
+    v::MoveProgress p;
+    p.set_last_node_id("B");
+    p.set_last_node_index(1);
+    p.set_total_nodes(3);
+    p.set_released_nodes(3);
+    p.set_revision(2);
+    p.set_confirmed_revision(2);
+    v::RobotStatus s;
+    s.set_connection(v::CONNECTION_STATE_ONLINE);
+    s.set_operating_mode(v::OPERATING_MODE_AUTOMATIC);
+    s.mutable_safety()->set_emergency_stop(v::EMERGENCY_STOP_NONE);
+    s.set_robot_id("R");
+    s.set_mission_id("trip");
+    s.set_localized(true);
+    s.set_driving(true);
+    s.mutable_pose()->set_map_id(g.map_id);
+    s.set_last_node_id("B");
+    auto* order = s.mutable_observed_order();
+    order->set_order_id("trip-s1");
+    order->set_update_id(2);
+    order->set_node_sequence(2);
+    std::int64_t age = 400;
+    const auto valid = [&] { return assignment::finishing_move(m, g, base, p, s, age); };
+    REQUIRE(valid());
+    SECTION("stopped by obstacle") { s.set_driving(false); }
+    SECTION("paused") { s.set_paused(true); }
+    SECTION("safety field") { s.mutable_safety()->set_field_violation(true); }
+    SECTION("different attempt") { order->set_order_id("trip-s1-a2"); }
+    SECTION("new revision has not been accepted") { p.set_revision(3); }
+    SECTION("a horizon remains") { p.set_released_nodes(2); }
+    SECTION("the node is not confirmed") { order->set_node_sequence(0); }
+    SECTION("another map version") { ++base.version; }
+    SECTION("wrong last edge") { base.edges.back() = 0; }
+    SECTION("the reserved end is not the final goal") { m.steps.back().node_id = "A"; }
+    SECTION("not the last step") { m.steps.push_back({"A"}); }
+    SECTION("there is an action at the finish") { m.steps.back().actions.push_back("drop"); }
+    SECTION("stale state") { age = traffic::DetourTiming::state_interval + 1; }
+    SECTION("future state") { age = -1; }
+    CHECK_FALSE(valid());
+}
+
+TEST_CASE("Only confirmed starts are returned in queue order", "[ready-allocation]") {
+    using namespace assignment;
+    Graph graph;
+    graph.map_id = "warehouse";
+    graph.version = 1;
+    graph.nodes = {{"P"}, {"Q"}, {"X"}};
+    for (std::uint32_t i = 0; i < graph.nodes.size(); ++i)
+        graph.node_index.emplace(graph.nodes[i].id, i);
+    graph.edges = {{"PX", 0, 2, 10}, {"QX", 1, 2, 12}, {"QP", 1, 0, 5}};
+    routing::Router router(graph, 1.0);
+    std::vector<traffic::TrafficOccupant> fleet{
+        {"A", graph.map_id, "P", true, false}, {"B", graph.map_id, "Q", true, false}};
+    const traffic::AssignmentTraffic snapshot(graph, fleet, {});
+    auto old = job("old", "X", 1'000);
+    auto local = job("local", "P", 1'010);
+    local.steps.push_back({"X"});
+    std::array jobs{&old, &local};
+    std::array starts{Start{"A", 0}, Start{"B", 1}};
+    const auto select = [&](std::size_t idle) {
+        return choose_starts(graph, router, snapshot, jobs, starts, idle, Turn::Protected,
+            [&](std::size_t r, std::size_t j) {
+                REQUIRE(r < idle);
+                return projected_cost(graph, router, snapshot, starts[r].robot, starts[r].node, 0, *jobs[j]);
+            });
+    };
+    // Два IDLE получают разные поездки. При одном IDLE назначаем только A.
+    CHECK(select(2) == std::vector<std::string>{"B", "A"});
+    CHECK(select(1) == std::vector<std::string>{"A"});
+    SECTION("same robot twice") { starts[1].robot = "A"; }
+    SECTION("another batch") { local.created_at_ms = old.created_at_ms + kReadyMissionAgeGapMs + 1; }
+    SECTION("no onward trip") { local.steps.resize(1); }
+    SECTION("different priority") { local.priority = 0; }
+    CHECK(select(2).empty());
+    CHECK(select(1).empty());
+}
+
+TEST_CASE("Eight jobs can use the last eight robots in the fleet", "[ready-fleet][ready-allocation]") {
+    using namespace assignment;
+    const std::size_t n = GENERATE(20, 50, 100);
+    CAPTURE(n);
+    std::vector<Costs> rows(n);
+    for (auto& row : rows) row.fill(ApproachCost{50, 50});
+    // Первые роботы тоже подходят. Последние восемь стоят на своих стартах.
+    for (std::size_t j = 0; j < 8; ++j)
+        rows[n - 1 - j][j] = ApproachCost{0, 0, true};
+    const auto plan = allocate(rows, 8);
+    REQUIRE(plan);
+    CHECK(plan->trips == 0);
+    for (std::size_t j = 0; j < 8; ++j)
+        CHECK(plan->robot[j] == n - 1 - j);
+    CHECK_FALSE(allocate(rows, 9)); // Ограничиваем число заявок.
+}
+
+TEST_CASE("One robot cannot take two jobs in the same pass", "[ready-fleet][ready-allocation]") {
+    using namespace assignment;
+    std::vector<Costs> rows(100);
+    rows.back()[0] = rows.back()[1] = ApproachCost{1, 1};
+    // Только один робот имеет доступ к обеим целям.
+    CHECK_FALSE(allocate(rows, 2));
+    rows[94][0] = ApproachCost{2, 2};
+    const auto plan = allocate(rows, 2);
+    REQUIRE(plan);
+    CHECK(plan->robot[0] == 94);
+    CHECK(plan->robot[1] == 99);
+    CHECK_FALSE(allocate(rows, 0));
+    CHECK_FALSE(allocate(rows, 2, 2));
+}
+
+TEST_CASE("A peer at the end of the list changes the local start decision",
+          "[ready-fleet][ready-allocation]") {
+    using namespace assignment;
+    const std::size_t n = GENERATE(20, 50, 100);
+    CAPTURE(n);
+    Graph graph;
+    graph.map_id = "warehouse";
+    graph.version = 1;
+    graph.nodes = {{"P"}, {"X"}};
+    graph.edges = {{"PX", 0, 1, 10}};
+    std::vector<Start> starts{{"A", 0}};
+    std::vector<traffic::TrafficOccupant> fleet{{"A", graph.map_id, "P", true, false}};
+    for (std::uint32_t r = 1; r < n; ++r) {
+        const auto id = "R" + std::to_string(r + 1);
+        const auto from = static_cast<std::uint32_t>(graph.nodes.size());
+        graph.nodes.push_back({id});
+        graph.edges.push_back({id + "P", from, 0, 5});
+        // Только последняя машина выгодно заменяет A для старшей заявки.
+        graph.edges.push_back({id + "X", from, 1, r + 1 == n ? 12.0 : 40.0});
+        starts.push_back({id, from, 1});
+        fleet.push_back({id, graph.map_id, id, true, false});
+    }
+    for (std::uint32_t i = 0; i < graph.nodes.size(); ++i)
+        graph.node_index.emplace(graph.nodes[i].id, i);
+    routing::Router router(graph, 1.0);
+    const traffic::AssignmentTraffic snapshot(graph, fleet, {});
+    auto old = job("old", "X", 1000);
+    auto local = job("local", "P", 1010);
+    local.steps.push_back({"X"});
+    std::array jobs{&old, &local};
+    const auto select = [&](std::size_t idle) {
+        return choose_starts(graph, router, snapshot, jobs, starts, idle, Turn::Protected,
+            [&](std::size_t r, std::size_t j) {
+                REQUIRE(r < idle);
+                return projected_cost(graph, router, snapshot, starts[r].robot, starts[r].node, 0, *jobs[j]);
+            });
+    };
+    const auto winner = starts.back().robot;
+    CHECK(select(n) == std::vector<std::string>{winner, "A"});
+    CHECK(select(1) == std::vector<std::string>{"A"}); // Остальные участвуют только в прогнозе.
+    std::swap(starts[1], starts.back());
+    CHECK(select(n) == std::vector<std::string>{winner, "A"});
+    starts[1].edge_seconds = 5;
+    CHECK(select(1).empty()); // Выгода исчезла. Уступать нельзя.
+}
+
+TEST_CASE("Job masks match exhaustive assignment on small fleets", "[ready-fleet][ready-allocation]") {
+    using namespace assignment;
+    // Сравниваем с независимым перебором. Для каждого робота разрешена одна заявка.
+    for (std::size_t sample = 0; sample < 48; ++sample) {
+        const std::size_t count = 2 + sample % 3;
+        std::vector<Costs> rows(3 + sample % 4);
+        for (std::size_t r = 0; r < rows.size(); ++r) {
+            for (std::size_t j = 0; j < count; ++j) {
+                const auto k = 17 * sample + (sample + 3) * r + 7 * j + j * r;
+                if (k % 5 == 0) continue; // Проезд закрыт.
+                rows[r][j] = ApproachCost{double(k % 7), double(k % 9), k % 11 == 0};
+            }
+        }
+        for (const auto fixed : {std::optional<std::size_t>{}, std::optional<std::size_t>{0},
+                                 std::optional<std::size_t>{1}}) {
+            std::optional<Allocation> reference;
+            const auto search = [&](auto&& recurse, std::size_t job, Allocation current) -> void {
+                if (job == count) {
+                    if (!reference || current.rank() < reference->rank()) reference = current;
+                    return;
+                }
+                for (std::size_t r = 0; r < rows.size(); ++r) {
+                    if (!rows[r][job] || (fixed && job == *fixed && r != 0)) continue;
+                    if (std::ranges::contains(std::span(current.robot).first(job), r)) continue;
+                    auto next = current;
+                    next.robot[job] = r;
+                    next.seconds += rows[r][job]->seconds;
+                    next.metres += rows[r][job]->metres;
+                    next.trips += !rows[r][job]->local;
+                    recurse(recurse, job + 1, next);
+                }
+            };
+            search(search, 0, {});
+            const auto result = allocate(rows, count, fixed);
+            CAPTURE(sample, count, fixed);
+            REQUIRE(result.has_value() == reference.has_value());
+            if (result) {
+                CHECK(result->robot == reference->robot);
+                CHECK(result->seconds == reference->seconds);
+                CHECK(result->metres == reference->metres);
+                CHECK(result->trips == reference->trips);
+            }
+        }
+    }
 }

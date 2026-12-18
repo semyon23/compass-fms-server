@@ -1,4 +1,5 @@
 #include "MissionRunner.hpp"
+#include "missions/FinishingMove.hpp"
 #include "fleet/Availability.hpp"
 #include "alarms/AlarmEngine.hpp"
 #include "missions/WorkPoint.hpp"
@@ -288,7 +289,8 @@ asio::awaitable<void> MissionRunner::send(std::string mission_id, std::string st
     const auto* graph = maps_.find(mission->map_id);
     const auto from = graph ? graph->find_node(start_node) : std::nullopt;
     std::optional<routing::Route> follow_up;
-    if (from && !work_point_assignment(*mission, *graph, mission->robot_id, *from, &follow_up)) {
+    if (from && !work_point_assignment(*mission, *graph, mission->robot_id, *from, &follow_up,
+                                       initial && initial->require_exit)) {
         sending_.erase(mission_id);
         local_adds_.erase(mission_id);
         back_to_queue(*mission, "work point or robot state changed before AddMission");
@@ -781,84 +783,32 @@ void MissionRunner::finish(Mission& mission, const std::string& state, std::opti
     release_next(robot_id, false, "");
 }
 
-// ==================================================================== c1b: следующая миссия
+std::vector<MissionRunner::Finishing> MissionRunner::finishing_moves(
+    const Graph& graph, routing::Router& router) const {
+    std::vector<Finishing> result;
+    if (!traffic_ready()) return result;
+    const auto now = now_ms();
+    for (const auto& [robot, base] : traffic_routes_) {
+        if (!base.terminal_parking || base.map != graph.map_id || next_.contains(robot)) continue;
+        const auto* state = traffic_availability_->live_status(robot, mission_stream_instance_);
+        if (!state || !traffic_availability_->charge_allows_work(*state)) continue;
+        const auto sample = millis(state->last_state_at());
+        const auto* m = missions_.find(state->mission_id());
+        if (!sample || !m || !m->current_step || *m->current_step < 0 || extensions_.contains(m->id)) continue;
+        const auto step = static_cast<std::size_t>(*m->current_step);
+        const auto it = plans_.find(m->id);
+        if (it == plans_.end() || it->second.status_instance != mission_stream_instance_ ||
+            it->second.traffic_version != graph.version || step >= it->second.progress.size() ||
+            step >= it->second.step_attempts.size() || it->second.step_attempts[step] != 1 ||
+            base.key != std::format("{}/{}/s{}", m->id, journal_attempt(m->id), step) ||
+            !assignment::finishing_move(*m, graph, base, it->second.progress[step], *state, now - *sample))
+            continue;
 
-std::vector<MissionRunner::SoonFree> MissionRunner::soon_free() {
-    std::vector<SoonFree> result{};
-    // if (traffic_enabled_) {
-    //     return result;
-    // }
-    //
-    // for (Mission* mission : missions_.active()) {
-    //     if (mission->state != "RUNNING" || !mission->current_step || next_.contains(mission->robot_id)) {
-    //         continue;
-    //     }
-    //     auto plan = plans_.find(mission->id);
-    //     if (plan == plans_.end()) {
-    //         continue;   // маршрута нет (control перезапускался) — не знаем, сколько ему ехать
-    //     }
-    //     const size_t current = static_cast<size_t>(*mission->current_step);
-    //     if (current >= mission->steps.size()) {
-    //         continue;
-    //     }
-    //
-    //     if (current >= plan->second.progress.size()) {
-    //         continue;
-    //     }
-    //
-    //     const auto& progress = plan->second.progress[current];
-    //
-    //     // Пока нет оценки ожидания трафика, такого робота
-    //     // не считаем предсказуемо "скоро свободным".
-    //     if (progress.waiting_for_release() ||
-    //         !progress.update_rejected().empty() ||
-    //         progress.confirmed_revision() != progress.revision() ||
-    //         progress.released_nodes() != progress.total_nodes()) {
-    //         continue;
-    //         }
-    //
-    //     // Дальше только езда: ни у текущего шага, ни у следующих нет действий
-    //     bool driving_only = true;
-    //     for (size_t i = current; i < mission->steps.size(); ++i) {
-    //         if (!mission->steps[i].actions.empty()) {
-    //             driving_only = false;
-    //         }
-    //     }
-    //     if (!driving_only) {
-    //         continue;
-    //     }
-    //
-    //     // Осталось: от того, где робот сейчас, до конца текущего шага + все следующие шаги целиком
-    //     const Graph* graph = maps_.find(mission->map_id);
-    //     if (!graph) {
-    //         continue;
-    //     }
-    //     const auto& route = plan->second.routes[current];
-    //     auto from = graph->find_node(plan->second.last_node);
-    //     auto to = graph->find_node(route.back());
-    //     if (!from || !to) {
-    //         continue;
-    //     }
-    //     std::vector<uint32_t> targets = {*to};
-    //     auto rest = maps_.router(mission->map_id)->route(*from, targets);
-    //     if (!rest) {
-    //         continue;
-    //     }
-    //     double remaining = rest->seconds;
-    //     for (size_t i = current + 1; i < plan->second.seconds.size(); ++i) {
-    //         remaining += plan->second.seconds[i];
-    //     }
-    //     result.push_back({mission->robot_id, mission->map_id, plan->second.routes.back().back(), remaining});
-    // }
+        // Полная цена последнего ребра. Позицию по времени не экстраполируем.
+        const auto seconds = router.path_seconds(std::span(base.edges).last(1));
+        if (std::isfinite(seconds)) result.push_back({robot, base.nodes.back(), seconds});
+    }
     return result;
-}
-
-void MissionRunner::set_next(Mission& mission, double remaining_seconds) {
-    // Срок — две оценки плюс минута: короткие поездки не вылетают из-за пары секунд задержки
-    const auto deadline = now_ms() + static_cast<int64_t>((2 * remaining_seconds + 60) * 1000);
-    next_[mission.robot_id] = Next{mission.id, deadline};
-    spdlog::info("[runner] mission {} is next for robot {} (it is busy for ~{:.0f} s more)", mission.id,
-                 mission.robot_id, remaining_seconds);
 }
 
 void MissionRunner::release_next(const std::string& robot_id, bool completed, const std::string& end_node) {

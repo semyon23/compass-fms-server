@@ -37,6 +37,9 @@ public:
         std::string last_node_id;
     };
     std::vector<IdleRobot> idle_robots() const;
+    bool charge_allows_work(const fms::v1::RobotStatus& status) const {
+        return !status.power().charging() && status.power().state_of_charge() >= low_battery_percent_;
+    }
 
     void set_traffic_registry_ready(bool ready) {
         if (traffic_registry_ready_ == ready) return;

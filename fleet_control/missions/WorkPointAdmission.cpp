@@ -169,7 +169,7 @@ bool MissionRunner::point_entry(const Mission& mission, const Plan& plan, std::s
 
 bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& graph,
                                           const std::string& robot, std::uint32_t from,
-                                          std::optional<routing::Route>* follow_up) {
+                                          std::optional<routing::Route>* follow_up, bool require_exit) {
     const auto* status = traffic_availability_->live_status(robot);
     if (!status || !work_point::load_fits(mission, *status)) return false;
     for (std::size_t i = 0; i < mission.steps.size(); ++i) {
@@ -192,7 +192,8 @@ bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& g
         const bool move_only = work_point::move_only(mission);
         if (move_only && point_queue(mission, i, active).first != &mission)
             return false;
-        if (!work_point::already_served(mission, i, visit, active)) continue;
+        // При дополнительном обгоне выезд нужен даже без предыдущего визита.
+        if (!(require_exit && i == 0) && !work_point::already_served(mission, i, visit, active)) continue;
         if (i != 0 || !move_only || !traffic_ready(mission.id) || status->paused() ||
             !traffic_availability_->live_status(robot, mission_stream_instance_)) return false;
 
