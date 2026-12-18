@@ -12,6 +12,7 @@
 #include "traffic/SideExit.hpp"
 #include "traffic/JointPassage.hpp"
 #include "traffic/MergeApproach.hpp"
+#include "traffic/MergeOrder.hpp"
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/TransitYield.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -6309,4 +6310,115 @@ TEST_CASE("A queued approach leaves a usable exit from the shared point", "[proj
             CHECK_FALSE(work_point::departure_with_traffic(graph, router, window, point, owner, traffic, stop, &taken));
         }
     }
+}
+
+TEST_CASE("A close merge protects the costly approach before either grant", "[merge-order][decision-replay]") {
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_merge_order.json");
+    const auto data = json::parse(input);
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto& frames = data.at("frames");
+    REQUIRE(frames[0].at("at_ms") == frames[1].at("at_ms"));
+    REQUIRE(frames[0].at("held") == frames[1].at("held"));
+
+    // Кадры 1125 и 1128. Сначала воспроизводим допуск и длину обеих base.
+    std::array<ProtectedRoute, 2> paths;
+    std::array<JunctionBid, 2> bids;
+    std::array<std::size_t, 2> stops;
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& f = frames[i];
+        const auto gate = replay_frame(graph, router, planner, f);
+        REQUIRE(gate.granted);
+        REQUIRE_FALSE(gate.detour);
+        REQUIRE_FALSE(gate.first_approach);
+        REQUIRE_FALSE(f.contains("group_stop"));
+        auto& p = paths[i];
+        f.at("wanted").get_to(p);
+        REQUIRE(gate.released_nodes == p.nodes.size());
+        const auto count = f.at("window_edges").get<std::size_t>();
+        stops[i] = p.reached + count;
+        REQUIRE(graph.nodes.at(p.nodes.at(stops[i])).id == "n085");
+        bids[i] = junction_bid(planner.grant_window, graph.map_id,
+            {std::span(p.nodes).subspan(p.reached, count + 1),
+             std::span(p.edges).subspan(p.reached, count), f.at("remaining").get<Time>()},
+            {f.at("rank").get<std::uint64_t>(), f.at("wait_ms").get<std::uint64_t>()}, true);
+    }
+    const auto request = [&](auto i) { return MergeRequest{paths[i], stops[i], bids[i]}; };
+    const auto loss = merge_loss(router, request(0));
+    REQUIRE(loss);
+    CHECK(std::abs(*loss - 38.3303) < 0.001);
+    CHECK(merge_loss(router, request(1)) == 0.);
+    CHECK(bids[0].stop_at - bids[1].stop_at == 649);
+    const auto order = [&] {
+        return junction_order(bids, [&](auto a, auto b) {
+            return prefer_merge(router, request(a), request(b));
+        });
+    };
+    REQUIRE(junction_order(bids).front() == 1); // Раньше выигрывала №10.
+    CHECK(order().front() == 0);               // №8 сохраняет короткий путь.
+
+    // Выбор очереди не разрешает второму ехать по резерву первого.
+    auto held = frames[0].at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = frames[0].at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto base = [&](int i, std::size_t end) {
+        auto p = paths[i];
+        p.nodes.resize(end + 1);
+        p.edges.resize(end);
+        return p;
+    };
+    auto owner = std::ranges::find(held, paths[0].robot, &ProtectedRoute::robot);
+    auto robot = std::ranges::find(fleet, paths[0].robot, &TrafficOccupant::robot);
+    REQUIRE(owner != held.end());
+    REQUIRE(robot != fleet.end());
+    REQUIRE(robot->pose);
+    const auto second = base(1, stops[1]);
+    const auto can_follow = [&] {
+        const auto gate = FixedRouteGate{}.check(graph, fleet, held, second);
+        return gate.granted && gate.released_nodes == second.nodes.size();
+    };
+    *owner = base(0, stops[0]);
+    CHECK_FALSE(can_follow());
+    // Дальше моделируем два State. Один прогресс миссии не освобождает проезд.
+    for (auto k : {stops[0], stops[0] + 1}) {
+        *owner = base(0, k);
+        owner->reached = k;
+        CHECK_FALSE(can_follow());
+        const auto& node = graph.nodes.at(owner->nodes.back());
+        robot->node = node.id;
+        robot->pose = ObservedTrafficPose{node.x, node.y, robot->pose->order, std::uint32_t(2*k)};
+        CHECK(can_follow() == (node.id == "n019"));
+    }
+}
+
+TEST_CASE("Merge preference respects readiness, age and the cost of yielding", "[merge-order]") {
+    // A и B сходятся в X, доезжают до Y и продолжают через Z к разным целям.
+    Graph g;
+    g.nodes.resize(7);
+    g.edges = {{"AX",0,2,4}, {"BX",1,2,3.4}, {"XY",2,3,3}, {"YZ",3,4,1},
+               {"ZG",4,5,1}, {"ZH",4,6,1}, {"XG",2,5,30}, {"XH",2,6,5}};
+    ProtectedRoute a{"a","a","map",1,{0,2,3,4,5},{0,2,3,4}};
+    ProtectedRoute b{"b","b","map",1,{1,2,3,4,6},{1,2,3,5}};
+    JunctionBid x{"map", {{2,4000}}, 7000, {1,2000}, true};
+    JunctionBid y{"map", {{2,3400}}, 6400, {1,0}, true};
+    const auto prefer_a = [&] {
+        routing::Router router(g, 1.);
+        return prefer_merge(router, {b,2,y}, {a,2,x});
+    };
+    REQUIRE(prefer_a());
+    SECTION("blocked exit") { x.can_go_first = false; }
+    SECTION("earlier arrival") { y.stop_at = 5900; }
+    SECTION("higher score") { ++y.rank.score; }
+    SECTION("older peer") { y.rank.wait_ms = 3000; }
+    SECTION("different map version") { ++a.version; }
+    SECTION("no measured bypass") { g.edges.pop_back(); }
+    SECTION("saving only covers the grant and margin") { g.edges[6].length = 15; }
+    SECTION("three contenders keep the group decision") {
+        std::array bids{x, y, y};
+        CHECK(junction_order(bids, [](auto, auto) { FAIL("pair rule for three"); return true; })
+              == junction_order(bids));
+        return;
+    }
+    CHECK_FALSE(prefer_a());
 }

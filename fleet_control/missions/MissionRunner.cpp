@@ -5,6 +5,7 @@
 #include "move_tail.hpp"
 #include "traffic/Deadlock.hpp"
 #include "traffic/ClearBeforeDetour.hpp"
+#include "traffic/MergeOrder.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "missions/DecisionCapture.hpp"
 #include "missions/ExitConfirmation.hpp"
@@ -3814,6 +3815,11 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                    following_exit, grants_when_checked,
                                    group_exit && grant_edges > traffic::GrantWindow::intersection_lookahead});
                 pending.back().common_approach = common_approach;
+                // Для обычной пары сравниваем путь до цели, а выдаём только проверенную base.
+                if (at_boundary && ready && !group && !detour && !allowed.first_approach &&
+                    !mission->transit_yield && mission->yield_from.empty() && approach_after.empty() &&
+                    grant_edges >= 2 && grant_edges < clear && allowed.released_nodes == wanted.nodes.size() &&
+                    !bids.back().junctions.empty()) pending.back().direct = std::move(wanted);
                 // Сохраняем исходную цель только там, где разрешено ждать.
                 // Срок ранее исчерпанного ожидания не начинаем заново.
                 if (detour && at_boundary && !allowed.shorter_tail && !mission->transit_yield &&
@@ -3831,13 +3837,18 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             const auto prefer_exit = [&](std::size_t first, std::size_t other) {
                 const auto& turn = pending[first];
                 const auto& exit = pending[other];
-                if (!turn.direct || exit.detour || !exit.group_first || !exit.shared.any() ||
+                if (!turn.direct || exit.detour ||
                     turn.grants_when_checked != grants || exit.grants_when_checked != grants) return false;
                 const auto& a = *turn.candidate->mission;
                 const auto& b = *exit.candidate;
+                auto* router = maps_.router(a.map_id);
+                if (!router || a.priority != b.mission->priority) return false;
+                // Оба едут прямо. Уже принятые резервы этот выбор не меняет.
+                if (!turn.detour) return exit.direct && traffic::prefer_merge(*router,
+                    {*turn.direct, turn.route.edges.size(), bids[first]},
+                    {*exit.direct, exit.route.edges.size(), bids[other]});
                 const auto* graph = maps_.find(a.map_id);
-                const auto* router = maps_.router(a.map_id);
-                if (!graph || !router || a.priority != b.mission->priority ||
+                if (!graph || !exit.group_first || !exit.shared.any() ||
                     !confirmed_boundary(*b.mission, *b.plan, b.step, *graph)) return false;
                 const auto budget = traffic::clear_before_detour(*graph, *router, occupants, held,
                     *turn.direct, *turn.detour, exit.route, bids[first], bids[other]);
