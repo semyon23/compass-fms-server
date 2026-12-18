@@ -11,6 +11,7 @@
 #include <string_view>
 
 namespace fms::v1 { class RobotStatus; }
+namespace traffic { struct TransitPassage; }
 
 namespace work_point {
 
@@ -99,11 +100,18 @@ struct DepartureTraffic {
     std::span<const traffic::ParkingContinuation> continuations;
 };
 
+// Только для полного снимка трафика. При повторной проверке служебного
+// переезда допустима лишь уже выбранная точка.
+struct NearbyExit {
+    std::span<const traffic::TransitPassage> passages;
+    std::optional<std::uint32_t> destination{};
+};
+
 // Если задана остановка подходящего робота, проверяем выезд после его прибытия.
 std::optional<routing::Route> departure_with_traffic(
     const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
     std::uint32_t from, std::string_view robot, const DepartureTraffic& traffic,
-    std::optional<traffic::ProjectedStop> waiting = {});
+    std::optional<traffic::ProjectedStop> waiting = {}, const NearbyExit* nearby = nullptr);
 
 // Маршрут второго шага новой поездки от уже занятой первым шагом точки.
 // Вызывающий код отдельно проверяет очередь и подтверждённую остановку.

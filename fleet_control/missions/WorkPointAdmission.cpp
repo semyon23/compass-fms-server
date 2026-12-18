@@ -218,23 +218,14 @@ std::optional<routing::Route> MissionRunner::point_departure_path(const Graph& g
     const auto* planner = maps_.timed_detour(graph.map_id);
     if (!router || !planner) return {};
 
-    // Для подъезда следующего сохраняем строгую проверку с его будущей остановкой.
-    const bool check_near = !waiting && traffic_ready();
+    // Для стоянки на путевой точке нужны маршруты всего парка, включая
+    // ещё не подтверждённые замены. Без них остаётся обычная проверка.
+    const bool check_near = traffic_ready();
+    if (destination && !check_near) return {};
     const auto protection = departure_protection(graph, active, robot, check_near);
-    std::optional<routing::Route> regular;
-    if (!destination)
-        regular = work_point::departure_with_traffic(graph, *router, planner->grant_window, from, robot,
-            {occupants, traffic_routes_, protection.goals, protection.exits}, waiting);
-    if (!check_near) return regular;
-
-    // Свой подъезд моделируем пройденным. Все чужие base сохраняем.
-    std::vector<traffic::ProtectedRoute> others;
-    for (const auto& [id, base] : traffic_routes_)
-        if (id != robot && base.map == graph.map_id) others.push_back(base);
-    auto near = traffic::near_point_departure(graph, *router, planner->grant_window,
-        {occupants, others, protection.goals, protection.exits, protection.passages}, robot, from, destination);
-    if (near && (!regular || near->seconds < regular->seconds)) return near;
-    return regular;
+    const work_point::NearbyExit nearby{protection.passages, destination};
+    return work_point::departure_with_traffic(graph, *router, planner->grant_window, from, robot,
+        {occupants, traffic_routes_, protection.goals, protection.exits}, waiting, check_near ? &nearby : nullptr);
 }
 
 MissionRunner::DepartureProtection MissionRunner::departure_protection(const Graph& graph,

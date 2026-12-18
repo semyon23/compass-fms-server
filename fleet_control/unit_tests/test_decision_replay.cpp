@@ -6238,3 +6238,75 @@ TEST_CASE("A costly reversal respects progress and a confirmed change of owner",
         CHECK(choice.detour->nodes == data.at("295").at("gate").at("detour").at("nodes").get<std::vector<std::uint32_t>>());
     }
 }
+
+TEST_CASE("A queued approach leaves a usable exit from the shared point", "[projected-exit][decision-replay]") {
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_projected_exit.json");
+    const auto data = json::parse(input);
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const GrantWindow window(graph, speed);
+    for (const int line : {192, 203, 274, 275, 1135, 1429, 1445, 1447, 1488, 1520}) {
+        CAPTURE(line);
+        const auto& f = data.at(std::to_string(line));
+        const auto owner = f.at("owner").get<std::string>();
+        const auto point = f.at("from").get<std::uint32_t>();
+        const auto approach = f.at("approach").get<ProtectedRoute>();
+        const auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+        const auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+        const auto goals = f.at("goals").get<std::vector<std::uint32_t>>();
+        std::map<std::string, ProtectedRoute> bases;
+        std::vector<TransitPassage> passages;
+        std::vector<ParkingContinuation> exits;
+        for (const auto& h : held) {
+            bases.emplace(h.robot, h);
+            if (h.robot == owner) continue;
+            const auto edges = f.at("tails").at(h.robot).get<std::vector<std::uint32_t>>();
+            for (auto e : edges) passages.push_back({h.robot, e});
+            if (!edges.empty() && graph.edges.at(edges.back()).to != h.nodes.back())
+                exits.push_back({h.nodes.back(), graph.edges.at(edges.back()).to, false, h.robot});
+        }
+        // Сначала проверяем подъезд по настоящим резервам. Только потом
+        // моделируем остановку второго и пробуем освободить общую точку.
+        const auto grant = FixedRouteGate{}.check(graph, fleet, held, approach);
+        REQUIRE(grant.granted);
+        REQUIRE(grant.released_nodes == approach.nodes.size());
+        const ProjectedStop stop{approach.robot, approach.nodes.back()};
+        const work_point::DepartureTraffic traffic{fleet, bases, goals, exits};
+        const auto old = work_point::departure_with_traffic(graph, router, window, point, owner, traffic, stop);
+        CHECK(old.has_value() == f.at("regular").get<bool>());
+        const work_point::NearbyExit nearby{passages};
+        const auto route = work_point::departure_with_traffic(graph, router, window, point, owner, traffic, stop, &nearby);
+        const auto& base = bases.at(approach.robot);
+        const auto boundary = window.junction_end(std::span(base.nodes).subspan(base.reached),
+            std::span(approach.nodes).subspan(base.nodes.size() - 1), 2, false,
+            [&](auto i) { return i == 2 && route.has_value(); });
+        // Между 1445 и 1447 №2 освободила n040, но ещё держит n008.
+        const bool blocked = line == 1135 || line == 1429 || line == 1445;
+        CHECK(boundary == (blocked ? 0 : 2));
+        if (blocked) {
+            CHECK_FALSE(route); // №10 ещё не может оставить свободный выезд для №4.
+            continue;
+        }
+        REQUIRE(route);
+        if (line == 1520) {
+            REQUIRE(old); // №9 уже претендует на n071. Остаётся обычный выезд.
+            CHECK(route->nodes == old->nodes);
+            continue;
+        }
+        const auto end = graph.node_index.at(f.at("mission") == 10 ? "n071" : "n079");
+        CHECK(route->nodes == std::vector<std::uint32_t>{point, window.single_access(point).value(), end});
+        // До подтверждения State реальный резерв остаётся на прежнем узле.
+        CHECK(base.nodes.back() != stop.node);
+        CHECK_FALSE(base.terminal_parking);
+        if (line == 275) {
+            // Есть дальний выезд, но он не подтверждает команду именно к n079.
+            const work_point::NearbyExit exact{passages, end};
+            REQUIRE(work_point::departure_with_traffic(graph, router, window, point, owner, traffic, stop, &exact));
+            auto changed = passages;
+            changed.push_back({approach.robot, route->edges.back()});
+            const work_point::NearbyExit taken{changed, end};
+            CHECK_FALSE(work_point::departure_with_traffic(graph, router, window, point, owner, traffic, stop, &taken));
+        }
+    }
+}

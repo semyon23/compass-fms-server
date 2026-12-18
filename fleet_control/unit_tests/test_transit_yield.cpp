@@ -245,7 +245,7 @@ TEST_CASE("A confirmed transit departure can finish after the ordinary short wai
     }
 }
 
-TEST_CASE("A short work point exit must leave room for the queue", "[near-point-exit][transit-yield]") {
+TEST_CASE("A short work point exit must leave room for the queue", "[near-point-exit][transit-yield][projected-exit]") {
     using namespace traffic;
     enum Node : std::uint32_t { Point, Entry, Stop, East, Top, Corner, West, North };
     Graph g{.map_id = "yard", .version = 1};
@@ -302,6 +302,18 @@ TEST_CASE("A short work point exit must leave room for the queue", "[near-point-
     };
     const auto route = find();
     REQUIRE(route.has_value() == allowed);
+    // У той же очереди проверяем стоянку S заранее и при фактическом выезде.
+    // Северный робот остаётся защищённым, западный сохраняет свою base.
+    const std::map<std::string, ProtectedRoute> bases{{"w", held[0]}, {"n", held[1]}};
+    const work_point::DepartureTraffic traffic{fleet, bases, goals, exits};
+    const work_point::NearbyExit exact{passages, Stop};
+    const auto check_stop = [&](std::optional<ProjectedStop> waiting) {
+        return work_point::departure_with_traffic(g, router, window, Point, "first", traffic, waiting, &exact);
+    };
+    CHECK(check_stop(ProjectedStop{"n", North}).has_value() == allowed);
+    CHECK(check_stop({}).has_value() == allowed);
+    CHECK_FALSE(check_stop(ProjectedStop{"n", Entry})); // Единственный въезд.
+    CHECK_FALSE(check_stop(ProjectedStop{"n", Stop}));  // Сама стоянка занята.
     if (route) {
         CHECK(route->nodes == std::vector<std::uint32_t>{Point, Entry, Stop});
         CHECK(find(Stop));

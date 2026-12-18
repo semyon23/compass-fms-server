@@ -2,6 +2,7 @@
 
 #include "fms_types.pb.h"
 #include "traffic/FixedRouteGate.hpp"
+#include "traffic/TransitYield.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -253,7 +254,7 @@ std::optional<routing::Route> departure(
 std::optional<routing::Route> departure_with_traffic(
     const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
     std::uint32_t from, std::string_view robot, const DepartureTraffic& traffic_state,
-    std::optional<traffic::ProjectedStop> waiting) {
+    std::optional<traffic::ProjectedStop> waiting, const NearbyExit* nearby) {
     auto occupants = traffic_state.occupants;
     auto continuations = traffic_state.continuations;
     std::vector<traffic::TrafficOccupant> projected_occupants;
@@ -286,19 +287,42 @@ std::optional<routing::Route> departure_with_traffic(
         }
     }
     std::vector<const traffic::ProtectedRoute*> issued;
+    const traffic::ProtectedRoute* approach = nullptr;
     for (const auto& [id, base] : traffic_state.held) {
         if (id == robot || base.map != graph.map_id) continue;
         if (base.version != graph.version || base.reached >= base.nodes.size()) return {};
-        if (waiting && id == waiting->robot) continue;
+        if (waiting && id == waiting->robot) {
+            approach = &base;
+            continue;
+        }
         const auto live = std::span(base.nodes).subspan(base.reached);
         occupied.insert(occupied.end(), live.begin(), live.end());
         issued.push_back(&base);
         if (base.terminal_parking) parked.push_back(base.nodes.back());
     }
-    const traffic::PointPassage geometry(graph, occupants, issued);
-    if (geometry.unknown_geometry()) return {};
-    return departure(graph, router, window, from, occupied, traffic_state.goals,
-        continuations, parked, [&](auto edge, auto to) { return geometry.clear(robot, edge, to); });
+    std::optional<routing::Route> regular;
+    // При повторной проверке конкретной стоянки другой выезд не подходит.
+    if (!nearby || !nearby->destination) {
+        const traffic::PointPassage geometry(graph, occupants, issued);
+        if (geometry.unknown_geometry()) return {};
+        regular = departure(graph, router, window, from, occupied, traffic_state.goals,
+            continuations, parked, [&](auto edge, auto to) { return geometry.clear(robot, edge, to); });
+    }
+    if (!nearby || (waiting && !approach)) return regular;
+
+    // В расчёте выезда второй уже доехал. Защищаем его остановку до
+    // окончания манёвра первого. Действующие base в traffic_state не меняем.
+    std::vector<traffic::ProtectedRoute> others;
+    others.reserve(issued.size() + (approach ? 1 : 0));
+    for (const auto* base : issued) others.push_back(*base);
+    if (approach)
+        others.push_back({approach->robot, approach->key, graph.map_id, graph.version,
+                          {waiting->node}, {}, 0, true});
+    auto near = traffic::near_point_departure(graph, router, window,
+        {occupants, others, traffic_state.goals, continuations, nearby->passages},
+        std::string(robot), from, nearby->destination);
+    if (near && (!regular || near->seconds < regular->seconds)) return near;
+    return regular;
 }
 
 std::optional<routing::Route> follow_up_route(
