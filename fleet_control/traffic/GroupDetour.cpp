@@ -21,7 +21,105 @@ std::pair<std::size_t, std::size_t> overlap(Path a, Path b, GrantWindow::Passage
             }
     return {i_end, j_end};
 }
+
+std::size_t opposing_exit(const GrantWindow& window, Path direct, Path nodes,
+                          GrantWindow::PassageEdges& reverse) {
+    const auto last = overlap(direct, nodes, nullptr, &reverse).second;
+    return window.shared_exit(nodes, nodes.size() - 1, reverse, [&](auto i) {
+        return i > last && !std::ranges::contains(direct, nodes[i]);
+    });
+}
 } // namespace
+
+std::optional<OpposingQueue> opposing_clearance(const GrantWindow& window, const ProtectedRoute& self,
+                                                std::span<const ReadyPassage> peers) {
+    const auto ahead = [&](const ProtectedRoute& p) -> Path {
+        if (p.map != self.map || p.version != self.version || p.nodes.size() != p.edges.size() + 1 ||
+            p.reached >= p.edges.size()) return {};
+        return Path(p.nodes).subspan(p.reached, 1 + std::min(horizon, p.edges.size() - p.reached));
+    };
+    const auto direct = ahead(self);
+    if (direct.empty()) return {};
+    OpposingQueue queue{.boundary = self.reached};
+    for (const auto& peer : peers) {
+        const auto& p = peer.path;
+        const auto nodes = ahead(p);
+        if (nodes.empty() || p.robot == self.robot) return {};
+        GrantWindow::PassageEdges reverse;
+        const auto exit = opposing_exit(window, direct, nodes, reverse);
+        // Если сами перекроем выезд, ждать на этом месте нельзя.
+        if (!exit || std::ranges::contains(nodes.first(exit + 1), direct.front())) return {};
+        // Считаем проезды последовательно, лишь до выхода за общий участок.
+        const auto edges = Path(p.edges).subspan(p.reached, exit);
+        const auto drive = window.remaining_time(edges, {0, 1.0});
+        if (drive >= GroupTurn::max_wait - queue.delay - margin) return {};
+        if (!queue.members.emplace(p.robot, OpposingQueue::Passage{
+                p.key, p.reached, {edges.begin(), edges.end()}}).second) return {};
+        queue.delay += drive + margin;
+    }
+    return queue;
+}
+
+const OpposingQueue::Passage* queued_passage(const OpposingQueue& queue, const ProtectedRoute& owner) {
+    // Проверяем всю согласованную часть до выхода, даже если State уже
+    // подтвердил несколько промежуточных узлов. Хвост после выхода не важен.
+    const auto member = queue.members.find(owner.robot);
+    if (member == queue.members.end()) return nullptr;
+    const auto& path = member->second;
+    if (path.key != owner.key || owner.reached < path.reached || path.reached > owner.edges.size() ||
+        path.edges.size() > owner.edges.size() - path.reached ||
+        !std::ranges::equal(Path(owner.edges).subspan(path.reached, path.edges.size()), path.edges)) return nullptr;
+    return owner.reached < path.reached + path.edges.size() ? &path : nullptr;
+}
+
+std::optional<DetourWait> follow_queued_exit(
+    const DetourWait& wait, const ProtectedRoute& self, const ProtectedRoute& owner,
+    const DetourObservation& state, const DetourTiming& timing) {
+    if (!wait.confirmed_exit || !wait.queue || !timing.opposing_queue || timing.tick >= wait.until ||
+        wait.route_key != self.key || wait.queue->boundary != self.reached ||
+        owner.map != self.map || owner.version != self.version) return {};
+    const auto* path = queued_passage(*wait.queue, owner);
+    if (!path || state.confirmed_exit_edges < path->reached + path->edges.size() - owner.reached) return {};
+
+    // Тот, кто получил base, исчезает из готовых заявок. Сравниваем
+    // оставшихся и проверяем, что здесь по-прежнему разрешено ждать.
+    const bool same = wait.blocker == owner.robot;
+    if (same && (wait.blocker_key != owner.key || owner.reached < wait.blocker_reached)) return {};
+    auto ready = timing.opposing_queue();
+    if (!ready || ready->boundary != self.reached || !ready->members.emplace(owner.robot, *path).second) return {};
+    auto next = wait;
+    if (!same) next.queue->members.erase(wait.blocker);
+    if (ready->members != next.queue->members) return {};
+    next.queue->delay = ready->delay + timing.planner.grant_window.remaining_time(path->edges, {0, 1.0}) + margin;
+    next.blocker = owner.robot;
+    next.blocker_key = owner.key;
+    next.blocker_reached = owner.reached;
+    next.review.reset();
+    next.blocker_order = state.moving_order;
+
+    // Окно предыдущего робота не относится к следующему. После подтверждения
+    // base даём одну короткую проверку старта внутри исходного срока.
+    const auto review_end = std::min(wait.until, timing.tick +
+        std::chrono::milliseconds(DetourTiming::max_state_review));
+    if (state.moving_order) {
+        if (state.moving_order->map_version != self.version ||
+            (same && wait.blocker_order && wait.blocker_order != state.moving_order)) return {};
+    } else if (state.departure_state_ms) {
+        if (same) {
+            if (wait.blocker_order || !wait.review || timing.tick >= wait.review->until) return {};
+            next.review = wait.review;
+        } else {
+            next.review = DetourStateReview{*state.departure_state_ms, review_end};
+        }
+    } else if (same && state.arrival && wait.blocker_order == state.arrival->order &&
+               owner.reached + 1 == owner.edges.size() && !(wait.review && wait.review->awaiting_arrival)) {
+        next.blocker_order = wait.blocker_order;
+        next.review = DetourStateReview{state.arrival->state_at_ms, review_end, true, true};
+    } else {
+        return {};
+    }
+    return next;
+}
 
 void GroupTurn::Cost::add(Time drive, Time delay) {
     finish = std::max(finish, drive + std::min(delay, kForever - drive));
@@ -148,10 +246,7 @@ std::optional<GroupTurn> group_detour(
             const auto& b = candidate.path;
             const auto nodes = Path(b.nodes).subspan(b.reached, 1 + std::min(horizon, b.edges.size() - b.reached));
             GrantWindow::PassageEdges reverse;
-            const auto back = overlap(path, nodes, nullptr, &reverse).second;
-            const auto end = window.shared_exit(nodes, nodes.size() - 1, reverse, [&](auto i) {
-                return i > back && !std::ranges::contains(path, nodes[i]);
-            });
+            const auto end = opposing_exit(window, path, nodes, reverse);
             if (!end) continue;
             first = &candidate;
             turn.peer = b;

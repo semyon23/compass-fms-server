@@ -1,4 +1,5 @@
 #include "FixedRouteGate.hpp"
+#include "traffic/GroupDetour.hpp"
 #include "traffic/PointPassage.hpp"
 #include <algorithm>
 #include <cmath>
@@ -796,6 +797,7 @@ GateResult FixedRouteGate::check_impl(
                 // Срок относится к ожиданию этого шага. Новый заказ соседа
                 // может изменить выбор пути, но не возобновляет потраченный срок.
                 const bool exit_wait = wait && wait->confirmed_exit;
+                const bool queued_owner = exit_wait && wait->queue && wait->queue->members.contains(blocker);
                 // Проезд очередного узла не меняет заказ. Передать его
                 // другому владельцу или другой попытке нельзя.
                 const auto exit_order = exit_wait && same_route && blocker == wait->blocker
@@ -829,7 +831,7 @@ GateResult FixedRouteGate::check_impl(
                 }
 
                 // Пока кадр именно тот же, сохраняем решение до события или дедлайна.
-                if (wait && wait->review && !wait->review->awaiting_extension && same_base && !expired &&
+                if (!queued_owner && wait && wait->review && !wait->review->awaiting_extension && same_base && !expired &&
                     blocker == wait->blocker &&
                     i == old_size && !waiting_path_opposed && timing->tick < wait->review->until &&
                     observe_peer().departure_state_ms == wait->review->state_at_ms)
@@ -890,7 +892,7 @@ GateResult FixedRouteGate::check_impl(
                                 waiting_leaves_exit(owner, confirmed);
                         };
                         const auto review_before_reversing = [&](const routing::Route& route) -> std::optional<GateResult> {
-                            if (clearance || expired || (wait && wait->review) || !reverses_at_boundary(route) ||
+                            if (queued_owner || clearance || expired || (wait && wait->review) || !reverses_at_boundary(route) ||
                                 held_by_blocker == by_robot.end() ||
                                 (lane_blocked && node_blocked && lane_owner != node_owner)) return std::nullopt;
                             const auto& owner = *held_by_blocker->second;
@@ -924,7 +926,7 @@ GateResult FixedRouteGate::check_impl(
                                 .continuation_deadline = continuation_deadline(route, owner)});
                         };
                         const auto review_at_boundary = [&]() -> std::optional<GateResult> {
-                            if (!exit_wait || expired || clearance || !wait->continuation_deadline ||
+                            if (queued_owner || !exit_wait || expired || clearance || !wait->continuation_deadline ||
                                 held_by_blocker == by_robot.end() || blocker != wait->blocker ||
                                 !(saving(*detour) > DetourTiming::max_exit_wait) ||
                                 (lane_blocked && node_blocked && lane_owner != node_owner))
@@ -952,6 +954,7 @@ GateResult FixedRouteGate::check_impl(
                             auto next = *wait;
                             next.blocker_reached = owner.reached;
                             next.blocker_order.reset();
+                            next.queue.reset();
                             next.until = *wait->continuation_deadline;
                             next.reason = reason + " (wait for confirmed extension at the boundary)";
                             next.review = DetourStateReview{*state.boundary_state_ms, review_until, true};
@@ -962,6 +965,19 @@ GateResult FixedRouteGate::check_impl(
                                 (lane_blocked && node_blocked && lane_owner != node_owner)) return std::nullopt;
                             const auto& owner = *held_by_blocker->second;
                             const auto state = timing->observe(owner);
+                            if (queued_owner) {
+                                // Смена владельца ожидаема, только если он получил
+                                // именно согласованный выезд, а разворот всё ещё дорог.
+                                const auto confirmed = state.confirmed_exit_edges;
+                                if (!reverses_at_boundary(*detour) || saving(*detour) <= DetourTiming::max_exit_wait ||
+                                    !confirmed_exit_time(owner, resources, edge, node, timing->planner.grant_window,
+                                                         confirmed, kForever, false) ||
+                                    !waiting_leaves_exit(owner, confirmed)) return std::nullopt;
+                                auto next = follow_queued_exit(*wait, wanted, owner, state, *timing);
+                                if (!next || next->queue->delay >= saving(*detour)) return std::nullopt;
+                                next->reason = reason + " (waiting for queued exit before reversing)";
+                                return wait_here(*next);
+                            }
                             auto review = wait ? wait->review : std::nullopt;
                             const bool extended = review && review->awaiting_extension;
                             const bool followed_exit = exit_order &&
@@ -1031,7 +1047,27 @@ GateResult FixedRouteGate::check_impl(
                             };
                             // На последнем State ждём только применения резерва:
                             // полсекунды запаса на движение здесь не нужны.
-                            if (!(release <= budget_ms) && !(awaiting_final_state && budget_ms >= 1)) {
+                            const bool fits_budget = release <= budget_ms || (awaiting_final_state && budget_ms >= 1);
+                            std::optional<OpposingQueue> queue;
+                            bool keep_deadline = false;
+                            if ((fits_budget || (wait && wait->queue)) && detour_avoids_queue()) {
+                                // Подтверждение движения, свободный выезд и возможность
+                                // стоять здесь проверяем даже при неизменной очереди.
+                                if (!followed_exit || (!confirmed_motion && !awaiting_final_state) ||
+                                    !reverses_at_boundary(*detour) || saved_ms <= DetourTiming::max_exit_wait ||
+                                    !timing->opposing_queue || (!long_reverse_wait && !waiting_leaves_exit(owner, confirmed)))
+                                    return std::nullopt;
+                                queue = timing->opposing_queue();
+                                if (!queue || queue->delay <= 0 || queue->delay >= saved_ms - release)
+                                    return std::nullopt;
+
+                                // Между State прогноз всё ещё содержит целое ребро.
+                                // Второй раз не вычитаем его из уже убывающего срока.
+                                keep_deadline = wait->queue == queue && owner.reached >= wait->blocker_reached;
+                                if (!keep_deadline && (!confirmed_motion || queue->delay >= budget_ms - release))
+                                    return std::nullopt;
+                            }
+                            if (!fits_budget && !keep_deadline) {
                                 // Между State сохраняем прежний срок. Свежий снимок
                                 // должен укладываться в него с учётом времени наблюдения.
                                 if (followed_exit && same_base && state.moving_order &&
@@ -1043,20 +1079,22 @@ GateResult FixedRouteGate::check_impl(
                                     if (fits && left.count() <= saved_ms && !detour_avoids_queue() &&
                                         waiting_leaves_exit(owner, confirmed)) {
                                         auto next = *wait;
+                                        // Срок ожидания лидера прежний. Вернувшуюся
+                                        // встречную заявку будем оценивать заново.
+                                        next.queue.reset();
                                         next.reason = reason + " (wait for confirmed exit until previous deadline)";
                                         return wait_here(next);
                                     }
                                 }
                                 return std::nullopt;
                             }
-                            if (detour_avoids_queue() || ((extended || awaiting_final_state) &&
-                                !waiting_leaves_exit(owner, confirmed)))
+                            if ((extended || awaiting_final_state) && !waiting_leaves_exit(owner, confirmed))
                                 return std::nullopt;
-
                             if (awaiting_final_state) {
                                 // Подтверждённое движение закончилось у конца base.
                                 // Запоминаем резерв на момент начала короткого ожидания.
                                 auto next = *wait;
+                                next.queue = std::move(queue);
                                 next.blocker_reached = owner.reached;
                                 next.reason = reason + " (wait for final arrival State)";
                                 const auto review_ms = static_cast<Time>(std::min<double>(budget_ms, DetourTiming::max_state_review));
@@ -1070,10 +1108,11 @@ GateResult FixedRouteGate::check_impl(
                             auto comparison = std::format(
                                 "{} ({}, direct {:.2f}s, release ~{:.2f}s, detour {:.2f}s)",
                                 reason, detail, direct, release / 1'000.0, detour->seconds);
+                            if (queue) comparison += std::format(" (opposing queue ~{:.2f}s)", queue->delay / 1'000.0);
                             if (i > old_size && !extended)
                                 return GateResult{true, std::move(comparison), i, {}, {}, blocker, free_nodes};
                             // Смена узла или ревизии соседа не даёт нового срока.
-                            const auto deadline = clearance ? clearance->until :
+                            const auto deadline = keep_deadline ? wait->until : clearance ? clearance->until :
                                 timing->tick + std::chrono::milliseconds(static_cast<Time>(budget_ms));
                             if (review) review->until = timing->tick;
                             return wait_here({.route_key = old.key, .blocker = blocker, .blocker_key = owner.key,
@@ -1082,7 +1121,8 @@ GateResult FixedRouteGate::check_impl(
                                 .blocker_order = followed_exit ? exit_order :
                                     (long_reverse_wait || extended ? state.moving_order : std::nullopt),
                                 .confirmed_exit = true, .review = review,
-                                .continuation_deadline = continuation_deadline(*detour, owner)});
+                                .continuation_deadline = continuation_deadline(*detour, owner),
+                                .queue = std::move(queue)});
                         };
                         if (keep_waiting()) {
                             if (!waiting_path_opposed || opposed(detour->nodes)) return wait_here(*wait);

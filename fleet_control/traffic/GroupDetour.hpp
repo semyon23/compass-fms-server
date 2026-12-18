@@ -10,6 +10,18 @@ struct ReadyPassage {
     GrantRank rank;
 };
 
+// Пустая очередь означает, что больше никто не ждёт. Нет значения — оценка недоступна.
+std::optional<OpposingQueue> opposing_clearance(const GrantWindow&, const ProtectedRoute& self,
+                                                std::span<const ReadyPassage> peers);
+
+// Есть ли в фактической base все согласованные рёбра до выхода.
+const OpposingQueue::Passage* queued_passage(const OpposingQueue&, const ProtectedRoute& owner);
+
+// Участок занял один из ранее учтённых встречных. Переносим только ожидание.
+std::optional<DetourWait> follow_queued_exit(
+    const DetourWait& wait, const ProtectedRoute& self, const ProtectedRoute& owner,
+    const DetourObservation& state, const DetourTiming& timing);
+
 // Это порядок ожидания. Разрешение на движение выдаёт только обычный шлюз.
 struct GroupTurn {
     using Clock = std::chrono::steady_clock;

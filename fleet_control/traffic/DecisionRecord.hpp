@@ -10,6 +10,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ProtectedRoute, robot, key, map, version, nod
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ObservedTrafficPose, x, y, order, sequence)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ForecastProgress, observed_at, remaining_fraction, incoming_remaining, confirmed_edges)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(DetourOrder, map_version, revision)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(OpposingQueue::Passage, key, reached, edges)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(OpposingQueue, boundary, members, delay)
 
 inline void to_json(nlohmann::json& out, const TrafficOccupant& robot) {
     out = {{"robot", robot.robot}, {"map", robot.map}, {"node", robot.node},
@@ -65,6 +67,7 @@ inline json wait_record(const DetourWait* w, Clock::time_point tick) {
     if (w->blocker_order) record["blocker_order"] = *w->blocker_order;
     if (!w->timed_path.empty()) record["timed_path"] = w->timed_path;
     if (w->confirmed_exit) record["confirmed_exit"] = true;
+    if (w->queue) record["queue"] = *w->queue;
     if (w->continuation_deadline) {
         record["continuation_left_ms"] =
             std::chrono::ceil<std::chrono::milliseconds>(*w->continuation_deadline - tick).count();

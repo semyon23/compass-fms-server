@@ -68,6 +68,21 @@ namespace traffic {
         bool awaiting_arrival = false;
     };
 
+    // Учитываем только путь встречного до выхода. Порядок обхода роботов
+    // и смена хвоста за выходом не меняют уже оценённую очередь.
+    struct OpposingQueue {
+        struct Passage {
+            std::string key;
+            std::size_t reached{};
+            std::vector<std::uint32_t> edges;
+            bool operator==(const Passage&) const = default;
+        };
+        std::size_t boundary{};
+        std::map<std::string, Passage> members;
+        Time delay{};
+        bool operator==(const OpposingQueue&) const = default;
+    };
+
     struct DetourWait {
         std::string route_key;
         std::string blocker;
@@ -83,6 +98,7 @@ namespace traffic {
         std::optional<DetourStateReview> review{};
         // Верхняя граница, рассчитанная при первом сравнении с дорогим объездом.
         std::optional<std::chrono::steady_clock::time_point> continuation_deadline{};
+        std::optional<OpposingQueue> queue{};
     };
 
     struct GateResult {
@@ -174,6 +190,8 @@ namespace traffic {
         // Есть ли на этом пути встречная заявка, уже готовая у общего въезда.
         std::function<bool(std::span<const std::uint32_t>)> ready_opposing{};
         std::optional<TransitClearance> transit_clearance{};
+        // Только для сравнения с разворотом. Без данных сохраняем прежний выбор.
+        std::function<std::optional<OpposingQueue>()> opposing_queue{};
     };
 
     // Один срок на границу base. Храним только решение подождать, без разрешения ехать.

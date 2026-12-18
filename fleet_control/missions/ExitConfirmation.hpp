@@ -3,6 +3,7 @@
 #include "missions/ExtensionCommand.hpp"
 #include "missions/RecoveryAssessment.hpp"
 #include "traffic/GrantWait.hpp"
+#include "traffic/GroupDetour.hpp"
 #include <algorithm>
 
 namespace traffic {
@@ -19,6 +20,7 @@ struct ExitConfirmation {
     std::uint64_t epoch;
     Clock::time_point until;
     std::size_t extended_from = 0; // Ненулевое только при продлении уже ожидаемого выезда.
+    bool queued_exit = false; // Выезд участника очереди. Исходный срок хранится в DetourWait.
 
     // Учитываем только принятую control команду, которая дописала узлы
     // после прежней base. Один новый номер в State этого не доказывает.
@@ -27,24 +29,32 @@ struct ExitConfirmation {
         const ProtectedRoute& before, const ProtectedRoute& after, const ExtensionCommand& command,
         std::size_t step, std::uint32_t attempt, std::uint64_t stream) {
         const auto& req = command.request();
-        if (!wait.confirmed_exit || !wait.blocker_order || now >= wait.until ||
-            wait.blocker != before.robot || wait.blocker_key != before.key ||
-            wait.blocker_reached != before.reached || before.reached >= before.edges.size() ||
+        if (!wait.confirmed_exit || now >= wait.until ||
             command.requires_scope() || command.state() == ExtensionCommand::State::Blocked ||
             req.has_replace_tail() || !req.revision() || req.released_nodes() != after.nodes.size() ||
             req.move_node_id() != "s" + std::to_string(step) ||
-            *wait.blocker_order != DetourOrder{before.version, req.revision() - 1} ||
             after.key != before.key || after.robot != before.robot || after.reached != before.reached ||
             after.map != before.map || after.version != before.version ||
             before.nodes.size() >= after.nodes.size() || before.edges.size() >= after.edges.size() ||
             !std::equal(before.nodes.begin(), before.nodes.end(), after.nodes.begin()) ||
             !std::equal(before.edges.begin(), before.edges.end(), after.edges.begin())) return std::nullopt;
 
+        const bool queued = before.reached == before.edges.size();
+        if (queued) {
+            // Очередь ещё хранит предыдущего лидера. До первого State
+            // ждём только подтверждение конкретной новой команды.
+            if (!wait.queue || wait.blocker == before.robot) return {};
+            const auto* path = queued_passage(*wait.queue, after);
+            if (!path || path->reached != before.reached) return {};
+        } else if (before.reached > before.edges.size() || wait.blocker != before.robot ||
+                   wait.blocker_key != before.key || wait.blocker_reached != before.reached ||
+                   wait.blocker_order != DetourOrder{before.version, req.revision() - 1}) return {};
+
         // Секунда на рассинхронизацию двух потоков входит в старый срок.
         const auto end = now + std::chrono::milliseconds(DetourTiming::max_state_review);
         return ExitConfirmation{wait.route_key, before.key, req.mission_id(), before.robot,
             waiting_revision, req.revision(), attempt, before.version, step, after.nodes.size(),
-            stream, std::min(end, wait.until), before.nodes.size()};
+            stream, std::min(end, wait.until), queued ? 0 : before.nodes.size(), queued};
     }
 
     static std::optional<Clock::time_point> deadline(Clock::time_point now, Time budget,

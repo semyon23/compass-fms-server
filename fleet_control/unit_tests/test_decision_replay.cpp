@@ -75,6 +75,7 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         if (w.contains("blocker_order")) wait->blocker_order = w.at("blocker_order").get<DetourOrder>();
         if (w.contains("timed_path")) w.at("timed_path").get_to(wait->timed_path);
         wait->confirmed_exit = w.value("confirmed_exit", false);
+        if (w.contains("queue")) wait->queue = w.at("queue").get<OpposingQueue>();
         if (w.contains("continuation_left_ms"))
             wait->continuation_deadline = tick + std::chrono::milliseconds(w.at("continuation_left_ms").get<Time>());
         if (const auto review = w.find("review"); review != w.end()) {
@@ -120,7 +121,15 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         if (saved->contains("start_left_ms"))
             transit_clearance->start_until = tick + std::chrono::milliseconds(saved->at("start_left_ms").get<std::int64_t>());
     }
-    const DetourTiming timing{planner, observe, tick, wait ? &*wait : nullptr, std::move(ready_opposing), transit_clearance};
+    DetourTiming timing{planner, observe, tick, wait ? &*wait : nullptr, std::move(ready_opposing), transit_clearance};
+    // В старых журналах есть только флаг очереди. Не придумываем отсутствующие пути.
+    if (const auto paths = frame.find("queue_paths"); paths != frame.end()) {
+        timing.opposing_queue = [&, paths] {
+            std::vector<ReadyPassage> peers;
+            for (const auto& path : *paths) peers.push_back({path.get<ProtectedRoute>(), {}});
+            return opposing_clearance(planner.grant_window, wanted, peers);
+        };
+    }
     const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
         if (!i || i + 1 >= path.size()) return false;
         return frame.at("following_stops").at(std::format("{}/{}/{}", path[i - 1], path[i], path[i + 1])).get<bool>();
@@ -165,6 +174,8 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         actual_record["wait"].erase("continuation_left_ms");
     const auto& expected_wait = frame.at("gate").at("wait");
     if (actual.wait && expected_wait.is_object()) {
+        // В старых одиночных кадрах нет состава ранее оценённой очереди.
+        if (!expected_wait.contains("queue")) actual_record["wait"].erase("queue");
         const auto expected_left = expected_wait.at("left_ms").get<Time>();
         const auto actual_left = actual_record.at("wait").at("left_ms").get<Time>();
         // В журнал попадают целые миллисекунды, а исходный расчёт
@@ -5044,4 +5055,463 @@ TEST_CASE("A close opposing robot keeps its turn when the leader clears", "[grou
             }
         }
     }
+}
+
+TEST_CASE("A newly ready opponent does not force an expensive reversal", "[queued-exit-cost][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto data = json::parse(std::ifstream(dir / "v10_queued_exit.json"));
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto& before = data.at("before");
+    auto after = data.at("after");
+
+    // Кадр 1139. №9 выезжает, №7 уже ждёт у n056.
+    const auto first = replay_frame(graph, router, planner, before);
+    REQUIRE(first.wait);
+    REQUIRE(first.wait->until == Clock::time_point{} + 30s);
+    const auto dt = std::chrono::milliseconds(after.at("at_ms").get<Time>() - before.at("at_ms").get<Time>());
+    REQUIRE(dt == 205ms);
+    REQUIRE(after.at("prior_wait") == replay::wait_record(&*first.wait, Clock::time_point{} + dt));
+
+    // Кадр 1141 сохранил только флаг очереди. Путь №8 есть в кадре 1142 того же такта.
+    const auto& peer = data.at("peer");
+    REQUIRE(peer.at("at_ms") == after.at("at_ms"));
+    const auto path = peer.at("wanted").get<ProtectedRoute>();
+    const auto bases = after.at("held").get<std::vector<ProtectedRoute>>();
+    const auto anchor = std::ranges::find(bases, path.robot, &ProtectedRoute::robot);
+    REQUIRE(anchor != bases.end());
+    REQUIRE(anchor->key == path.key);
+    REQUIRE(anchor->reached == path.reached);
+    REQUIRE(anchor->edges.size() == path.reached);
+    REQUIRE(path.nodes.size() >= anchor->nodes.size());
+    REQUIRE(std::ranges::equal(std::span(path.nodes).first(anchor->nodes.size()), anchor->nodes));
+    after["queue_paths"] = json::array({peer.at("wanted")});
+    const auto plan = [&] { return replay_frame(graph, router, planner, after, false); };
+    SECTION("a flag alone cannot price the queue") {
+        after.erase("queue_paths");
+        const auto old = plan();
+        REQUIRE(old.detour);
+        CHECK(std::abs(old.detour->seconds - after.at("gate").at("detour").at("seconds").get<double>()) < 1e-6);
+    }
+    SECTION("same deadline and no new permission") {
+        const std::array peers{ReadyPassage{path, {}}};
+        const auto self = after.at("wanted").get<ProtectedRoute>();
+        const auto queue = opposing_clearance(planner.grant_window, self, peers);
+        REQUIRE(queue);
+        CHECK(queue->delay == 13'223);
+        const auto choice = plan();
+        REQUIRE_FALSE(choice.detour);
+        REQUIRE_FALSE(choice.granted);
+        REQUIRE(choice.wait);
+        CHECK(choice.wait->confirmed_exit);
+        CHECK(choice.wait->blocker_order == first.wait->blocker_order);
+        CHECK(choice.wait->until == first.wait->until - dt);
+        CHECK(choice.released_nodes == first.released_nodes);
+    }
+    SECTION("the two exits must fit strictly inside the remaining time") {
+        // 12 458 мс на лидера и 13 223 мс на встречного с запасами.
+        after["prior_wait"]["left_ms"] = 25'682;
+        REQUIRE(plan().wait);
+        after["prior_wait"]["left_ms"] = 25'681;
+        REQUIRE(plan().detour);
+    }
+    SECTION("time remains but the detour is now cheaper") {
+        // Замедляем только первое ребро прямого пути. Срок и очередь те же.
+        auto slow = graph;
+        const auto self = after.at("wanted").get<ProtectedRoute>();
+        slow.edges.at(self.edges.at(self.reached)).max_speed = 0.1;
+        TimedDetourPlanner costs(slow, speed);
+        routing::Router routes(slow, speed);
+        REQUIRE(replay_frame(slow, routes, costs, after, false).detour);
+    }
+    SECTION("the opponent ends on the shared lane") {
+        auto short_path = path;
+        short_path.nodes.pop_back();
+        short_path.edges.pop_back();
+        after["queue_paths"][0] = short_path;
+        REQUIRE(plan().detour);
+    }
+    SECTION("our stop would block the opponent") {
+        // Встречному нужно проехать через занятое нами место ожидания.
+        auto blocked = path;
+        blocked.reached = 0;
+        blocked.nodes = {30, 0, 34, 54};
+        blocked.edges = {39, 51, 103};
+        after["queue_paths"][0] = blocked;
+        REQUIRE(plan().detour);
+    }
+    SECTION("a second opponent also needs time to leave") {
+        // Другой подъезд на той же карте, n042 → n019 → n086 → n001 → n052.
+        auto second = path;
+        second.robot = "another";
+        second.key = "another/0/s0";
+        second.reached = 0;
+        second.nodes = {20, 10, 64, 0, 30};
+        second.edges = {20, 141, 142, 38};
+        const auto self = after.at("wanted").get<ProtectedRoute>();
+        const std::array peers{ReadyPassage{path, {}}, ReadyPassage{second, {}}};
+        const auto queue = opposing_clearance(planner.grant_window, self, peers);
+        REQUIRE(queue);
+        CHECK(queue->delay == 28'095);
+        auto reversed = peers;
+        std::ranges::reverse(reversed);
+        CHECK(opposing_clearance(planner.grant_window, self, reversed) == queue);
+        after["queue_paths"].push_back(second);
+        REQUIRE(plan().detour);
+    }
+    SECTION("the leader stops") {
+        after["observations"][first.wait->blocker] = {{"fresh", false}, {"progress", nullptr}};
+        REQUIRE(plan().detour);
+    }
+}
+
+TEST_CASE("An admitted queue keeps its original deadline across State gaps",
+          "[queued-exit-deadline][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto trip = GENERATE(0, 1);
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures" / "queued_exit_deadline.json";
+    const auto data = json::parse(std::ifstream(file));
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto& run = data.at("trips").at(trip);
+    const auto& frames = run.at("frames");
+    REQUIRE(frames.size() == 50);
+    const auto start = frames.front().at("at_ms").get<Time>();
+    auto last = start;
+    std::optional<DetourWait> prior;
+    json frame = json::object();
+    const auto plan = [&] { return replay_frame(graph, router, planner, frame, false); };
+
+    // Храним только изменения входов. В следующий кадр передаём решение
+    // предыдущего расчёта, а не записанный в старом журнале результат.
+    for (const auto& change : frames) {
+        frame.update(change);
+        const auto now = frame.at("at_ms").get<Time>();
+        CAPTURE(trip, now - start);
+        frame["prior_wait"] = replay::wait_record(prior ? &*prior : nullptr,
+            Clock::time_point{} + std::chrono::milliseconds(now - last));
+        const auto choice = plan();
+        REQUIRE_FALSE(choice.detour);
+        REQUIRE_FALSE(choice.granted);
+        REQUIRE(choice.wait);
+        CHECK(choice.released_nodes == 2);
+        CHECK(choice.wait->until + std::chrono::milliseconds(now - start) == Clock::time_point{} + 30s);
+        CHECK(choice.wait->queue.has_value() == frame.contains("queue_paths"));
+        prior = choice.wait;
+        last = now;
+    }
+
+    // Проверяем отмену именно ранее принятого решения. Одинаковое время
+    // проезда у нового встречного ещё не означает, что очередь прежняя.
+    const auto unchanged = frame;
+    const auto leader = prior->blocker;
+    frame["queue_paths"][0]["robot"] = "replacement";
+    REQUIRE(plan().detour);
+    frame = unchanged;
+    frame["queue_paths"][0]["key"] = "foe/1/s0";
+    REQUIRE(plan().detour);
+    frame = unchanged;
+    frame["observations"][leader]["moving_order"]["revision"] = 2;
+    REQUIRE(plan().detour);
+    frame = unchanged;
+    frame["observations"][leader] = {{"fresh", false}, {"progress", nullptr}}; // Пауза.
+    REQUIRE(plan().detour);
+    frame = unchanged;
+    frame.erase("queue_paths"); // Остановка больше не разрешена или выход не подтверждён.
+    REQUIRE(plan().detour);
+    frame = unchanged;
+    // Штатная остановка у конца base может прийти до обновления резерва.
+    auto& motion = frame["observations"][leader];
+    motion["arrival"] = {{"state_at_ms", last}, {"order", motion.at("moving_order")}};
+    motion.erase("moving_order");
+    const auto arrival = plan();
+    REQUIRE(arrival.wait);
+    REQUIRE(arrival.wait->review);
+    CHECK(arrival.wait->review->awaiting_arrival);
+    CHECK(arrival.wait->until == prior->until);
+    CHECK_FALSE(arrival.granted);
+    frame = unchanged;
+
+    // Встречная заявка исчезла, а лидер всё ещё на выезде. Если та же
+    // заявка вернётся, стоимость очереди нужно оценить заново.
+    frame["prior_wait"] = replay::wait_record(&*prior, prior->until - 3s);
+    for (auto& row : frame["ready_opposing"]) row["queued"] = false;
+    frame.erase("queue_paths");
+    const auto alone = plan();
+    REQUIRE(alone.wait);
+    CHECK_FALSE(alone.wait->queue);
+    CHECK(alone.wait->until == Clock::time_point{} + 3s);
+    frame = unchanged;
+    frame["prior_wait"] = replay::wait_record(&*alone.wait, Clock::time_point{} + 1ms);
+    REQUIRE(plan().detour);
+
+    // Между сообщениями до самого срока удерживаем только уже выданные S и P.
+    frame["prior_wait"] = replay::wait_record(&*prior, prior->until - 1ms);
+    const auto final = plan();
+    REQUIRE(final.wait);
+    CHECK_FALSE(final.granted);
+    CHECK(final.wait->until == Clock::time_point{} + 1ms);
+    frame["prior_wait"] = replay::wait_record(&*prior, prior->until);
+    const auto expired = plan();
+    REQUIRE(expired.detour);
+    CHECK(expired.detour->seconds == run.at("original_turn").get<double>());
+}
+
+TEST_CASE("A queued robot receives the crossing before we reverse",
+          "[queued-exit-handoff][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures" / "queued_exit_handoff.json";
+    const auto data = json::parse(std::ifstream(file));
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto& frames = data.at("frames");
+    const auto play = [&](const json& f) { return replay_frame(graph, router, planner, f, false); };
+
+    // 151, 153. Последний State лидера пришёл до снятия его резерва.
+    const auto arriving = play(frames.at("151"));
+    REQUIRE(arriving.wait);
+    REQUIRE(arriving.wait->queue);
+    auto closed = frames.at("153");
+    closed["prior_wait"] = replay::wait_record(&*arriving.wait, Clock::time_point{} + 101ms);
+    const auto closing = play(closed);
+    REQUIRE(closing.wait);
+    CHECK(closing.wait->blocker == "amr-02");
+
+    // 155–156. Физически путь свободен для обоих, группа пропускает встречного.
+    const auto& own = frames.at("155");
+    const auto& peer = frames.at("156");
+    REQUIRE(play(own).granted);
+    REQUIRE(play(peer).granted);
+    REQUIRE_FALSE(own.at("group_stop").at("first").get<bool>());
+    REQUIRE(peer.at("group_stop").at("first").get<bool>());
+    const auto robot = peer.at("wanted").at("robot").get<std::string>();
+    REQUIRE(own.at("group_stop").at("lead_robot") == robot);
+
+    // 157. У прежнего лидера больше нет миссии. Единственный встречный
+    // уже получил всю base. Других готовых встречных в этой записи нет.
+    auto frame = frames.at("157");
+    REQUIRE(frame.at("gate").at("detour").at("seconds") == 45);
+    REQUIRE(frame.at("held").size() == 2);
+    REQUIRE(frame.at("held").at(1).at("edges") == peer.at("wanted").at("edges"));
+    REQUIRE(frame.at("occupants").at(1).at("has_mission") == false);
+    REQUIRE(frame.at("prior_wait").at("queue") == replay::wait_record(&*closing.wait, {}).at("queue"));
+    REQUIRE(frame.at("prior_wait").at("left_ms") == 14'453);
+    frame["queue_paths"] = json::array();
+    const auto plan = [&] { return play(frame); };
+    const auto accepted = plan();
+    REQUIRE_FALSE(accepted.detour);
+    REQUIRE_FALSE(accepted.granted);
+    REQUIRE(accepted.wait);
+    REQUIRE(accepted.wait->review);
+    CHECK(accepted.released_nodes == 2);
+    CHECK(accepted.wait->blocker == robot);
+    CHECK(accepted.wait->blocker_key == "foe/0/s0");
+    CHECK(accepted.wait->until == Clock::time_point{} + 14'453ms);
+    CHECK(accepted.wait->review->until == Clock::time_point{} + 1s);
+
+    SECTION("a delayed order acknowledgement cannot start a second budget") {
+        namespace fm = fms::v1;
+        using Result = ExitConfirmation::Result;
+        const auto before = own.at("held").at(1).get<ProtectedRoute>();
+        const auto after = frame.at("held").at(1).get<ProtectedRoute>();
+        const auto base = frame.at("held").at(0).get<ProtectedRoute>();
+        fm::MoveProgress progress;
+        progress.set_last_node_id("Q");
+        progress.set_released_nodes(1);
+        progress.set_total_nodes(4);
+        fms::dispatch::v1::ExtendMissionRequest req;
+        req.set_mission_id("foe");
+        req.set_move_node_id("s0");
+        req.set_revision(1);
+        req.set_released_nodes(4);
+        const ExtensionCommand command(req, progress);
+        const auto issued = Clock::time_point{} + 403ms;
+        auto prior = *closing.wait;
+        const auto track = [&] {
+            return ExitConfirmation::follow(issued, prior, 1, before, after, command, 0, 1, 42);
+        };
+        const auto ack = track();
+        REQUIRE(ack);
+        CHECK(ack->queued_exit);
+        CHECK(ack->until == issued + 1s);
+        fm::RobotStatus state;
+        state.set_robot_id(robot);
+        state.set_mission_id("foe");
+        state.set_connection(fm::CONNECTION_STATE_ONLINE);
+        state.set_operating_mode(fm::OPERATING_MODE_AUTOMATIC);
+        state.mutable_safety()->set_emergency_stop(fm::EMERGENCY_STOP_NONE);
+        state.set_last_node_id("Q");
+        state.mutable_observed_order()->set_order_id("foe-s0");
+        const auto check = [&](auto dt) {
+            return ack->check(issued + dt, base, 1, 42, after, 1, progress, &command, state);
+        };
+        // Резерв уже есть, оба потока подтверждают команду независимо.
+        CHECK(check(50ms) == Result::Pending);
+        state.set_paused(true);
+        CHECK(check(60ms) == Result::Replan);
+        state.set_paused(false);
+        state.mutable_observed_order()->set_update_id(1);
+        CHECK(check(999ms) == Result::Pending);
+        CHECK(check(1s) == Result::Expired);
+        progress.set_revision(1);
+        progress.set_confirmed_revision(1);
+        progress.set_released_nodes(4);
+        CHECK(check(999ms) == Result::Confirmed);
+        prior.until = issued + 80ms;
+        const auto short_ack = track();
+        REQUIRE(short_ack);
+        CHECK(short_ack->until == prior.until);
+        prior.queue->members.at(robot).key = "foe/1/s0";
+        CHECK_FALSE(track());
+    }
+
+    // Дальше — варианты продолжения после последнего записанного кадра.
+    const auto recorded = frame;
+    auto& motion = frame["observations"][robot];
+    SECTION("another start State does not restart the one-second window") {
+        motion["departure_state_ms"] = frame.at("at_ms");
+        frame["prior_wait"] = replay::wait_record(&*accepted.wait, Clock::time_point{} + 999ms);
+        const auto repeated = plan();
+        REQUIRE(repeated.wait);
+        REQUIRE(repeated.wait->review);
+        CHECK(repeated.wait->review->until == Clock::time_point{} + 1ms);
+        CHECK(repeated.wait->until == Clock::time_point{} + 13'454ms);
+        frame["prior_wait"] = replay::wait_record(&*repeated.wait, Clock::time_point{} + 1ms);
+        REQUIRE(plan().detour);
+    }
+    SECTION("only the approved exit can take over") {
+        frame["held"][1]["key"] = "foe/1/s0";
+        REQUIRE(plan().detour);
+        frame = recorded;
+        frame["prior_wait"]["queue"]["members"][robot]["edges"][2] = 9;
+        REQUIRE(plan().detour);
+        frame = recorded;
+        frame["prior_wait"]["queue"]["boundary"] = 0;
+        REQUIRE(plan().detour);
+        frame = recorded;
+        frame["observations"][robot]["confirmed_exit_edges"] = 2;
+        REQUIRE(plan().detour);
+        frame = recorded;
+        frame.erase("queue_paths"); // нет подтверждения возможности стоять
+        REQUIRE(plan().detour);
+    }
+    SECTION("the first State already reports driving") {
+        motion.erase("departure_state_ms");
+        motion["moving_order"] = DetourOrder{1, 1};
+        const auto moving = plan();
+        REQUIRE(moving.wait);
+        CHECK_FALSE(moving.wait->review);
+        CHECK(moving.wait->until == accepted.wait->until);
+    }
+    SECTION("movement, final State, then actual release") {
+        frame["prior_wait"] = replay::wait_record(&*accepted.wait, Clock::time_point{} + 200ms);
+        motion.erase("departure_state_ms");
+        motion["moving_order"] = DetourOrder{1, 1};
+        const auto moving = plan();
+        REQUIRE(moving.wait);
+        CHECK_FALSE(moving.granted);
+        CHECK_FALSE(moving.wait->review);
+        CHECK(moving.wait->until == Clock::time_point{} + 14'253ms);
+        frame["prior_wait"] = replay::wait_record(&*moving.wait, Clock::time_point{} + 9s);
+        frame["held"][1]["reached"] = 2;
+        frame["occupants"][2]["node"] = "X";
+        frame["occupants"][2].erase("pose");
+        motion["confirmed_exit_edges"] = 1;
+        const auto across = plan();
+        REQUIRE(across.wait);
+        CHECK(across.wait->until == Clock::time_point{} + 5'253ms);
+        frame["prior_wait"] = replay::wait_record(&*across.wait, Clock::time_point{} + 4s);
+        motion.erase("moving_order");
+        motion["arrival"] = {{"state_at_ms", 123}, {"order", DetourOrder{1, 1}}};
+        const auto arrival = plan();
+        REQUIRE(arrival.wait);
+        CHECK_FALSE(arrival.granted);
+        CHECK(arrival.wait->until == Clock::time_point{} + 1'253ms);
+
+        // Индекс резерва обновился, но без подтверждённой позы на U
+        // прежнюю полосу всё ещё защищает проверка габаритов.
+        frame["prior_wait"] = replay::wait_record(&*arrival.wait, Clock::time_point{} + 150ms);
+        frame["held"][1]["reached"] = 3;
+        frame["occupants"][2]["node"] = "U";
+        const auto unverified = plan();
+        CHECK((!unverified.granted || unverified.detour.has_value()));
+        // Штатный State подтвердил U и sequenceId. Проезд через X свободен.
+        frame["occupants"][2]["pose"] = ObservedTrafficPose{1.0, 3.0, "foe-s0", 6};
+        const auto clear = plan();
+        REQUIRE(clear.granted);
+        CHECK_FALSE(clear.detour);
+        CHECK_FALSE(clear.wait);
+        CHECK(clear.released_nodes == 5);
+    }
+    SECTION("a pause, another revision or an expired deadline triggers a new decision") {
+        motion.erase("departure_state_ms");
+        motion["moving_order"] = DetourOrder{1, 1};
+        const auto moving = plan();
+        REQUIRE(moving.wait);
+        frame["prior_wait"] = replay::wait_record(&*moving.wait, moving.wait->until - 1ms);
+        REQUIRE(plan().wait);
+        motion["moving_order"] = DetourOrder{1, 2};
+        REQUIRE(plan().detour);
+        motion = {{"fresh", false}, {"progress", nullptr}};
+        REQUIRE(plan().detour);
+        frame = recorded;
+        frame["prior_wait"] = replay::wait_record(&*moving.wait, moving.wait->until);
+        REQUIRE(plan().detour);
+    }
+}
+
+TEST_CASE("A queue of two can clear in either order without gaining time",
+          "[queued-exit-handoff][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures" / "queued_exit_handoff.json";
+    const auto data = json::parse(std::ifstream(file)).at("multi");
+    const auto graph = read_map(data.at("map"));
+    TimedDetourPlanner planner(graph, data.at("map").at("speed").get<double>());
+    const auto self = data.at("wanted").get<ProtectedRoute>();
+    std::vector<ReadyPassage> peers;
+    for (const auto& path : data.at("queue_paths")) peers.push_back({path.get<ProtectedRoute>(), {}});
+    REQUIRE(peers.size() == 2);
+    // В отличие от заезда multi здесь лидер вышел раньше и оба проезда
+    // уже помещаются в срок. Проверяем оба возможных порядка выдачи.
+    const auto queue = [&] { return opposing_clearance(planner.grant_window, self, peers); };
+    DetourWait wait{self.key, "leader", "old/0/s0", 0, Clock::time_point{} + 25s, "exit"};
+    wait.confirmed_exit = true;
+    wait.queue = queue();
+    REQUIRE(wait.queue);
+    REQUIRE(wait.queue->delay < 25'000);
+    if (GENERATE(false, true)) std::ranges::reverse(peers);
+    DetourTiming timing{planner, {}, {}, nullptr, {}, {}, queue};
+    const DetourObservation motion{.moving_order = DetourOrder{self.version, 1}, .confirmed_exit_edges = 3};
+    const auto first = peers.back().path;
+    peers.pop_back();
+    auto second = peers.front().path;
+    const auto follow = [&] { return follow_queued_exit(wait, self, first, motion, timing); };
+    const auto riding = follow();
+    REQUIRE(riding);
+    CHECK(riding->until == wait.until);
+    CHECK(riding->blocker == first.robot);
+    peers.front().path.key += "-retry";
+    CHECK_FALSE(follow());
+    peers.clear();
+    CHECK_FALSE(follow()); // второй исчез до выдачи, прежний расчёт устарел
+
+    timing.tick += 12s;
+    const auto last = follow_queued_exit(*riding, self, second, motion, timing);
+    REQUIRE(last);
+    REQUIRE(last->queue);
+    CHECK(last->queue->members.size() == 1);
+    CHECK(last->queue->members.contains(second.robot));
+    CHECK(last->blocker == second.robot);
+    CHECK(last->until == wait.until);
+    CHECK_FALSE(follow_queued_exit(*last, self, first, motion, timing));
+    timing.tick = wait.until;
+    CHECK_FALSE(follow_queued_exit(*last, self, second, motion, timing));
 }

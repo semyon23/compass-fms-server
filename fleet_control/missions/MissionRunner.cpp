@@ -2626,11 +2626,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const auto& next = traffic_routes_.at(robot);
                 // До замены снимка видны обе границы base. У одного лидера
                 // может быть несколько ожидающих с разными сроками.
-                if (route->reached < route->edges.size()) {
+                if (!detour_waits_.empty()) {
                     const auto& command = extensions_.at(candidate.mission->id);
                     const auto issued = Exit::Clock::now();
                     for (const auto& [id, wait] : detour_waits_) {
-                        if (wait.blocker != robot || confirmations.contains(id)) continue;
+                        if (confirmations.contains(id) || (wait.blocker != robot &&
+                            (!wait.queue || !wait.queue->members.contains(robot)))) continue;
                         const auto* other = missions_.find(id);
                         const auto plan = plans_.find(id);
                         if (!other || !other->current_step || plan == plans_.end()) continue;
@@ -2954,7 +2955,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         plan.grant_block.denied(traffic::GrantClock::now());
                         continue;
                     }
-                    if (!saved.extended_from && (result == Exit::Result::Confirmed || result == Exit::Result::Expired))
+                    // При выдаче встречному оставляем всю очередь и исходный срок.
+                    // Саму смену владельца проверит шлюз по его State и реальной base.
+                    if (!saved.queued_exit && !saved.extended_from &&
+                        (result == Exit::Result::Confirmed || result == Exit::Result::Expired))
                         detour_waits_.insert_or_assign(mission->id, saved.handoff(peer->second, result));
                     spdlog::info("[traffic] exit before detour: {} for {} revision {} {}",
                         saved.mission, mission->id, saved.exit_revision,
@@ -2986,7 +2990,21 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     },
                     at_boundary && !transit_moves.empty()
                         ? transit_clearance(candidate, *graph, current, transit_moves, now_ms(), decision_tick)
-                        : std::nullopt};
+                        : std::nullopt,
+                    [&]() -> std::optional<traffic::OpposingQueue> {
+                        // Собираем пути только при пересмотре дорогого разворота.
+                        const auto stop = current.nodes.back();
+                        if (!can_wait(stop) || !stop_admitted(*mission, plan, step, stop, false, false)) return {};
+                        std::vector<traffic::ReadyPassage> peers;
+                        has_ready_opposing(*graph, *mission, opposing,
+                            std::span(wanted.nodes).subspan(current.reached), now, &peers);
+                        capture.observe([&](json& f) {
+                            // [] — проверили остановку, все встречные уже получили base.
+                            f["queue_paths"] = json::array();
+                            for (const auto& peer : peers) f["queue_paths"].push_back(peer.path);
+                        });
+                        return traffic::opposing_clearance(timed->grant_window, wanted, peers);
+                    }};
                 const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
                     if (!i || i + 1 >= path.size()) return false;
                     const bool ok = follow_stop(candidate, *graph, path[i - 1], path[i], path[i + 1]);
