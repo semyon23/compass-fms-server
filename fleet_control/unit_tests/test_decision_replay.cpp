@@ -6080,3 +6080,161 @@ TEST_CASE("A single departing body covers both sides of the merge", "[fork-footp
         CHECK_FALSE(plan().review_at_fork);
     }
 }
+
+TEST_CASE("A costly reversal respects progress and a confirmed change of owner",
+          "[exit-progress][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto data = json::parse(std::ifstream(dir / "v10_exit_progress.json"));
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto plan = [&](const json& f) { return replay_frame(graph, router, planner, f, false); };
+    const auto after = [&](json f, const DetourWait& wait, std::chrono::milliseconds elapsed) {
+        // Передаём решение нового кода, не подставляя прежний срок из следующего кадра.
+        f["prior_wait"] = replay::wait_record(&wait, Clock::time_point{} + elapsed);
+        return f;
+    };
+    const auto delay = [&](const char* from, const char* to) {
+        return std::chrono::milliseconds(data.at(to).at("at_ms").get<Time>() - data.at(from).at("at_ms").get<Time>());
+    };
+    const auto held = [&](const json& f, const char* owner) {
+        auto result = plan(f);
+        REQUIRE_FALSE(result.granted);
+        REQUIRE_FALSE(result.detour);
+        REQUIRE(result.wait);
+        CHECK(result.wait->blocker == owner);
+        return *result.wait;
+    };
+    const auto scene_at = [&](const char* from, const char* at) {
+        // Меняем только положение ожидающего. Остальные роботы и резервы взяты из журнала.
+        auto scene = data.at(at);
+        const auto wanted = data.at(from).at("wanted").get<ProtectedRoute>();
+        for (auto field : {"held", "occupants"}) {
+            const auto own = [&](const json& row) { return row.at("robot") == wanted.robot; };
+            auto now = std::ranges::find_if(scene.at(field), own);
+            const auto before = std::ranges::find_if(data.at(from).at(field), own);
+            REQUIRE(now != scene.at(field).end());
+            REQUIRE(before != data.at(from).at(field).end());
+            *now = *before;
+        }
+        auto f = data.at(from);
+        f.update(scene);
+        return f;
+    };
+    const auto direct_open = [&](const char* from, const char* at) {
+        const auto f = scene_at(from, at);
+        return FixedRouteGate{}.check(graph, f.at("occupants").get<std::vector<TrafficOccupant>>(),
+            f.at("held").get<std::vector<ProtectedRoute>>(), f.at("wanted").get<ProtectedRoute>()).granted;
+    };
+
+    SECTION("5: the last edge of the exit straddles the ten second limit") {
+        const auto first = held(data.at("694"), "amr-05");
+        CHECK(first.until == Clock::time_point{} + 10s);
+        const auto approach = held(after(data.at("715"), first, delay("694", "715")), "amr-05");
+        CHECK(approach.until + delay("694", "715") == first.until);
+        const auto edge = held(after(data.at("750"), approach, delay("715", "750")), "amr-05");
+        REQUIRE(edge.blocker_order);
+        CHECK(edge.until + delay("694", "750") > first.until);
+        REQUIRE(first.continuation_deadline);
+        CHECK(edge.until + delay("694", "750") <= *first.continuation_deadline);
+        const auto pending = held(after(data.at("798"), edge, delay("750", "798")), "amr-05");
+        CHECK(pending.until + delay("750", "798") == edge.until);
+
+        // Старый код в 801 уже не запрашивал наблюдение. В MQTT между 798 и 801
+        // нового State не было. Оставляем последнее движение без свежей позиции.
+        auto decision = after(data.at("801"), pending, delay("798", "801"));
+        decision["observations"] = data.at("798").at("observations");
+        decision["ready_opposing"] = data.at("798").at("ready_opposing");
+        const auto last = held(decision, "amr-05");
+        CHECK(last.until + delay("750", "801") == edge.until);
+        CHECK(last.until >= Clock::time_point{} + delay("801", "811"));
+        CHECK_FALSE(direct_open("801", "801"));
+        CHECK(direct_open("801", "811"));
+        CHECK_FALSE(direct_open("801", "917")); // Новый владелец, проезд снова закрыт.
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(last.until.time_since_epoch());
+        CHECK(plan(after(decision, last, left)).detour);
+        decision["observations"]["amr-05"].erase("moving_order");
+        CHECK(plan(decision).detour);
+    }
+    SECTION("no extra time from a duplicate, a stop or a late report") {
+        auto f = data.at("750");
+        auto& motion = f["observations"]["amr-05"];
+        SECTION("same node") { f["prior_wait"]["reached"] = 4; }
+        SECTION("not driving") { motion.erase("moving_order"); }
+        SECTION("stale") { motion["fresh"] = false; motion["progress"] = nullptr; }
+        SECTION("different map") { motion["moving_order"]["map_version"] = 11; }
+        SECTION("no forecast") { motion["progress"] = nullptr; }
+        SECTION("no released exit") { motion["confirmed_exit_edges"] = 0; }
+        SECTION("prior budget already exhausted") { f["prior_wait"]["left_ms"] = 0; }
+        SECTION("no time left in original limit") { f["prior_wait"]["continuation_left_ms"] = 3316; }
+        auto choice = plan(f);
+        if (choice.wait) CHECK(choice.wait->until <= Clock::time_point{} + 3316ms);
+        else CHECK(choice.detour);
+    }
+    SECTION("11: a second robot has already accepted the crossing and its exit") {
+        const auto boundary = held(data.at("146"), "amr-06");
+        REQUIRE(boundary.review);
+        const auto f = after(data.at("149"), boundary, delay("146", "149"));
+        const auto next = held(f, "amr-03");
+        REQUIRE(next.review);
+        CHECK(next.review->until == Clock::time_point{} + 896ms);
+        CHECK(next.until + delay("146", "149") <= boundary.until);
+        const auto same = held(after(f, next, 200ms), "amr-03");
+        REQUIRE(same.review);
+        CHECK(same.review->until + 200ms == next.review->until);
+        CHECK(plan(after(f, next, 896ms)).detour);
+
+        // Следующее событие MQTT через 196 мс. Меняем только наблюдение выезжающего.
+        auto moving = after(f, next, 196ms);
+        moving["observations"]["amr-03"] = {{"fresh", true}, {"progress", nullptr},
+            {"moving_order", {{"map_version", 10}, {"revision", 3}}}, {"confirmed_exit_edges", 2}};
+        const auto driving = held(moving, "amr-03");
+        REQUIRE(driving.blocker_order);
+        CHECK(driving.until + 196ms <= next.until);
+        CHECK_FALSE(direct_open("149", "159")); // n005 уже свободен, но дальше ещё занят n021.
+        CHECK(direct_open("149", "175"));
+
+        // После выезда №7 окно её подтверждения не мешает снова оценить №6.
+        // Оба варианта допустимости остановки проверяем на тех же резервах.
+        auto cleared = after(scene_at("149", "159"), driving, delay("149", "159") - 196ms);
+        cleared["observations"]["amr-06"] = {{"fresh", false}, {"progress", nullptr},
+            {"moving_order", {{"map_version", 10}, {"revision", 3}}}, {"confirmed_exit_edges", 2}};
+        for (const bool stop : {false, true}) {
+            for (auto id : {"n005", "n054"})
+                cleared["can_wait"][std::to_string(graph.node_index.at(id))] = stop;
+            const auto result = plan(cleared);
+            CHECK_FALSE(result.detour);
+            CHECK(result.granted == stop);
+            if (stop) {
+                REQUIRE(result.released_nodes > 2);
+                const auto nodes = cleared.at("wanted").at("nodes").get<std::vector<std::uint32_t>>();
+                CHECK(nodes.at(result.released_nodes - 1) == graph.node_index.at("n054"));
+            } else {
+                REQUIRE(result.wait);
+                CHECK(result.wait->until + delay("149", "159") <= next.until);
+            }
+        }
+    }
+    SECTION("11: no handover on a mere reservation or after the review") {
+        auto f = data.at("149");
+        SECTION("unconfirmed exit") { f["observations"]["amr-03"]["confirmed_exit_edges"] = 1; }
+        SECTION("paused") { f["observations"]["amr-03"].erase("departure_state_ms"); }
+        SECTION("expired") { f["prior_wait"]["review"]["left_ms"] = 0; }
+        SECTION("different attempt") { f["prior_wait"]["base"] = "other"; }
+        SECTION("too little time") { f["prior_wait"]["left_ms"] = 100; }
+        SECTION("opposing request") {
+            f["ready_opposing"] = json::array({
+                {{"path", data.at("146").at("ready_opposing").at(0).at("path")}, {"queued", true}},
+                {{"path", f.at("gate").at("detour").at("nodes")}, {"queued", false}}});
+        }
+        REQUIRE(plan(f).detour);
+    }
+    SECTION("5: keep the earlier inexpensive detour") {
+        const auto choice = plan(data.at("295"));
+        REQUIRE(choice.detour);
+        CHECK(choice.detour->nodes == data.at("295").at("gate").at("detour").at("nodes").get<std::vector<std::uint32_t>>());
+    }
+}

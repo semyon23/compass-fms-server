@@ -1071,6 +1071,60 @@ GateResult FixedRouteGate::check_impl(
                             next.review = DetourStateReview{*state.boundary_state_ms, review_until, true};
                             return wait_here(next);
                         };
+                        // Разворот уже сравнили с ожиданием. Пересматриваем срок только
+                        // по новому факту у ближайшего узла, пока старый срок ещё действует.
+                        const auto exit_progress = [&](const ProtectedRoute& owner, const DetourObservation& state)
+                                -> std::optional<GateResult> {
+                            using std::chrono::milliseconds;
+                            if (!exit_wait || wait->queue || !wait->continuation_deadline || wait->blocker_order ||
+                                !same_route || !node_blocked || lane_blocked || free_nodes != old_size ||
+                                !reverses_at_boundary(*detour) || !(saving(*detour) > DetourTiming::max_exit_wait))
+                                return std::nullopt;
+                            const bool moving = state.fresh && state.moving_order &&
+                                state.moving_order->map_version == graph.version;
+                            const bool handover = owner.robot != wait->blocker;
+                            if (handover) {
+                                // Предыдущий владелец уже прошёл именно этот узел и получил
+                                // продолжение. На старт следующего не открываем новое окно.
+                                const auto& prior = *peer->second;
+                                if (!same_base || !wait->review || !wait->review->awaiting_extension ||
+                                    wait->review->awaiting_arrival || timing->tick >= wait->review->until ||
+                                    !prior.reached || prior.nodes[prior.reached - 1] != node ||
+                                    prior.reached >= prior.edges.size() || (!moving && !state.departure_state_ms))
+                                    return std::nullopt;
+                            } else if (wait->review || !moving || owner.reached <= wait->blocker_reached ||
+                                       owner.nodes[owner.reached] != node || !state.progress) {
+                                return std::nullopt;
+                            }
+                            const auto limit = std::min(*wait->continuation_deadline, timing->tick +
+                                milliseconds(static_cast<Time>(std::min<double>(saving(*detour), max_expensive_wait))));
+                            const auto until = handover ? std::min(wait->until, limit) : limit;
+                            const auto left = std::chrono::duration_cast<milliseconds>(until - timing->tick).count();
+                            const auto exit = confirmed_exit_time(owner, resources, edge, node,
+                                timing->planner.grant_window, state.confirmed_exit_edges, left, false,
+                                state.progress ? &*state.progress : nullptr);
+                            if (!exit || opposed(std::span(wanted.nodes).subspan(old_size - 1)) ||
+                                !waiting_leaves_exit(owner, state.confirmed_exit_edges)) return std::nullopt;
+
+                            auto next = *wait;
+                            if (handover) {
+                                next.until = until;
+                                next.blocker = owner.robot;
+                                next.blocker_key = owner.key;
+                                if (moving) next.review.reset();
+                                else next.review->state_at_ms = *state.departure_state_ms;
+                                next.reason = reason + " (confirmed successor on the same crossing)";
+                            } else {
+                                // Добавляем лишь недостающее время на выезд и итоговый State.
+                                // Повтор того же узла не сдвигает ни один из двух сроков.
+                                next.until = std::min(until, timing->tick + milliseconds(*exit + DetourTiming::max_state_review));
+                                if (next.until <= wait->until) return std::nullopt;
+                                next.reason = reason + " (confirmed progress through the blocked node)";
+                            }
+                            next.blocker_reached = owner.reached;
+                            next.blocker_order = state.moving_order;
+                            return wait_here(next);
+                        };
                         const auto wait_for_exit = [&]() -> std::optional<GateResult> {
                             if (expired || (wait && !exit_wait) || held_by_blocker == by_robot.end() ||
                                 (lane_blocked && node_blocked && lane_owner != node_owner)) return std::nullopt;
@@ -1089,7 +1143,17 @@ GateResult FixedRouteGate::check_impl(
                                 next->reason = reason + " (waiting for queued exit before reversing)";
                                 return wait_here(*next);
                             }
+                            if (auto decision = exit_progress(owner, state)) return decision;
                             auto review = wait ? wait->review : std::nullopt;
+                            // Лидер прошёл наш вход. Окно подтверждения его заказа
+                            // не относится к следующему препятствию дальше по пути.
+                            if (review && review->awaiting_extension && !review->awaiting_arrival &&
+                                wait->blocker_order && !wait->queue && same_route && owner.robot != wait->blocker &&
+                                free_nodes > old_size && peer->second->reached > wait->blocker_reached) {
+                                const auto passed = std::span(peer->second->nodes).first(peer->second->reached)
+                                    .subspan(wait->blocker_reached);
+                                if (std::ranges::contains(passed, wanted.nodes[old_size])) review.reset();
+                            }
                             const bool extended = review && review->awaiting_extension;
                             const bool followed_exit = exit_order &&
                                 (!state.moving_order || state.moving_order == exit_order);
