@@ -32,6 +32,10 @@ public:
     std::optional<std::string_view> node_blocker(std::string_view robot, std::uint32_t node) const;
     bool clear(std::string_view robot, std::uint32_t edge, std::uint32_t to) const;
 
+    // Только для сравнения маршрутов. Оба ребра по-прежнему заняты.
+    bool only_body_at_join(std::string_view robot, std::string_view peer,
+                           std::uint32_t incoming, std::uint32_t outgoing) const;
+
 private:
     struct Snapshot;
     std::unique_ptr<Snapshot> snapshot_;

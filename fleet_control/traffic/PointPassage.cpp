@@ -25,6 +25,8 @@ struct Zone {
     Point start;
     Point end;
     double radius;
+    // Только фактический корпус из State текущего заказа, не будущая точка base.
+    std::optional<std::uint32_t> confirmed_at{};
 };
 
 Point position(const GraphNode& node) {
@@ -103,7 +105,11 @@ PointPassage::PointPassage(const Graph& graph, std::span<const TrafficOccupant> 
                            std::span<const ProtectedRoute* const> routes, std::optional<ProjectedStop> stop)
     : snapshot_(std::make_unique<Snapshot>(graph)) {
     auto& snapshot = *snapshot_;
-    std::map<std::string_view, const TrafficOccupant*, std::less<>> fleet;
+    struct Sample {
+        const TrafficOccupant* robot;
+        std::optional<std::uint32_t> confirmed_at{};
+    };
+    std::map<std::string_view, Sample, std::less<>> fleet;
     bool has_footprint = false;
     for (const auto& owner : occupants) {
         if (owner.map != graph.map_id) continue;
@@ -111,7 +117,7 @@ PointPassage::PointPassage(const Graph& graph, std::span<const TrafficOccupant> 
             snapshot.unknown = owner.robot;
             return;
         }
-        fleet.emplace(owner.robot, &owner);
+        fleet.emplace(owner.robot, Sample{&owner});
         snapshot.robots.emplace(owner.robot, *owner.radius);
         has_footprint |= *owner.radius > 0;
     }
@@ -121,9 +127,11 @@ PointPassage::PointPassage(const Graph& graph, std::span<const TrafficOccupant> 
         const auto known = snapshot.robots.find(base->robot);
         const auto sample = fleet.find(base->robot);
         if (known == snapshot.robots.end()) continue;
-        const auto& robot = *sample->second;
+        const auto& robot = *sample->second.robot;
         const auto owner = std::string_view(known->first);
         const bool observed_progress = confirms_reached(graph, *base, robot);
+        if (observed_progress && robot.pose->sequence / 2 == base->reached && !robot.stationary)
+            sample->second.confirmed_at = base->nodes[base->reached];
         // Пока поток роботов не подтвердил прогресс, держим и предыдущие рёбра.
         const auto first = observed_progress ? base->reached : 0;
         for (auto i = first; i < base->edges.size(); ++i)
@@ -136,9 +144,11 @@ PointPassage::PointPassage(const Graph& graph, std::span<const TrafficOccupant> 
     }
 
     for (const auto& [owner, radius] : snapshot.robots) {
-        const auto& robot = *fleet.at(owner);
+        const auto& sample = fleet.at(owner);
+        const auto& robot = *sample.robot;
         if (robot.pose) {
             snapshot.points.push_back(snapshot.point(owner, {robot.pose->x, robot.pose->y}));
+            snapshot.points.back().confirmed_at = sample.confirmed_at;
         } else if (const auto node = graph.find_node(robot.node)) {
             snapshot.points.push_back(snapshot.point(owner, position(graph.nodes[*node])));
         }
@@ -186,6 +196,33 @@ std::optional<std::string_view> PointPassage::node_blocker(std::string_view robo
 
 bool PointPassage::clear(std::string_view robot, std::uint32_t edge, std::uint32_t to) const {
     return !unknown_geometry() && !edge_blocker(robot, edge) && !node_blocker(robot, to);
+}
+
+bool PointPassage::only_body_at_join(std::string_view robot, std::string_view peer,
+                                     std::uint32_t incoming, std::uint32_t outgoing) const {
+    const auto& s = *snapshot_;
+    const auto join = s.graph.edges[incoming].to;
+    if (s.unknown || s.graph.edges[outgoing].from != join) return false;
+    const auto center = s.point(robot, position(s.graph.nodes[join]));
+
+    // Первое совпадение в индексе может скрыть другой корпус или будущий
+    // резерв даже того же робота. Проверяем все пересечения на обоих рёбрах.
+    bool found = false;
+    for (auto edge : {incoming, outgoing}) {
+        const auto lane = s.passage(robot, edge);
+        for (auto it = s.point_index.qbegin(bgi::intersects(bounds(lane))); it != s.point_index.qend(); ++it) {
+            const auto& point = s.points[it->second];
+            if (point.robot == robot || !overlaps(point, lane)) continue;
+            if (point.robot != peer || point.confirmed_at != join || !overlaps(point, center)) return false;
+            found = true;
+        }
+    }
+    // Через сам стык может проходить уже разрешённое ребро третьего робота.
+    for (auto it = s.passage_index.qbegin(bgi::intersects(bounds(center))); it != s.passage_index.qend(); ++it) {
+        const auto& lane = s.passages[it->second];
+        if (lane.robot != robot && lane.robot != peer && overlaps(center, lane)) return false;
+    }
+    return found;
 }
 
 } // namespace traffic

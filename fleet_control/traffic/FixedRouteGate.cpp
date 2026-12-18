@@ -764,6 +764,84 @@ GateResult FixedRouteGate::check_impl(
         const auto opposed = [&](std::span<const std::uint32_t> path) {
             return timing && timing->ready_opposing && !path.empty() && timing->ready_opposing(path);
         };
+        // P — конец base, X — ближайшая развилка. После выдачи X → D
+        // сменить ветку без возврата уже нельзя. Смотрим только до выдачи.
+        const auto before_fork = [&](GateResult choice) {
+            if (!timing || !timing->fork || !grant_window || timing->waiting || timing->transit_clearance ||
+                !choice.granted || old_size < 2 || std::max(choice.released_nodes, choice.free_nodes) < old_size + 2 ||
+                grant_window->is_junction(start) || !grant_window->is_junction(wanted.nodes[old_size]))
+                return choice;
+
+            const auto& fork = *timing->fork;
+            const auto tail = std::span(wanted.edges).subspan(old_size - 1);
+            auto& router = fork.router.get();
+            const auto cost = router.path_seconds(tail);
+            // Смена horizon требует остановки. Выигрыш должен перекрывать
+            // весь обычный бюджет ожидания и запас на подтверждение.
+            constexpr auto margin = (DetourTiming::max_exit_wait + DetourTiming::limits.release_margin) / 1'000.0;
+            if (cost <= margin) return choice;
+            auto path = router.route(start, std::span(&goal, 1), {}, 4'000);
+            if (!path || path->edges.size() < 2 || path->edges.front() != tail.front() ||
+                path->nodes[2] == wanted.nodes[old_size + 1] || path->seconds + margin >= cost)
+                return choice;
+
+            // Не подменяем один крюк возвратом по недавнему участку.
+            const auto recent = std::span(old.nodes).last(std::min(old_size, GrantWindow::intersection_lookahead));
+            for (std::size_t j = 1; j < recent.size(); ++j)
+                for (std::size_t k = 1; k < path->nodes.size(); ++k)
+                    if (path->nodes[k - 1] == recent[j] && path->nodes[k] == recent[j - 1]) return choice;
+
+            // Если короткий путь пока занят, нужен подтверждённый выезд
+            // того же робота, который перекрывает продолжение объезда.
+            auto clear = path->edges.size();
+            const auto peer = by_robot.find(choice.blocking_robot);
+            std::optional<DetourObservation> state;
+            for (std::size_t k = 0; k < path->edges.size(); ++k) {
+                const auto e = path->edges[k], to = path->nodes[k + 1];
+                if (free(e, to)) continue;
+                if (k < 2 || peer == by_robot.end() || k >= GrantWindow::intersection_lookahead || !timing->observe)
+                    return choice;
+                const auto& owner = *peer->second;
+                const auto lane = guard.owner(resources.lane_resource(e));
+                const auto holder = ids.at(owner.robot);
+                const auto destination = guard.owner(resources.node_resource(to));
+                // Выезд из общей точки уже подтверждён на предыдущем ребре.
+                // Тот же корпус задевает начало следующего. Границу clear
+                // оставляем ПЕРЕД общей точкой, её резерв не меняем.
+                if (k == clear + 1 && !lane && !destination && !geometry.node_blocker(wanted.robot, to) &&
+                    geometry.only_body_at_join(wanted.robot, owner.robot, path->edges[k - 1], e))
+                    continue;
+                if (destination != holder || (lane && *lane != robot && *lane != holder)) return choice;
+                if (auto other = geometry.edge_blocker(wanted.robot, e); other && *other != owner.robot) return choice;
+                if (auto other = geometry.node_blocker(wanted.robot, to); other && *other != owner.robot) return choice;
+                if (!state) state = timing->observe(owner);
+                if (!state->moving_order || state->moving_order->map_version != graph.version ||
+                    !confirmed_exit_time(owner, resources, e, to, *grant_window,
+                                         state->confirmed_exit_edges, DetourTiming::max_exit_wait, false))
+                    return choice;
+                clear = std::min(clear, k);
+            }
+
+            // Проверяем настоящую точку выхода с X, а не только свободный въезд.
+            const auto stop = [&](std::size_t k) {
+                const bool final = k == path->edges.size();
+                return (final || (*can_wait)(path->nodes[k])) && fork.stop_admitted(path->nodes[k], final);
+            };
+            const auto exit = grant_window->junction_end(std::span(old.nodes).last(1), path->nodes, clear, true, stop);
+            if (!exit || *exit < 2 || opposed(path->nodes) ||
+                opposed(std::span(wanted.nodes).subspan(old_size - 1))) return choice;
+            if (!detour_router || old.reached + 1 != old_size) {
+                // До подтверждённого State нельзя менять ни base, ни horizon.
+                choice.review_at_fork = (*can_wait)(start) && fork.stop_admitted(start, false);
+                return choice;
+            }
+            if (!recheck_clear_tail || guard.extend(robot, 1, std::span(path->nodes).first(*exit + 1),
+                                                     std::span(path->edges).first(*exit))) return choice;
+            return GateResult{.granted = true,
+                .reason = std::format("shorter branch via {} ({:.2f}s, previous {:.2f}s)",
+                                      graph.nodes[path->nodes[2]].id, path->seconds, cost),
+                .released_nodes = old_size + *exit, .detour = std::move(path), .shorter_tail = true};
+        };
         // Сначала ищем первый занятый ресурс по ходу движения. Если путь
         // открыт до цели, промежуточная точка ожидания не требуется.
         for (auto i = old_size; i < wanted.nodes.size(); ++i) {
@@ -1295,7 +1373,7 @@ GateResult FixedRouteGate::check_impl(
                     }
                 }
             }
-            return {i > old_size, std::move(reason), i, {}, {}, std::move(blocker), free_nodes};
+            return before_fork({i > old_size, std::move(reason), i, {}, {}, std::move(blocker), free_nodes});
         }
         if (recheck_clear_tail && detour_router && old.reached + 1 == old_size && start != goal) {
             // Сравниваем только остаток от стыка. Выданные рёбра уже проехали.
@@ -1327,7 +1405,7 @@ GateResult FixedRouteGate::check_impl(
                 };
             }
         }
-        return {true, {}, wanted.nodes.size()};
+        return before_fork({true, {}, wanted.nodes.size()});
     }
 
     const auto nodes =

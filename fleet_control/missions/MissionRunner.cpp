@@ -2968,7 +2968,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 }
                 const auto waiting = detour_waits_.find(mission->id);
                 // Для продления на ходу также можем подтвердить выезд соседа по его base.
-                const traffic::DetourTiming timing{
+                traffic::DetourTiming timing{
                     *timed,
                     [&, timed](const traffic::ProtectedRoute& peer) {
                         const auto& review = plan.detour_review;
@@ -3005,6 +3005,18 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         });
                         return traffic::opposing_clearance(timed->grant_window, wanted, peers);
                     }};
+                // На ходу роутер нужен только для сравнения ветвей. Саму замену
+                // разрешает прежний detour_router после проверки State на границе.
+                if (!stage_first_base && plan.traffic_detours[step] && !mission->transit_yield &&
+                    candidate.step_attempt == 1 && can_replan_actions(actions)) {
+                    if (auto* router = maps_.router(mission->map_id)) {
+                        timing.fork.emplace(*router, [&](std::uint32_t node, bool final) {
+                            const bool ok = stop_admitted(*mission, plan, step, node, final, false);
+                            capture.observe([&](json& f) { f["fork_stops"][std::to_string(node)] = ok; });
+                            return ok;
+                        });
+                    }
+                }
                 const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
                     if (!i || i + 1 >= path.size()) return false;
                     const bool ok = follow_stop(candidate, *graph, path[i - 1], path[i], path[i + 1]);
@@ -3086,6 +3098,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         if (allowed.free_nodes) detour_router = nullptr;
                         recheck_clear_tail = false;
                         recheck_cyclic_approach = false;
+                        timing.fork.reset();
                         allowed = check_route();
                         detour_group = choose_detour_group(allowed);
                     }
@@ -3117,6 +3130,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     f["stage_first_base"] = stage_first_base;
                     f["recheck_departure"] = recheck_departure;
                     f["recheck_clear_tail"] = recheck_clear_tail;
+                    if (timing.fork) f["check_fork"] = true;
                     if (recheck_cyclic_approach) f["recheck_cyclic_approach"] = true;
                     f["stage_junction"] = true;
                     if (entry_group) {
@@ -3440,13 +3454,17 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const bool check_loop = local_departure && plan.traffic_detours[step] &&
                     candidate.step_attempt == 1 && !at_boundary && !stage_first_base &&
                     !mission->transit_yield && !group && !detour && grant_edges >= 2;
-                const bool hold_for_review = check_loop && traffic::FixedRouteGate::review_departure_loop(
+                // Не задерживаем независимый подъезд или согласованный проезд группы.
+                const bool hold_branch = allowed.review_at_fork && !at_boundary && !group && !detour &&
+                    grant_edges >= 2;
+                const bool hold_for_review = hold_branch || (check_loop && traffic::FixedRouteGate::review_departure_loop(
                     window, current, wanted, allowed, grant_edges, [&](auto i) {
                         return (i + 1 == next_nodes.size() || can_wait(next_nodes[i])) && can_stop(i);
-                    });
+                    }));
                 capture.observe([&](json& f) {
                     f["clears_future"] = distant_opponent != nullptr;
-                    if (check_loop) f["check_departure_loop"] = true;
+                    if (check_loop && !hold_branch) f["check_departure_loop"] = true;
+                    if (hold_branch) f["hold_before_fork"] = true;
                     f["window_edges"] = hold_for_review ? 0 : grant_edges;
                     if (shared.any()) f["shared_edges"] = shared.to_ullong();
                     if (before_conflict) {

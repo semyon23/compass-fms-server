@@ -118,6 +118,8 @@ namespace traffic {
         // Индекс первого занятого узла на исходном пути при свободном объезде.
         // Для конфликта на ребре или по габаритам такого вывода не делаем.
         std::optional<std::size_t> bypassed_node;
+        // На ходу это только повод не выдавать поворот. Нового разрешения нет.
+        bool review_at_fork = false;
     };
 
     // All possibly issued step bases from one verified mission/attempt.
@@ -192,6 +194,12 @@ namespace traffic {
         std::optional<TransitClearance> transit_clearance{};
         // Только для сравнения с разворотом. Без данных сохраняем прежний выбор.
         std::function<std::optional<OpposingQueue>()> opposing_queue{};
+        // Только для ранее изменённого пути. Не даёт права менять заказ на ходу.
+        struct Fork {
+            std::reference_wrapper<routing::Router> router;
+            std::function<bool(std::uint32_t, bool)> stop_admitted;
+        };
+        std::optional<Fork> fork{};
     };
 
     // Один срок на границу base. Храним только решение подождать, без разрешения ехать.
