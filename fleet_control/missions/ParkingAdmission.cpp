@@ -160,7 +160,10 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
     if (!graph || !router || plan.traffic_version != graph->version ||
         step >= plan.routes.size() || step >= mission.steps.size() || position >= graph->nodes.size()) return false;
 
-    const auto deny = [&](std::string reason) {
+    const auto deny = [&](std::string reason, std::string_view code = "exit",
+                          std::string_view peer = {}, std::string_view from = {}) {
+        // Пробный отказ не означает, что робот останется ждать.
+        if (log_denial) plan.base_wait.note(code, peer, graph->nodes[position].id, from);
         if (log_denial && reason != plan.stop_wait_reason) {
             spdlog::info("[traffic] mission {}: {}", mission.id, reason);
             plan.stop_wait_reason = std::move(reason);
@@ -175,7 +178,7 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
         own_base->second.key == std::format("{}/{}/s{}", mission.id, journal_attempt(mission.id), step) &&
         reaches_step_end(plan, step, own_base->second, own_command) && own_base->second.nodes.back() == position;
     if (finishes_step && !point_entry(mission, plan, step, issued)) {
-        return deny(std::format("point {} waits for its turn or confirmed unloading", graph->nodes[position].id));
+        return deny(std::format("point {} waits for its turn or confirmed unloading", graph->nodes[position].id), "point_queue");
     }
 
     const auto active = missions_.active();
@@ -274,14 +277,16 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
         }
         // Проезд нужен и после закрытия первой миссии, пока робот ещё стоит в точке.
         if ((occupied_goal || first_robot || !work_point::drop_source(mission.steps[step]).empty()) && !preserves_exit()) {
-            return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id));
+            return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id),
+                        "exit", first_robot ? std::string_view(*first_robot) : std::string_view{}, graph->nodes[*goal_here].id);
         }
         // Допускаем подъезд, только когда после новой остановки первому
         // остаётся проверенный выезд. Уже занятый выезд тоже требует ожидания.
         if (first_robot &&
             !point_departure_path(*graph, *goal_here, *first_robot, active, occupants,
                                   traffic::ProjectedStop{mission.robot_id, position})) {
-            return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id));
+            return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id),
+                        "exit", first_robot ? std::string_view(*first_robot) : std::string_view{}, graph->nodes[*goal_here].id);
         }
     }
     const bool reserved_parking_here = parking && access && own_base != traffic_routes_.end() &&
@@ -362,7 +367,8 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
         const auto& continuation = continuations[*blocked];
         return deny(std::format("{} at {} would close the exit from {} to {} for mission {}",
             parking ? "parking" : "waiting", graph->nodes[position].id, graph->nodes[continuation.from].id,
-            graph->nodes[continuation.goal].id, owners[*blocked]->id));
+            graph->nodes[continuation.goal].id, owners[*blocked]->id), "exit",
+            owners[*blocked]->robot_id, graph->nodes[continuation.from].id);
     }
 
     return true;

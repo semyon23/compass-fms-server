@@ -127,6 +127,9 @@ namespace traffic {
         std::optional<std::size_t> bypassed_node;
         // На ходу это только повод не выдавать поворот. Нового разрешения нет.
         bool review_at_fork = false;
+        // Источник конфликта нужен только для диагностики остановки.
+        enum class Block { Unknown, Node, Lane, Footprint, Passage, Step };
+        Block block = Block::Unknown;
     };
 
     // All possibly issued step bases from one verified mission/attempt.

@@ -34,6 +34,7 @@
 #include "traffic/GroupDetour.hpp"
 #include "traffic/AssignmentTraffic.hpp"
 #include "traffic/GrantWait.hpp"
+#include "missions/BaseWait.hpp"
 #include "traffic/ForkReview.hpp"
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/JointPassage.hpp"
@@ -156,6 +157,7 @@ private:
         std::optional<traffic::DetourReview> detour_review;
         std::optional<traffic::ForkReview> fork_review;
         traffic::GrantBlockWindow grant_block;
+        traffic::BaseWait base_wait;
         work_point::ApproachArrival point_arrival;
         std::string stop_wait_reason;
         struct TransitWait {
@@ -209,6 +211,7 @@ private:
     bool queue_recovery_extension(const Mission& mission);
     Assessment assess_motion(const std::string& id, const std::string& robot, bool pending_add,
                              const fms::dispatch::v1::ExtendMissionRequest* pending_extend);
+    void interrupt_base_waits();
     asio::awaitable<void> watch_dispatch();
     asio::awaitable<void> overdue_loop();
     using RecoveryCommands = std::vector<fms::database::v1::ControlCommandRecord>;

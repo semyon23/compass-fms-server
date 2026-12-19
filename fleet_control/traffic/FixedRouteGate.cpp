@@ -884,6 +884,8 @@ GateResult FixedRouteGate::check_impl(
             std::string blocker;
             std::string reason;
             bool geometry_blocked = false;
+            using Block = GateResult::Block;
+            auto conflict = lane_blocked ? Block::Lane : Block::Node;
             if (lane_blocked || node_blocked) {
                 const auto owner = lane_blocked ? *lane_owner : *node_owner;
                 blocker = std::ranges::find_if(ids, [owner](const auto& entry) {
@@ -893,10 +895,12 @@ GateResult FixedRouteGate::check_impl(
                     lane_blocked ? graph.edges[edge].id : graph.nodes[node].id, blocker);
             } else if (const auto parked = geometry.edge_blocker(wanted.robot, edge)) {
                 blocker = *parked;
+                conflict = Block::Footprint;
                 geometry_blocked = true;
                 reason = std::format("lane {} overlaps the footprint of robot {}", graph.edges[edge].id, blocker);
             } else if (const auto passage = geometry.node_blocker(wanted.robot, node)) {
                 blocker = *passage;
+                conflict = Block::Passage;
                 geometry_blocked = true;
                 reason = std::format("node {} overlaps a released lane of robot {}", graph.nodes[node].id, blocker);
             } else {
@@ -905,7 +909,8 @@ GateResult FixedRouteGate::check_impl(
 
             if (wait_for_step_confirmation) {
                 // После первого state можно сравнить безопасный подъезд с объездом.
-                return {false, reason + " (waiting for new step confirmation)", old_size};
+                return {.reason = reason + " (waiting for new step confirmation)",
+                        .released_nodes = old_size, .block = GateResult::Block::Step};
             }
 
             const auto held_by_blocker = by_robot.find(blocker);
@@ -1511,7 +1516,9 @@ GateResult FixedRouteGate::check_impl(
                     }
                 }
             }
-            return before_fork({i > old_size, std::move(reason), i, {}, {}, std::move(blocker), free_nodes});
+            GateResult result{i > old_size, std::move(reason), i, {}, {}, std::move(blocker), free_nodes};
+            result.block = conflict;
+            return before_fork(std::move(result));
         }
         if (recheck_clear_tail && detour_router && old.reached + 1 == old_size && start != goal) {
             // Сравниваем только остаток от стыка. Выданные рёбра уже проехали.
