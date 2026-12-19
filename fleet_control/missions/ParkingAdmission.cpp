@@ -234,7 +234,7 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
     if (parking && !issued && !mission.yield_from.empty() && !mission.transit_yield &&
         planner && planner->grant_window.inside_corridor(position)) {
         const auto from = graph->find_node(mission.yield_from);
-        if (!from || !point_departure_path(*graph, *from, mission.robot_id, active, occupants, {}, position))
+        if (!from || !point_departure_path(*graph, *from, mission.robot_id, active, occupants, position))
             return deny(std::format("work point exit to {} is no longer clear", graph->nodes[position].id));
     }
     const auto access = finishes_step && planner ? planner->grant_window.single_access(position) : std::nullopt;
@@ -280,11 +280,24 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
             return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id),
                         "exit", first_robot ? std::string_view(*first_robot) : std::string_view{}, graph->nodes[*goal_here].id);
         }
-        // Допускаем подъезд, только когда после новой остановки первому
-        // остаётся проверенный выезд. Уже занятый выезд тоже требует ожидания.
-        if (first_robot &&
-            !point_departure_path(*graph, *goal_here, *first_robot, active, occupants,
-                                  traffic::ProjectedStop{mission.robot_id, position})) {
+        const auto keeps_exit = [&] {
+            if (!first_robot) return true;
+            if (!planner) return false;
+            const bool ready = traffic_ready();
+            const auto protection = departure_protection(*graph, active, *first_robot, ready);
+            const work_point::NearbyExit nearby{protection.passages};
+            return work_point::approach_keeps_exit(*graph, *router, planner->grant_window, *goal_here,
+                *first_robot, {occupants, traffic_routes_, protection.goals, protection.exits},
+                {mission.robot_id, position}, ready ? &nearby : nullptr,
+                [&](const traffic::ProtectedRoute& transit) -> traffic::DetourObservation {
+                    // Подтверждение остановки первого и движения второго берём из текущего State.
+                    const auto now = now_ms();
+                    if (held_goal == traffic_routes_.end() || !fork_peer(*graph, held_goal->second, now).stopped)
+                        return {};
+                    return detour_observation(*graph, transit, planner->forecast, now);
+                });
+        };
+        if (!keeps_exit()) {
             return deny(std::format("waiting at {} would close the work point exit", graph->nodes[position].id),
                         "exit", first_robot ? std::string_view(*first_robot) : std::string_view{}, graph->nodes[*goal_here].id);
         }

@@ -349,6 +349,65 @@ std::optional<routing::Route> departure_with_traffic(
     return regular;
 }
 
+bool approach_keeps_exit(
+    const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
+    std::uint32_t from, std::string_view robot, const DepartureTraffic& state,
+    traffic::ProjectedStop waiting, const NearbyExit* nearby,
+    const std::function<traffic::DetourObservation(const traffic::ProtectedRoute&)>& observe) {
+    if (from >= graph.nodes.size() || waiting.node >= graph.nodes.size() ||
+        waiting.node == from || waiting.robot == robot) return false;
+    if (departure_with_traffic(graph, router, window, from, robot, state, waiting, nearby)) return true;
+
+    // Только для занятой точки с одним выездом. Очередь или резерв будущего
+    // прибытия не подтверждают, что первый робот уже остановился здесь.
+    if (!nearby || nearby->destination || !observe) return false;
+    const auto access = window.single_access(from);
+    if (!access || waiting.node == *access) return false;
+    const auto owner = state.held.find(std::string(robot));
+    if (owner == state.held.end() || owner->second.map != graph.map_id ||
+        owner->second.version != graph.version || owner->second.nodes.empty() ||
+        owner->second.reached != owner->second.nodes.size() - 1 || owner->second.nodes.back() != from)
+        return false;
+
+    // Если единственный выезд занят чужой base, он закрыт и без подъезда.
+    // Сдвигаем только одного робота и только за последнее посещение выезда.
+    const traffic::ProtectedRoute* transit = nullptr;
+    std::size_t next = 0;
+    for (const auto& [id, base] : state.held) {
+        if (id == robot || id == waiting.robot || base.map != graph.map_id) continue;
+        if (base.version != graph.version || base.reached >= base.nodes.size() ||
+            base.edges.size() + 1 != base.nodes.size()) return false;
+        const auto live = std::span(base.nodes).subspan(base.reached);
+        if (std::ranges::contains(live, waiting.node)) return false;
+        const auto last = std::ranges::find_last(live, *access);
+        if (last.empty()) continue;
+        if (transit || id != base.robot || base.nodes.back() == *access) return false;
+        transit = &base;
+        next = base.nodes.size() - last.size() + 1;
+    }
+    if (!transit || transit->nodes[next] >= graph.nodes.size() ||
+        transit->nodes[transit->reached] >= graph.nodes.size()) return false;
+    const auto motion = observe(*transit);
+    if (!motion.fresh || !motion.moving_order || motion.moving_order->map_version != graph.version ||
+        motion.confirmed_exit_edges < next - transit->reached ||
+        motion.confirmed_exit_edges > transit->edges.size() - transit->reached) return false;
+
+    // Не убираем оставшуюся base, другие резервы, заявки и габариты.
+    auto held = state.held;
+    auto& tail = held.at(transit->robot);
+    std::vector<traffic::TrafficOccupant> fleet(state.occupants.begin(), state.occupants.end());
+    const auto moving = std::ranges::find(fleet, transit->robot, &traffic::TrafficOccupant::robot);
+    if (moving == fleet.end() || moving->map != graph.map_id || moving->stationary || !moving->has_mission ||
+        moving->node != graph.nodes[tail.nodes[tail.reached]].id) return false;
+    tail.nodes.erase(tail.nodes.begin(), tail.nodes.begin() + next);
+    tail.edges.erase(tail.edges.begin(), tail.edges.begin() + next);
+    tail.reached = 0;
+    moving->node = graph.nodes[tail.nodes.front()].id;
+    moving->pose.reset();
+    return departure_with_traffic(graph, router, window, from, robot,
+        {fleet, held, state.goals, state.continuations}, waiting, nearby).has_value();
+}
+
 std::optional<routing::Route> follow_up_route(
     const Mission& mission, const Graph& graph, routing::Router& router,
     const traffic::GrantWindow& window, std::uint32_t from, const std::string& robot,

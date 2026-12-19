@@ -562,3 +562,136 @@ TEST_CASE("A local mission can start on the clear part of the next step",
         CHECK(route->nodes == std::vector<std::uint32_t>{0,1,6,4});
     }
 }
+
+TEST_CASE("A temporary reservation delays departure but can leave a safe approach",
+          "[work-point][shared-point-approach][temporary-exit]") {
+    // Первый стоит в P. Транзит L → X → R → Z закрывает единственный выезд P → X.
+    // Следующий хочет доехать из A в Y. После X первому нужен путь в L.
+    constexpr std::uint32_t P = 0, X = 1, L = 2, R = 3, Z = 4, A = 5, Y = 6;
+    Graph g;
+    g.map_id = "plant";
+    g.version = 3;
+    g.nodes = {{"P", 0, 4}, {"X", 0, 0}, {"L", -4, 0}, {"R", 4, 0}, {"Z", 8, 0}, {"A", 8, -8}, {"Y", 8, -4}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    const auto link = [&](auto a, auto b) {
+        const auto i = static_cast<std::uint32_t>(g.edges.size());
+        g.edges.push_back({std::to_string(i), a, b, 4});
+        g.edges.push_back({std::to_string(i + 1), b, a, 4});
+        return i;
+    };
+    const auto px = link(P, X), lx = link(L, X), xr = link(X, R), rz = link(R, Z);
+    const auto ay = link(A, Y);
+    link(Y, Z);
+    routing::Router router(g, 1.0);
+    const traffic::GrantWindow window(g, 1.0);
+    std::map<std::string, traffic::ProtectedRoute> held{
+        {"first", {"first", "first/0/s1", "plant", 3, {P}, {}}},
+        {"next",  {"next", "next/0/s0", "plant", 3, {A}, {}}},
+        {"pass",  {"pass", "pass/0/s0", "plant", 3, {L, X, R, Z}, {lx, xr, rz}}}};
+    std::vector<traffic::TrafficOccupant> fleet{
+        {"first", "plant", "P", false, true, 0.3}, {"next", "plant", "A", false, true, 0.3},
+        {"pass", "plant", "L", false, true, 0.3}};
+    const work_point::NearbyExit nearby{};
+    traffic::DetourObservation motion{.fresh = true, .moving_order = traffic::DetourOrder{3, 1},
+                                      .confirmed_exit_edges = 2};
+    const auto observe = [&](const auto& base) { REQUIRE(base.robot == "pass"); return motion; };
+    const auto allowed = [&](std::uint32_t stop) {
+        return work_point::approach_keeps_exit(g, router, window, P, "first", {fleet, held, {}, {}},
+                                               {"next", stop}, &nearby, observe);
+    };
+    auto& pass = held.at("pass");
+    SECTION("only the approach is allowed until real progress") {
+        auto exit = held.at("first");
+        exit.nodes = {P, X, L};
+        exit.edges = {px, lx + 1};
+        auto approach = held.at("next");
+        approach.nodes = {A, Y};
+        approach.edges = {ay};
+        const auto original = held;
+        const auto positions = fleet;
+        const auto gate = [&](const auto& wanted) {
+            const std::array bases{held.at("first"), held.at("next"), pass};
+            return traffic::FixedRouteGate{}.check(g, fleet, bases, wanted).granted;
+        };
+        REQUIRE(gate(approach));
+        CHECK(allowed(Y));
+        CHECK(held == original);
+        CHECK(fleet == positions);
+        CHECK_FALSE(gate(exit));
+        // Перепроверка после записи команды. Фактический выезд ещё закрыт.
+        held.at("next") = approach;
+        CHECK(allowed(Y));
+        CHECK_FALSE(work_point::departure_with_traffic(g, router, window, P, "first", {fleet, held, {}, {}}));
+        pass.reached = 1;
+        fleet.back().node = "X";
+        CHECK_FALSE(gate(exit));
+        pass.reached = 2;
+        fleet.back().node = "R";
+        fleet.back().pose = traffic::ObservedTrafficPose{4, 0, "pass-s0", 4};
+        CHECK(gate(exit));
+        motion = {}; // Выезд уже свободен. Прогноз не нужен.
+        CHECK(allowed(Y));
+    }
+    SECTION("the confirmed base ends at the access") {
+        motion.confirmed_exit_edges = 1;
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("the blocker has stopped") {
+        motion.moving_order.reset();
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("the last movement is stale") {
+        motion.fresh = false;
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("the order belongs to another map version") {
+        ++motion.moving_order->map_version;
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("the access is the final parking place") {
+        pass.nodes.resize(2);
+        pass.edges.resize(1);
+        pass.terminal_parking = true;
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("a later return to the access is not confirmed") {
+        pass.nodes = {L, X, R, X, L};
+        pass.edges = {lx, xr, xr + 1, lx + 1};
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("the first robot has not arrived yet") {
+        held.erase("first");
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("traffic recovery has no complete snapshot") {
+        CHECK_FALSE(work_point::approach_keeps_exit(g, router, window, P, "first",
+                    {fleet, held, {}, {}}, {"next", Y}, nullptr, observe));
+    }
+    SECTION("a parked robot or the proposed stop removes the only exit") {
+        pass.reached = 1;
+        fleet.back().node = "X";
+        REQUIRE(allowed(Y));
+        CHECK_FALSE(allowed(L));
+        CHECK_FALSE(allowed(X));
+        CHECK_FALSE(allowed(Z));
+        fleet.push_back({"parked", "plant", "L", true, false, 0.3});
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("an unrelated reservation still blocks access") {
+        held["other"] = {"other", "other/0/s0", "plant", 3, {X}, {}};
+        fleet.push_back({"other", "plant", "X", false, true, 0.3});
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("unknown footprint or position cannot prove clearance") {
+        fleet.back().radius.reset();
+        CHECK_FALSE(allowed(Y));
+        fleet.back().radius = 0.3;
+        fleet.back().node = "unknown";
+        CHECK_FALSE(allowed(Y));
+    }
+    SECTION("the waiting robot overlaps the departure lane") {
+        g.nodes[Y].x = -2;
+        g.nodes[Y].y = 0.4;
+        CHECK_FALSE(allowed(Y));
+    }
+}

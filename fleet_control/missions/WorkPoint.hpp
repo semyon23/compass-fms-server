@@ -11,7 +11,7 @@
 #include <string_view>
 
 namespace fms::v1 { class RobotStatus; }
-namespace traffic { struct TransitPassage; }
+namespace traffic { struct TransitPassage; struct DetourObservation; }
 
 namespace work_point {
 
@@ -112,6 +112,13 @@ std::optional<routing::Route> departure_with_traffic(
     const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
     std::uint32_t from, std::string_view robot, const DepartureTraffic& traffic,
     std::optional<traffic::ProjectedStop> waiting = {}, const NearbyExit* nearby = nullptr);
+
+// Разрешает только остановку на подходе. Настоящий выезд всегда проверяется заново.
+bool approach_keeps_exit(
+    const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
+    std::uint32_t from, std::string_view robot, const DepartureTraffic& state,
+    traffic::ProjectedStop waiting, const NearbyExit* nearby,
+    const std::function<traffic::DetourObservation(const traffic::ProtectedRoute&)>& observe);
 
 // Маршрут второго шага новой поездки от уже занятой первым шагом точки.
 // Вызывающий код отдельно проверяет очередь и подтверждённую остановку.

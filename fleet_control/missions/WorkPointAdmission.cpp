@@ -216,7 +216,7 @@ bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& g
 
 std::optional<routing::Route> MissionRunner::point_departure_path(const Graph& graph, std::uint32_t from,
     const std::string& robot, std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
-    std::optional<traffic::ProjectedStop> waiting, std::optional<std::uint32_t> destination) {
+    std::optional<std::uint32_t> destination) {
     auto* router = maps_.router(graph.map_id);
     const auto* planner = maps_.timed_detour(graph.map_id);
     if (!router || !planner) return {};
@@ -228,7 +228,7 @@ std::optional<routing::Route> MissionRunner::point_departure_path(const Graph& g
     const auto protection = departure_protection(graph, active, robot, check_near);
     const work_point::NearbyExit nearby{protection.passages, destination};
     return work_point::departure_with_traffic(graph, *router, planner->grant_window, from, robot,
-        {occupants, traffic_routes_, protection.goals, protection.exits}, waiting, check_near ? &nearby : nullptr);
+        {occupants, traffic_routes_, protection.goals, protection.exits}, {}, check_near ? &nearby : nullptr);
 }
 
 MissionRunner::DepartureProtection MissionRunner::departure_protection(const Graph& graph,
