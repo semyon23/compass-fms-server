@@ -373,10 +373,33 @@ std::optional<routing::Route> follow_up_route(
         return traffic::service_departure_route(graph, router, proposed, access,
             traffic_state.occupants, traffic_state.held, detour, limits);
     };
-    if (auto clear = checked_departure(*nominal, true)) return clear;
+    // Учитываем и подтверждённые стоянки, и уже разрешённые конечные точки.
+    std::vector<std::uint32_t> parked;
+    if (can_wait) {
+        for (const auto& o : traffic_state.occupants) {
+            if (o.map != graph.map_id || o.robot == robot || !o.stationary || o.has_mission) continue;
+            if (auto v = graph.find_node(o.node)) parked.push_back(*v);
+        }
+        for (const auto& [id, r] : traffic_state.held)
+            if (id != robot && r.map == graph.map_id && r.terminal_parking && !r.nodes.empty())
+                parked.push_back(r.nodes.back());
+    }
+    const traffic::ServiceDepartureLimits limits{window, parked, traffic_state.continuations,
+        [&](auto v) { return !std::ranges::contains(traffic_state.goals, v) && can_wait(v); }};
+    // Проверка может найти выезд по другой ветке. Сравниваем направленные рёбра.
+    const auto matches = [](const routing::Route& path, const routing::Route& safe) {
+        return !safe.edges.empty() && safe.edges.size() <= path.edges.size() &&
+               std::equal(safe.edges.begin(), safe.edges.end(), path.edges.begin());
+    };
+    if (auto safe = checked_departure(*nominal, true, can_wait ? &limits : nullptr)) {
+        // Полностью свободный путь к цели, включая готовый объезд.
+        if (safe->nodes.back() == nominal->nodes.back()) return safe;
+        // Можно освободить въезд и подождать по пути. Цель шага сохраняем.
+        // Границу base отдельно проверит MissionRunner перед выдачей.
+        if (matches(*nominal, *safe)) return nominal;
+    }
 
-    // Если весь следующий шаг пока закрыт, используем штатный безопасный
-    // выезд с точки как начало этого шага. От его конца должен быть путь к цели.
+    // На коротком пути ждать негде. Ищем выезд через свободную точку.
     auto departure = departure_with_traffic(graph, router, window, from, robot, traffic_state);
     if (!departure || !checked_departure(*departure, false)) return {};
     const auto remaining = router.route(departure->nodes.back(), targets,
@@ -385,20 +408,8 @@ std::optional<routing::Route> follow_up_route(
 
     // Если более ранняя остановка перекроет выезд, оставляем карман.
     if (auto path = can_wait ? without_pocket(router, *departure, *remaining) : std::nullopt) {
-        std::vector<std::uint32_t> parked;
-        for (const auto& o : traffic_state.occupants) {
-            if (o.map != graph.map_id || o.robot == robot || !o.stationary || o.has_mission) continue;
-            if (auto v = graph.find_node(o.node)) parked.push_back(*v);
-        }
-        for (const auto& [id, r] : traffic_state.held)
-            if (id != robot && r.map == graph.map_id && r.terminal_parking && !r.nodes.empty())
-                parked.push_back(r.nodes.back());
-        const traffic::ServiceDepartureLimits limits{window, parked, traffic_state.continuations,
-            [&](auto v) { return !std::ranges::contains(traffic_state.goals, v) && can_wait(v); }};
-        // Принимаем только проверенный префикс именно этого пути.
         auto safe = checked_departure(*path, true, &limits);
-        if (safe && safe->edges.size() <= path->edges.size() &&
-            std::equal(safe->edges.begin(), safe->edges.end(), path->edges.begin())) return path;
+        if (safe && matches(*path, *safe)) return path;
     }
 
     departure->nodes.insert(departure->nodes.end(), std::next(remaining->nodes.begin()), remaining->nodes.end());

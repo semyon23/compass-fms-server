@@ -509,3 +509,56 @@ TEST_CASE("A directed exit can skip a temporary pocket only with a legal stop",
     if (use_pocket) CHECK(path->nodes == std::vector<std::uint32_t>{0,1,2,3,6,3,4,5});
     else CHECK(path->nodes == std::vector<std::uint32_t>{0,1,2,3,4,5});
 }
+
+TEST_CASE("A local mission can start on the clear part of the next step",
+          "[work-point][partial-route]") {
+    // A — X — P — B → G. Из F есть въезд в X. На B пока стоит сосед.
+    // X надо освободить. P годится для ожидания только при свободном выезде.
+    Graph g;
+    g.map_id = "dock";
+    g.version = 2;
+    g.nodes = {{"A",0,0},{"X",4,0},{"P",8,0},{"B",12,0},{"G",16,0},{"F",4,4},{"Y",10,-8}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    g.edges = {{"AX",0,1,4},{"XA",1,0,4},{"FX",5,1,4},{"XP",1,2,4},{"PX",2,1,4},
+               {"PB",2,3,4},{"BP",3,2,4},{"BG",3,4,4}};
+    Mission job{.id="visit", .map_id=g.map_id, .steps={{"A"},{"G"}}};
+    std::vector<traffic::TrafficOccupant> fleet{{"one","dock","A",true,false,0.3},
+                                               {"two","dock","B",true,true,0.3}};
+    std::map<std::string, traffic::ProtectedRoute> held{{"two", {"two","q","dock",2,{3},{},0}}};
+    std::vector<std::uint32_t> goals;
+    std::vector<traffic::ParkingContinuation> exits;
+    std::function<bool(std::uint32_t)> allowed = [](auto v) { return v == 2; };
+    const auto plan = [&] {
+        routing::Router router(g, 1);
+        traffic::GrantWindow window(g, 1);
+        return work_point::follow_up_route(job, g, router, window, 0, "one",
+            {fleet, held, goals, exits}, allowed);
+    };
+    SECTION("keep the destination beyond the temporary stop") {
+        const auto route = plan();
+        REQUIRE(route);
+        CHECK(route->nodes == std::vector<std::uint32_t>{0,1,2,3,4});
+        CHECK(route->seconds == 16);
+        // Появилась встречная заявка. Повторный расчёт до отправки отменяет подъезд.
+        allowed = [](auto) { return false; };
+        CHECK_FALSE(plan());
+    }
+    SECTION("another robot needs P as its goal") { goals.push_back(2); CHECK_FALSE(plan()); }
+    SECTION("P blocks the last way out of F") { exits.push_back({5,4}); CHECK_FALSE(plan()); }
+    SECTION("a third robot already holds the exit") {
+        // Резерв действует и до прибытия робота в X.
+        fleet.push_back({"third","dock","F",true,true,0.3});
+        held.emplace("third", traffic::ProtectedRoute{"third","r","dock",2,{5,1},{2},0});
+        CHECK_FALSE(plan());
+    }
+    SECTION("no reliable snapshot of other routes") { allowed = {}; CHECK_FALSE(plan()); }
+    SECTION("confirmed parking at B") { fleet[1].has_mission = false; CHECK_FALSE(plan()); }
+    SECTION("reserved final stop at B") { held.at("two").terminal_parking = true; CHECK_FALSE(plan()); }
+    SECTION("a clear bypass goes all the way to G") {
+        g.edges.push_back({"XY",1,6,10});
+        g.edges.push_back({"YG",6,4,10});
+        const auto route = plan();
+        REQUIRE(route);
+        CHECK(route->nodes == std::vector<std::uint32_t>{0,1,6,4});
+    }
+}

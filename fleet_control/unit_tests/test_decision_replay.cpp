@@ -6738,7 +6738,19 @@ TEST_CASE("A pocket and a shared destination need different route checks",
             return work_point::follow_up_route(job, graph, router, planner.grant_window,
                 node("n058"), wanted.robot, {fleet, others, goals, exits}, allowed);
         };
+        SECTION("prefer the direct approach on the original snapshot") {
+            const auto direct = router.route(node("n058"), graph.arrival_nodes(node("n064")));
+            const auto path = plan();
+            REQUIRE(direct);
+            REQUIRE(path);
+            CHECK(path->edges == direct->edges);
+            CHECK(path->nodes.at(2) == node("n069"));
+            CHECK(path->seconds < router.path_seconds(wanted.edges));
+        }
+        // Для проверки кармана закрываем место ожидания на коротком пути.
+        // Остальные резервы и исходные проверки объезда сохраняем.
         SECTION("remove only the excursion into the temporary pocket") {
+            claims.add(graph.map_id, "n069", "peer", TrafficPassages::Part::UnreleasedTail);
             auto expected = wanted.nodes;
             const auto pocket = std::ranges::find(expected, node("n067"));
             REQUIRE(expected.end() - pocket >= 2);
@@ -6755,6 +6767,7 @@ TEST_CASE("A pocket and a shared destination need different route checks",
             }
         }
         SECTION("if no earlier stop is safe the pocket remains necessary") {
+            claims.add(graph.map_id, "n069", "peer", TrafficPassages::Part::UnreleasedTail);
             for (auto v : wanted.nodes) if (v != node("n067"))
                 claims.add(graph.map_id, graph.nodes[v].id, "peer", TrafficPassages::Part::Retained);
             const auto path = plan();
@@ -6918,4 +6931,81 @@ TEST_CASE("A shared destination remains reachable after the first robot clears i
         updated["window_edges"] = pass->end;
         replay_frame(graph, router, planner, updated);
     }
+}
+
+TEST_CASE("The short route of mission nine has a usable first grant",
+          "[partial-route][decision-replay]") {
+    // v10, wsl-v10-pocket-exit-20261219-094438. Карта та же, снимки новые.
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto data = json::parse(std::ifstream(dir / "v10_route_return.json"));
+    const auto frames = json::parse(std::ifstream(dir / "v10_partial_route.json"));
+    const auto g = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    routing::Router router(g, speed);
+    GrantWindow window(g, speed);
+    const auto node = [&](const char* id) { return g.node_index.at(id); };
+    const auto start = node("n058");
+    const std::string us = "amr-04";
+    Mission job{.id="job", .map_id=g.map_id, .steps={{"n058"},{"n064"}}};
+    const auto direct = router.route(start, g.arrival_nodes(node("n064")));
+    REQUIRE(direct);
+    std::vector<std::uint32_t> goals;
+    for (auto id : {"n057","n063","n060","n065","n064","n059","n066","n068","n062"})
+        goals.push_back(node(id));
+
+    const auto i = GENERATE(0, 1, 2, 3);
+    const auto& f = frames.at(i);
+    CAPTURE(f.at("fn"), f.at("t"));
+    // На поздних кадрах повторяем только выбор до назначения. Соседей не меняем.
+    auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto me = std::ranges::find(fleet, us, &TrafficOccupant::robot);
+    REQUIRE(me != fleet.end());
+    REQUIRE(me->node == "n058");
+    me->stationary = true;
+    me->has_mission = false;
+    auto bases = f.at("held").get<std::vector<ProtectedRoute>>();
+    std::erase_if(bases, [&](const auto& r) { return r.robot == us; });
+    std::map<std::string, ProtectedRoute> others;
+    std::vector<ParkingContinuation> exits;
+    TrafficPassages claims;
+    for (const auto& r : bases) {
+        others.emplace(r.robot, r);
+        const auto& tail = f.at("claims").at(r.robot);
+        for (auto v : std::span(r.nodes).subspan(r.reached))
+            claims.add(g.map_id, g.nodes[v].id, r.robot, TrafficPassages::Part::Retained);
+        for (const auto& id : tail)
+            claims.add(g.map_id, id.get_ref<const std::string&>(), r.robot, TrafficPassages::Part::UnreleasedTail);
+        if (!tail.empty()) exits.push_back({r.nodes.back(), g.node_index.at(tail.back().get<std::string>()), false, r.robot});
+    }
+    const auto allowed = [&](auto v) { return claims.can_wait(g.map_id, g.nodes[v].id, us); };
+    const auto path = work_point::follow_up_route(job, g, router, window, start, us,
+        {fleet, others, goals, exits}, allowed);
+    REQUIRE(path);
+    REQUIRE(path->edges == direct->edges);
+    REQUIRE(path->nodes == direct->nodes);
+    CHECK(path->seconds == router.path_seconds(path->edges));
+
+    // Проверяем отдельно разрешение движения. Весь маршрут до n064 ещё занят.
+    ProtectedRoute wanted{us,"job/0/s1",g.map_id,g.version,path->nodes,path->edges,0};
+    bases.push_back({us,wanted.key,g.map_id,g.version,{start},{},0});
+    const auto safe = [&](auto v) { return !std::ranges::contains(goals, v) && allowed(v); };
+    // Как в кадре 753, до первого State нового шага разрешён только старт.
+    const auto pending = FixedRouteGate{}.plan_extension(g, fleet, bases, wanted, safe, nullptr,
+        nullptr, true, &window, true, [](auto) { return false; });
+    CHECK_FALSE(pending.granted);
+    CHECK(pending.released_nodes == 1);
+    // После State повторно проверяем физические резервы того же снимка.
+    const auto gate = FixedRouteGate{}.plan_extension(g, fleet, bases, wanted, safe, &router,
+        nullptr, false, &window, true, [](auto) { return false; });
+    REQUIRE(gate.granted);
+    REQUIRE_FALSE(gate.detour);
+    REQUIRE(gate.free_nodes < wanted.nodes.size());
+    CHECK(g.nodes.at(wanted.nodes.at(gate.free_nodes)).id == (f.at("fn") == 749 ? "n017" : "n084"));
+    const auto end = window.junction_end(bases.back().nodes, wanted.nodes, gate.released_nodes - 1,
+        true, [&](auto index) { return safe(wanted.nodes[index]); });
+    REQUIRE(end == 2);
+    wanted.nodes.resize(*end + 1);
+    wanted.edges.resize(*end);
+    CHECK(wanted.nodes == std::vector{start, node("n070"), node("n069")});
+    CHECK(FixedRouteGate{}.check(g, fleet, bases, wanted).granted);
 }
