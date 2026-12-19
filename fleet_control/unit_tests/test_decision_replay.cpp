@@ -7668,3 +7668,204 @@ TEST_CASE("Only an unfinished agreed exit belongs to the queue",
     }
     CHECK(issued().members.empty());
 }
+
+TEST_CASE("Compare two checked departures in the v10 queue at n071",
+          "[departure-order][group-passage][decision-replay]") {
+    // Кадры 1366–1368 сняты за один проход control. Для будущего шага №1
+    // из кадра 1442 берём только путь. На снимке робот ещё едет к n057.
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto data = json::parse(std::ifstream(dir / "v10_departure_order.json"));
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    const GrantWindow window(graph, speed);
+    routing::Router router(graph, speed);
+    const auto held = data.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = data.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto& group = data.at("group");
+    constexpr std::size_t next = 0, ten = 1, two = 2, four = 3;
+    REQUIRE(group.at(ten).at("recorded").at("first") == true);
+    REQUIRE(group.at(two).at("recorded").at("edge_limit") == 0);
+    std::array<ProtectedRoute, 4> routes;
+    std::array<StoppedPassage, 4> stops;
+    std::array<PassageTiming, 4> bids;
+    std::array<std::vector<std::string>, 4> paths;
+    TrafficPassages claims;
+    using Part = TrafficPassages::Part;
+    for (const auto& base : held)
+        for (auto v : std::span(base.nodes).subspan(base.reached))
+            claims.add(base.map, graph.nodes[v].id, base.robot, Part::Retained);
+    const auto& tail = data.at("other_tail");
+    for (const auto& v : tail.at("nodes"))
+        claims.add(graph.map_id, v.get_ref<const std::string&>(), tail.at("robot").get_ref<const std::string&>(),
+                   Part::UnreleasedTail);
+    for (std::size_t i = 0; i < routes.size(); ++i) {
+        const auto& row = group.at(i);
+        auto& r = routes[i];
+        row.at("route").get_to(r);
+        const auto base = std::ranges::find(held, r.robot, &ProtectedRoute::robot);
+        REQUIRE(base != held.end());
+        const auto start = i == next ? 0 : base->edges.size();
+        REQUIRE(base->nodes.back() == r.nodes[start]);
+        for (auto v : std::span(r.nodes).subspan(start)) {
+            paths[i].push_back(graph.nodes[v].id);
+            if (i != next) claims.add(r.map, graph.nodes[v].id, r.robot, Part::UnreleasedTail);
+        }
+        const auto count = std::min(r.edges.size() - start, GrantWindow::intersection_lookahead);
+        stops[i] = {std::span(r.nodes).subspan(start, count + 1),
+            {row.at("rank").get<unsigned>(), row.at("wait_ms").get<unsigned>()}, {},
+            row.at("ready").get<bool>(), false, std::span(r.edges).subspan(start, count),
+            count, count + start == r.edges.size(), r.robot};
+    }
+
+    const FixedRouteGate gate;
+    const auto grant = [&](std::size_t i, std::size_t end) {
+        auto r = routes[i];
+        r.edges.resize(r.reached + end);
+        r.nodes.resize(r.edges.size() + 1);
+        return r;
+    };
+    const auto can_stop = [&](std::size_t i, std::size_t end) {
+        const auto r = grant(i, end);
+        const auto stop = r.nodes.back();
+        if (!claims.can_wait(r.map, graph.nodes[stop].id, r.robot) ||
+            !gate.check(graph, fleet, held, r).granted) return false;
+        std::vector<ParkingContinuation> departures;
+        for (std::size_t j = 0; j < routes.size(); ++j)
+            if (j != i) departures.push_back({stops[j].nodes.front(), routes[j].nodes.back()});
+        departures.push_back({graph.node_index.at("n054"), graph.node_index.at("n068")});
+        const std::array parked{graph.node_index.at("n064")};
+        return !parking_blocks_exit(router, stop, parked, departures);
+    };
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        auto& a = stops[i];
+        for (std::size_t j = 0; j < stops.size(); ++j) {
+            if (i == j) continue;
+            a.shared |= opposing_passage_edges(paths[i], paths[j]);
+            const auto v = std::ranges::find_first_of(a.nodes, stops[j].nodes);
+            a.first_common = std::min(a.first_common, static_cast<std::size_t>(v - a.nodes.begin()));
+        }
+        REQUIRE(a.first_common < a.edges.size());
+        bids[i] = {window.remaining_time(a.edges.first(a.first_common), {0, 1}),
+            window.remaining_time(a.edges.subspan(a.first_common), {0, 1}), a.rank,
+            a.ends_step && can_stop(i, a.edges.size())};
+    }
+    REQUIRE_FALSE(can_stop(four, 1)); // №8 ещё держит n005.
+    REQUIRE(can_stop(two, 9));
+    REQUIRE(can_stop(ten, 4));
+    // В исходном расчёте №10 выигрывает. У №2 и №10 одинаковый балл.
+    const auto original = plan_opposing_passage(window, bids, stops, can_stop);
+    REQUIRE(original);
+    CHECK(original->member == ten);
+    CHECK(original->edges == 4);
+    const auto choose = [&] {
+        return plan_opposing_passage(window, bids, stops, can_stop, {}, DepartureGeometry{graph, fleet});
+    };
+    SECTION("same snapshot, both departure orders") {
+        const auto first = choose();
+        REQUIRE(first);
+        CHECK(first->member == two);
+        CHECK(first->edges == 9);
+        const auto candidate = grant(two, first->edges);
+        CHECK(graph.nodes[candidate.nodes.back()].id == "n043");
+        REQUIRE(first->shared == stops[two].shared);
+        const auto path = std::span(candidate.nodes);
+        CHECK(window.junction_end(path.first(1), path, first->edges, false,
+            [&](auto at) { return at == first->edges; }, first->shared) == first->edges);
+        std::map<std::string, ProtectedRoute> saved;
+        for (const auto& base : held) saved.emplace(base.robot, base);
+        CHECK_FALSE(joint_base_issue(graph, router, fleet, saved, std::array{candidate}, {}));
+
+        // Сравниваем одинаковые границы. Не включаем путь после остановки.
+        const auto prefix = [&](auto i, auto count) {
+            auto a = stops[i];
+            a.edges = a.edges.first(count);
+            a.nodes = a.nodes.first(count + 1);
+            return a;
+        };
+        const std::array pair{prefix(two, 9), prefix(ten, 4)};
+        const auto plan = departure_schedule(window, {graph, fleet}, pair);
+        REQUIRE(plan);
+        const std::array<std::size_t, 2> two_first{0, 1}, ten_first{1, 0};
+        CHECK(plan->drive[0] == 37'463);
+        CHECK(plan->drive[1] == 19'179);
+        CHECK((*plan)(two_first) == PassageScore{42'151, 22'972});
+        CHECK((*plan)(ten_first) == PassageScore{59'642, 22'179});
+
+        // Смена порядка обхода кандидатов не меняет победителя.
+        constexpr std::array reversed{next, two, ten, four};
+        const std::array view{stops[next], stops[two], stops[ten], stops[four]};
+        const std::array order{bids[next], bids[two], bids[ten], bids[four]};
+        const auto reordered = plan_opposing_passage(window, order, view, [&](auto i, auto end) {
+            return can_stop(reversed[i], end);
+        }, {}, DepartureGeometry{graph, fleet});
+        REQUIRE(reordered);
+        CHECK(reversed[reordered->member] == two);
+        CHECK(reordered->edges == 9);
+    }
+    SECTION("both directions require actual clearance") {
+        for (auto lead : {two, ten}) {
+            const auto follow = lead == two ? ten : two;
+            auto projected = held;
+            auto robots = fleet;
+            const auto issuing = std::ranges::find(projected, routes[lead].robot, &ProtectedRoute::robot);
+            REQUIRE(issuing != projected.end());
+            auto& base = *issuing;
+            const auto observed = std::ranges::find(robots, base.robot, &TrafficOccupant::robot);
+            REQUIRE(observed != robots.end());
+            auto& state = *observed;
+            REQUIRE(state.pose);
+            base = grant(lead, lead == two ? 9 : 4);
+            const auto other = grant(follow, follow == two ? 9 : 4);
+            const auto clear = [&] { return gate.check(graph, robots, projected, other).granted; };
+            CHECK_FALSE(clear());
+            const auto confirm = [&](std::size_t reached) {
+                const auto& at = graph.nodes[base.nodes[reached]];
+                base.reached = reached;
+                state.node = at.id;
+                state.pose = ObservedTrafficPose{at.x, at.y, state.pose->order,
+                    static_cast<std::uint32_t>(2 * reached)};
+            };
+            confirm(3); // Лидер ещё на последнем общем узле.
+            CHECK_FALSE(clear());
+            base.reached = 4;
+            CHECK_FALSE(clear()); // В сведениях о роботе ещё старая позиция.
+            confirm(4);
+            CHECK(state.node == (lead == two ? "n008" : "n048"));
+            CHECK(clear());
+        }
+    }
+    SECTION("a later grant to another robot stays protected") {
+        // Эти кадры относятся к реальному заезду. №10 уже проехала,
+        // но №4 получила n040. Прогноз не отменяет её разрешение.
+        const TimedDetourPlanner planner(graph, speed);
+        const auto& later = data.at("later");
+        CHECK(replay_frame(graph, router, planner, later.at("1495")).granted);
+        for (auto key : {"1565", "1635"}) {
+            const auto checked = replay_frame(graph, router, planner, later.at(key));
+            CHECK(checked.blocking_robot == routes[four].robot);
+            CHECK(checked.released_nodes == 3); // Только до n071.
+        }
+    }
+    SECTION("an unavailable exit cannot win") {
+        fleet.push_back({"parked", graph.map_id, "n043", true, false, 0.55});
+        REQUIRE_FALSE(can_stop(two, 9));
+        const auto first = choose();
+        REQUIRE(first);
+        CHECK(first->member == ten);
+        CHECK(first->edges == 4);
+    }
+    SECTION("priority and a missing confirmation both override the forecast") {
+        ++bids[ten].rank.score;
+        stops[ten].rank = bids[ten].rank;
+        const auto senior = choose();
+        REQUIRE(senior);
+        CHECK(senior->member == ten);
+        --bids[ten].rank.score;
+        stops[ten].rank = bids[ten].rank;
+        stops[two].ready = false;
+        const auto pending = choose();
+        REQUIRE(pending);
+        CHECK(pending->member == ten);
+    }
+}

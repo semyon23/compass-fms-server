@@ -38,6 +38,20 @@ struct Layout {
 
 } // namespace
 
+TEST_CASE("A body beside an edge can delay the next departure", "[departure-order][point-passage]") {
+    Layout scene;
+    const DepartureGeometry geometry{scene.graph, scene.robots};
+    constexpr std::array<std::uint32_t, 2> crossing{Layout::Left, Layout::Right};
+    constexpr std::array<std::uint32_t, 2> away{Layout::Stop, Layout::Wait};
+    constexpr std::array<std::uint32_t, 2> toward{Layout::Wait, Layout::Stop};
+    // P не принадлежит ребру L–R. Корпус в P перекрывает его.
+    CHECK(geometry.clear_after("park", away, "drive", crossing) == 1);
+    CHECK_FALSE(geometry.clear_after("park", toward, "drive", crossing));
+    CHECK(geometry.clear_after("drive", crossing, "park", away) == 1);
+    scene.robots[1].radius.reset();
+    CHECK_FALSE(geometry.clear_after("park", away, "drive", crossing));
+}
+
 TEST_CASE("A parked body blocks both directions and leaves a free approach", "[point-passage]") {
     Layout scene;
     auto& [drive, park] = scene.robots;

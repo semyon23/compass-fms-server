@@ -6,6 +6,37 @@
 
 using namespace traffic;
 
+TEST_CASE("A departure waits for the last blocking predecessor", "[departure-order][group-passage]") {
+    // A задерживает B на 4 с. Для C нужны оба выезда. Считаем от старта
+    // каждого предшественника. Одновременные задержки не складываем.
+    DepartureSchedule plan;
+    plan.drive = {12'000, 10'000, 5'000};
+    plan.release[0][1] = 4'000;
+    plan.release[0][2] = 9'000;
+    plan.release[1][2] = 7'000;
+    constexpr std::array<std::size_t, 3> abc{0, 1, 2};
+    CHECK(plan(abc) == PassageScore{16'000, 15'000});
+    plan.release[0][1] = 0;
+    CHECK(plan(abc) == PassageScore{14'000, 9'000});
+    plan.release[1][2] = kForever;
+    CHECK(plan(abc).first == kForever);
+}
+
+TEST_CASE("A departure needs a common lane at the entry", "[departure-order][group-passage]") {
+    // Два независимых въезда в одной группе. Их связывает третья заявка.
+    Graph graph{.map_id = "local"};
+    graph.nodes = {{"A", 0, 0}, {"B", 2, 0}, {"C", 4, 0}, {"D", 6, 0}};
+    graph.edges = {{"AB", 0, 1, 2}, {"CD", 2, 3, 2}};
+    const GrantWindow window(graph, 1.0);
+    const std::array<TrafficOccupant, 2> fleet{{{"a", "local", "A"}, {"b", "local", "C"}}};
+    constexpr std::array ab{0U, 1U}, cd{2U, 3U};
+    constexpr std::array ea{0U}, eb{1U};
+    const std::array paths{
+        StoppedPassage{ab, {}, {}, true, false, ea, 0, false, "a"},
+        StoppedPassage{cd, {}, {}, true, false, eb, 0, false, "b"}};
+    CHECK_FALSE(departure_schedule(window, {graph, fleet}, paths));
+}
+
 TEST_CASE("Passage order accounts for all arrivals", "[group-passage]") {
     // №6 can clear before №9 arrives. №7 may approach while №6 crosses.
     std::array<PassageTiming, 4> requests{{

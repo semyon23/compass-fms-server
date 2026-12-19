@@ -2,6 +2,7 @@
 
 #include "traffic/GrantWait.hpp"
 #include "traffic/GrantWindow.hpp"
+#include "traffic/PointPassage.hpp"
 #include "traffic/ReservationTable.hpp"
 
 #include <algorithm>
@@ -40,14 +41,15 @@ inline bool reverse_at_entry(std::span<const std::string> path,
     }) != entry.end();
 }
 
-// Сравниваем порядки проезда одной группы. Возвращаем только голову очереди:
-// последующие разрешения рассчитываются по новому состоянию и резервам.
-inline std::optional<std::size_t> first_passage(std::span<const PassageTiming> group) {
+using PassageScore = std::pair<Time, Time>; // Время выхода последнего и суммарный простой.
+
+// Прежний порядок разрешения ничьей общий для подъездов и готовых выездов.
+inline std::optional<std::size_t> rank_passage_orders(
+    std::span<const PassageTiming> group, const auto& score_order) {
     if (group.empty() || group.size() > max_passage_group) return std::nullopt;
 
-    constexpr Time clearance_margin = passage_margin;
     constexpr Time close_result = passage_tie;
-    using Score = std::pair<Time, Time>; // Время освобождения всей группой и сумма ожиданий.
+    using Score = PassageScore;
     constexpr Score impossible{kForever, kForever};
     std::array<Score, max_passage_group> best;
     best.fill(impossible);
@@ -56,20 +58,7 @@ inline std::optional<std::size_t> first_passage(std::span<const PassageTiming> g
     std::iota(permutation.begin(), permutation.end(), std::size_t{0});
     do {
         if (!group[order[0]].can_go_first) continue;
-        Time free_at = 0;
-        Time wait = 0;
-        for (const auto index : permutation) {
-            const auto& request = group[index];
-            const auto entry = std::max(free_at, request.entry);
-            if (request.crossing >= kForever - clearance_margin - entry) {
-                free_at = kForever;
-                break;
-            }
-            const auto delay = entry - request.entry;
-            wait += std::min(delay, kForever - wait);
-            free_at = entry + request.crossing + clearance_margin;
-        }
-        best[order[0]] = std::min(best[order[0]], Score{free_at, wait});
+        best[order[0]] = std::min(best[order[0]], score_order(permutation));
     } while (std::next_permutation(permutation.begin(), permutation.end()));
 
     const auto fastest = std::ranges::min_element(best)->first;
@@ -88,6 +77,26 @@ inline std::optional<std::size_t> first_passage(std::span<const PassageTiming> g
             (group[i].rank == group[*first].rank && best[i] < best[*first])) first = i;
     }
     return first;
+}
+
+// Для подъезжающих сохраняем прогноз от первого общего узла.
+inline std::optional<std::size_t> first_passage(std::span<const PassageTiming> group) {
+    return rank_passage_orders(group, [&](std::span<const std::size_t> permutation) {
+        Time free_at = 0;
+        Time wait = 0;
+        for (const auto index : permutation) {
+            const auto& request = group[index];
+            const auto entry = std::max(free_at, request.entry);
+            if (request.crossing >= kForever - passage_margin - entry) {
+                free_at = kForever;
+                break;
+            }
+            const auto delay = entry - request.entry;
+            wait += std::min(delay, kForever - wait);
+            free_at = entry + request.crossing + passage_margin;
+        }
+        return PassageScore{free_at, wait};
+    });
 }
 
 // Оба робота уже подтвердили остановку на встречных входах. Высший балл
@@ -115,6 +124,7 @@ struct StoppedPassage {
     std::span<const std::uint32_t> edges{};
     std::size_t first_common = 0;
     bool ends_step = true;
+    std::string_view robot{};
 };
 
 // Если встречная полоса дошла до границы расчёта, проверяем
@@ -173,6 +183,94 @@ struct OpposingApproachWindow {
     std::optional<Time> peer_at_base_end;
 };
 
+// Индексы здесь относятся только к роботам с проверенным выездом.
+// Время до границы своей base и время освобождения пути соседу различаются.
+struct DepartureSchedule {
+    using Times = std::array<Time, max_passage_group>;
+    Times drive{};
+    std::array<Times, max_passage_group> release{};
+
+    PassageScore operator()(std::span<const std::size_t> order) const {
+        Times start{};
+        Time finish = 0, wait = 0;
+        const auto add = [](Time a, Time b) { return a + std::min(b, kForever - a); };
+        while (!order.empty()) {
+            const auto i = order.front();
+            order = order.subspan(1);
+            finish = std::max(finish, add(start[i], drive[i]));
+            wait = add(wait, start[i]);
+            // Ждём всех предшественников, которые перекрывают этот выезд.
+            // Независимые части пути можно пройти одновременно.
+            for (auto j : order)
+                if (release[i][j]) start[j] = std::max(start[j], add(start[i], release[i][j]));
+        }
+        return {finish, wait};
+    }
+};
+
+// В расчёт попадают только проверенные префиксы. Дальние части horizon
+// не должны удлинять ожидание или добавлять новые пересечения.
+inline std::optional<DepartureSchedule> departure_schedule(
+    const GrantWindow& window, const DepartureGeometry& scene, std::span<const StoppedPassage> paths) {
+    if (paths.size() < 2 || paths.size() > max_passage_group) return {};
+    for (const auto& a : paths)
+        if (!a.ready || a.edges.empty() || a.nodes.size() != a.edges.size() + 1) return {};
+
+    DepartureSchedule schedule;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const auto& a = paths[i];
+        schedule.drive[i] = window.remaining_time(a.edges, {0, 1.0});
+        bool opposed = false;
+        for (std::size_t j = 0; j < paths.size(); ++j) {
+            if (i == j) continue;
+            const auto& b = paths[j];
+            // Обе заявки могут спорить с третьим роботом, но не друг с другом.
+            for (std::size_t e = 0; e < std::min(opposing_entry_edges, a.edges.size()); ++e) {
+                if (std::ranges::adjacent_find(b.nodes, [&](auto from, auto to) {
+                        return from == a.nodes[e + 1] && to == a.nodes[e];
+                    }) != b.nodes.end()) opposed = true;
+            }
+            const auto clear = scene.clear_after(a.robot, a.nodes, b.robot, b.nodes);
+            if (!clear) {
+                schedule.release[i][j] = kForever;
+            } else if (*clear) {
+                const auto drive = window.remaining_time(a.edges.first(*clear), {0, 1.0});
+                schedule.release[i][j] = drive + std::min(passage_margin, kForever - drive);
+            }
+        }
+        if (!opposed) return {};
+    }
+    return schedule;
+}
+
+inline std::optional<std::size_t> first_checked_departure(
+    const GrantWindow& window, const DepartureGeometry& scene, std::span<const PassageTiming> bids,
+    std::span<const StoppedPassage> stopped, std::span<const std::size_t> exits) {
+    if (bids.size() > max_passage_group || stopped.size() != bids.size() || exits.size() != bids.size())
+        return {};
+    std::array<std::size_t, max_passage_group> member{};
+    std::array<PassageTiming, max_passage_group> ready{};
+    std::array<StoppedPassage, max_passage_group> paths{};
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < bids.size(); ++i) {
+        if (!bids[i].can_go_first) continue;
+        const auto& a = stopped[i];
+        // Не вытесняем подъезжающего, конечную выдачу или старшую заявку.
+        if (!exits[i] || exits[i] > a.edges.size() || a.nodes.size() != a.edges.size() + 1 ||
+            (count && ready[0].rank.score != bids[i].rank.score)) return {};
+        member[count] = i;
+        paths[count] = a;
+        paths[count].nodes = a.nodes.first(exits[i] + 1);
+        paths[count].edges = a.edges.first(exits[i]);
+        ready[count++] = bids[i];
+    }
+    const auto schedule = departure_schedule(window, scene, std::span(paths).first(count));
+    if (!schedule) return {};
+    const auto first = rank_passage_orders(std::span(ready).first(count), *schedule);
+    if (!first) return {};
+    return member[*first];
+}
+
 // Когда нет проезда до цели шага, ищем первый ход, который освобождает
 // ближайший общий участок. Выдачу и пригодность остановки проверяет can_stop.
 inline std::optional<PassageExit> first_stopped_exit(const GrantWindow& window,
@@ -206,7 +304,8 @@ inline std::optional<PassageExit> first_stopped_exit(const GrantWindow& window,
 inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& window,
     std::span<const PassageTiming> timings, std::span<const StoppedPassage> stopped,
     const std::function<bool(std::size_t, std::size_t)>& can_stop,
-    const std::optional<OpposingApproachWindow>& approach = std::nullopt) {
+    const std::optional<OpposingApproachWindow>& approach = std::nullopt,
+    const std::optional<DepartureGeometry>& scene = std::nullopt) {
     if (approach) {
         const auto& waiting = stopped[approach->waiting];
         if (!waiting.ready || !approach->peer_at_base_end ||
@@ -245,7 +344,11 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
         bids[i].can_go_first = true;
         exits[i] = exit;
     }
-    const auto first = bids.size() == 2 ? first_stopped_pair(bids.first<2>()) : first_passage(bids);
+    // Учитываем все заявки при поиске выездов. Сравниваем только те base,
+    // которые можно выдать сейчас. Второму роботу разрешения здесь не даём.
+    auto first = scene ? first_checked_departure(window, *scene, bids, stopped,
+        std::span(exits).first(bids.size())) : std::nullopt;
+    if (!first) first = bids.size() == 2 ? first_stopped_pair(bids.first<2>()) : first_passage(bids);
     if (!first) return first_stopped_exit(window, stopped, can_stop);
 
     const auto& leader = stopped[*first];

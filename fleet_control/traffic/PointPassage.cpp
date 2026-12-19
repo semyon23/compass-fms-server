@@ -78,6 +78,40 @@ bool confirms_reached(const Graph& graph, const ProtectedRoute& base, const Traf
 
 } // namespace
 
+std::optional<std::size_t> DepartureGeometry::clear_after(
+    std::string_view leader, std::span<const std::uint32_t> first,
+    std::string_view follower, std::span<const std::uint32_t> second) const {
+    if (first.size() < 2 || second.size() < 2 || leader.empty() || follower.empty() ||
+        leader == follower) return {};
+    const auto radius = [&](std::string_view id) -> std::optional<double> {
+        const auto it = std::ranges::find(fleet, id, &TrafficOccupant::robot);
+        if (it == fleet.end() || it->map != graph.map_id || !it->radius ||
+            !std::isfinite(*it->radius) || *it->radius < 0) return {};
+        return it->radius;
+    };
+    const auto a = radius(leader), b = radius(follower);
+    if (!a || !b) return {};
+
+    // Проверяем те же пары точка–ребро, что и при выдаче. Одно и то же
+    // препятствие может появиться несколько раз. Нужен последний конфликт.
+    const auto pos = [&](auto v) { return position(graph.nodes.at(v)); };
+    std::size_t clear = 0;
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        const auto p = pos(first[i]);
+        for (std::size_t j = 0; j < second.size(); ++j) {
+            const auto q = pos(second[j]);
+            if (first[i] == second[j] || (j && overlaps({leader, p, p, *a},
+                    {follower, pos(second[j - 1]), q, *b}))) {
+                clear = i + 1; // Узел освободится после следующего State.
+            }
+            if (i && overlaps({follower, q, q, *b}, {leader, pos(first[i - 1]), p, *a}))
+                clear = std::max(clear, i); // После проезда ребра достаточно его конца.
+        }
+    }
+    if (clear == first.size()) return {};
+    return clear;
+}
+
 struct PointPassage::Snapshot {
     explicit Snapshot(const Graph& graph) : graph(graph) {}
 

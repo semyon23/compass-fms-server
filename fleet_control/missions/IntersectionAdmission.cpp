@@ -349,6 +349,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
             }
         }
         stopped.push_back({member.nodes, entry.rank, opposing_edges, at_stop, checked_exit != 0});
+        stopped.back().robot = mission.robot_id;
         // При замене хвоста порядком управляет ближайший проверенный выход.
         // Подъезжающий участвует в группе, но получает проезд с подтверждённого входа.
         if (detour || approach_window) continue;
@@ -437,7 +438,8 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         return !occupied[i] &&
             stop_admitted(mission, *entry.plan, entry.step, member.nodes[end], finishes, false);
     };
-    const auto passage = traffic::plan_opposing_passage(window, timings, stopped, can_stop, approach_window);
+    const auto passage = traffic::plan_opposing_passage(window, timings, stopped, can_stop, approach_window,
+        traffic::DepartureGeometry{graph, occupants});
     if (!passage) return std::nullopt;
     const auto& winner = group[passage->member];
     const auto granted = passage->edges;

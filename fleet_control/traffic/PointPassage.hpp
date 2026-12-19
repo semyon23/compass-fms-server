@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -15,6 +16,17 @@ struct ProtectedRoute;
 struct ProjectedStop {
     std::string_view robot;
     std::uint32_t node;
+};
+
+// Прогноз для очереди. Нулевой индекс означает независимые пути.
+// Нет индекса, если корпус на конечной точке всё ещё мешает проезду.
+struct DepartureGeometry {
+    const Graph& graph;
+    std::span<const TrafficOccupant> fleet;
+
+    std::optional<std::size_t> clear_after(
+        std::string_view leader, std::span<const std::uint32_t> first,
+        std::string_view follower, std::span<const std::uint32_t> second) const;
 };
 
 // Геометрия уже занятых точек и выданных проездов одной версии карты.
