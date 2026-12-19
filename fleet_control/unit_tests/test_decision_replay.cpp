@@ -252,6 +252,15 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
             nodes, clear, true, safe_stop,
             GrantWindow::PassageEdges{frame.value("shared_edges", frame.value("winner_edges", 0ULL))});
     }
+    if (frame.value("through_passage", false)) {
+        // Проверяем решение и повторную проверку с той же границей перед журналом.
+        REQUIRE(group == frame.end());
+        const auto pass = planner.grant_window.through_passage(nodes, clear, shared,
+            [&](auto i) { return can_wait(nodes[i]) && stop(i); });
+        REQUIRE(pass);
+        REQUIRE(pass->end == boundary);
+        REQUIRE(pass->edges.to_ullong() == frame.at("shared_edges"));
+    }
     if (frame.value("rolling_candidate", false)) {
         REQUIRE(boundary == 0);
         boundary = planner.grant_window.rolling_junction_end(std::span(owner->nodes).subspan(owner->reached),
@@ -6682,5 +6691,231 @@ TEST_CASE("Recovery cannot reserve the last exit after an independent mission fi
         // Пока БД писала команду, X занял другой робот. Отправку откладываем.
         fleet.push_back({"neighbor", g.map_id, "X", true, false, 0.55});
         CHECK_FALSE(joint_grant_clear(g, router, fleet, held, exits, *keys));
+    }
+}
+
+TEST_CASE("A pocket and a shared destination need different route checks",
+          "[route-return][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_route_return.json";
+    const auto data = json::parse(std::ifstream(file));
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    routing::Router router(graph, speed);
+    TimedDetourPlanner planner(graph, speed);
+    const auto node = [&](const char* id) { return graph.node_index.at(id); };
+    const auto sample = GENERATE("nine", "eight");
+    const auto& f = data.at(sample);
+    auto wanted = f.at("wanted").get<ProtectedRoute>();
+    auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    TrafficPassages claims;
+    for (const auto& r : held) {
+        for (auto v : std::span(r.nodes).subspan(r.reached))
+            claims.add(r.map, graph.nodes[v].id, r.robot, TrafficPassages::Part::Retained);
+        for (const auto& v : f.at("claims").at(r.robot))
+            claims.add(r.map, v.get_ref<const std::string&>(), r.robot, TrafficPassages::Part::UnreleasedTail);
+    }
+    const auto allowed = [&](auto v) { return claims.can_wait(graph.map_id, graph.nodes[v].id, wanted.robot); };
+    if (std::string_view(sample) == "nine") {
+        // №9. Возвращаем AMR 04 к назначению на n058. Сохраняем соседей из кадра 756.
+        std::map<std::string, ProtectedRoute> others;
+        std::vector<ParkingContinuation> exits;
+        for (const auto& r : held) if (r.robot != wanted.robot) {
+            others.emplace(r.robot, r);
+            const auto& tail = f.at("claims").at(r.robot);
+            if (!tail.empty())
+                exits.push_back({r.nodes.back(), graph.node_index.at(tail.back().get<std::string>()), false, r.robot});
+        }
+        auto me = std::ranges::find(fleet, wanted.robot, &TrafficOccupant::robot);
+        REQUIRE(me != fleet.end());
+        me->stationary = true;
+        me->has_mission = false;
+        Mission job{.id="job", .map_id=graph.map_id, .steps={{"n058"}, {"n064"}}};
+        std::vector<std::uint32_t> goals;
+        for (auto id : {"n057","n063","n060","n065","n064","n059","n066","n068","n062"})
+            goals.push_back(node(id));
+        const auto plan = [&] {
+            return work_point::follow_up_route(job, graph, router, planner.grant_window,
+                node("n058"), wanted.robot, {fleet, others, goals, exits}, allowed);
+        };
+        SECTION("remove only the excursion into the temporary pocket") {
+            auto expected = wanted.nodes;
+            const auto pocket = std::ranges::find(expected, node("n067"));
+            REQUIRE(expected.end() - pocket >= 2);
+            expected.erase(pocket, pocket + 2);
+            const auto path = plan();
+            REQUIRE(path);
+            CHECK(path->nodes == expected);
+            CHECK(path->edges.size() + 1 == path->nodes.size());
+            CHECK(path->seconds == router.path_seconds(path->edges));
+            CHECK(path->seconds < router.path_seconds(wanted.edges));
+            for (std::size_t i = 0; i < path->edges.size(); ++i) {
+                CHECK(graph.edges.at(path->edges[i]).from == path->nodes[i]);
+                CHECK(graph.edges.at(path->edges[i]).to == path->nodes[i + 1]);
+            }
+        }
+        SECTION("if no earlier stop is safe the pocket remains necessary") {
+            for (auto v : wanted.nodes) if (v != node("n067"))
+                claims.add(graph.map_id, graph.nodes[v].id, "peer", TrafficPassages::Part::Retained);
+            const auto path = plan();
+            REQUIRE(path);
+            CHECK(path->nodes == wanted.nodes);
+        }
+        SECTION("keep required actions out of this shortcut") {
+            job.steps[1].actions.push_back({{"actionType", "inspect"}});
+            CHECK_FALSE(plan());
+        }
+        SECTION("n067 can itself be the goal") {
+            job.steps[1].node_id = "n067";
+            const auto path = plan();
+            REQUIRE(path);
+            CHECK(path->nodes.back() == node("n067"));
+        }
+        return;
+    }
+    // №8. На n071 не даём новый срок после смены заказа AMR 01.
+    const auto turn = replay_frame(graph, router, planner, data.at("turn"), false);
+    REQUIRE(turn.detour);
+    CHECK_FALSE(turn.wait);
+    CHECK(turn.detour->nodes.at(1) == node("n009"));
+    auto me = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    REQUIRE(me != held.end());
+    REQUIRE(me->nodes.back() == node("n082"));
+    auto leader = std::ranges::find(held, "amr-06", &ProtectedRoute::robot);
+    REQUIRE(leader != held.end());
+    auto motion = read_motion(f, *leader);
+    bool stopped = false, opposing = false;
+    std::optional<std::uint32_t> blocked;
+    DetourTiming timing{planner, [&](const auto& r) {
+        return r.robot == leader->robot ? motion : DetourObservation{};
+    }, {}};
+    timing.ready_opposing = [&](auto) { return opposing; };
+    timing.fork.emplace(router, [&](auto v, bool final) {
+        if (v == blocked || final) return false;
+        // №2 должен сохранить выезд из общей цели при обеих остановках №8.
+        std::map<std::string, ProtectedRoute> bases;
+        std::vector<TransitPassage> roads;
+        for (const auto& r : held) {
+            bases.emplace(r.robot, r);
+            if (r.robot == leader->robot) continue;
+            const auto& route = r.robot == wanted.robot ? wanted : r;
+            for (auto e : std::span(route.edges).subspan(route.reached)) roads.push_back({r.robot, e});
+        }
+        const work_point::NearbyExit nearby{roads};
+        const std::array goals{node("n058"), node("n059"), node("n062"), node("n065"), node("n068")};
+        const std::array exits{ParkingContinuation{me->nodes.back(), node("n065"), false, me->robot}};
+        return work_point::departure_with_traffic(graph, router, planner.grant_window, node("n065"),
+            leader->robot, {fleet, bases, goals, exits}, ProjectedStop{me->robot, v}, &nearby).has_value();
+    });
+    const auto check = [&] {
+        return FixedRouteGate{}.plan_extension(graph, fleet, held, wanted, allowed,
+            stopped ? &router : nullptr, &timing, false, &planner.grant_window,
+            false, {}, stopped);
+    };
+    SECTION("frame 1658: review before n081, replace only at the confirmed boundary") {
+        auto rolling = check();
+        CHECK(rolling.review_at_fork);
+        CHECK_FALSE(rolling.detour);
+        // Следующий State AMR 06 из MQTT. Он уже прошёл n042.
+        SECTION("leader at n019") {
+            ++leader->reached;
+            REQUIRE(leader->nodes.at(leader->reached) == node("n019"));
+            auto peer = std::ranges::find(fleet, leader->robot, &TrafficOccupant::robot);
+            REQUIRE(peer != fleet.end());
+            peer->node = "n019";
+            const auto& at = graph.nodes[node("n019")];
+            REQUIRE(peer->pose);
+            peer->pose->x = at.x;
+            peer->pose->y = at.y;
+            peer->pose->sequence = 2 * leader->reached;
+            motion.confirmed_exit_edges = 1;
+            motion.progress.reset();
+        }
+        SECTION("same confirmed lead at n042") {}
+        // Остановка AMR 05 у конца base моделируется. В заезде он уже получил n080.
+        stopped = true;
+        me->reached = wanted.reached = me->edges.size();
+        auto robot = std::ranges::find(fleet, wanted.robot, &TrafficOccupant::robot);
+        REQUIRE(robot != fleet.end());
+        robot->stationary = true;
+        robot->node = "n082";
+        robot->pose.reset();
+        const auto next = check();
+        REQUIRE(next.detour);
+        REQUIRE(next.shorter_tail);
+        CHECK(next.detour->nodes.at(2) == node("n045"));
+        CHECK(next.detour->nodes.back() == node("n065"));
+        REQUIRE(next.released_nodes > me->nodes.size());
+        CHECK(next.detour->nodes.at(next.released_nodes - me->nodes.size()) == node("n044"));
+        const auto margin = (DetourTiming::max_exit_wait + DetourTiming::limits.release_margin) / 1000.0;
+        CHECK(next.detour->seconds + margin < router.path_seconds(std::span(wanted.edges).subspan(me->reached)));
+    }
+    SECTION("an unconfirmed or unsafe branch keeps the current plan") {
+        SECTION("missing State") { motion.moving_order.reset(); }
+        SECTION("stale State") { motion.fresh = false; }
+        SECTION("only one edge confirmed") { motion.confirmed_exit_edges = 1; }
+        SECTION("wrong map version") { ++motion.moving_order->map_version; }
+        SECTION("leader can still change its destination") { leader->terminal_parking = false; }
+        SECTION("opposing arrival") { opposing = true; }
+        SECTION("no stop before the junction") { blocked = node("n082"); }
+        SECTION("no exit after the junction") { blocked = node("n044"); }
+        SECTION("parked robot on the shorter path") {
+            fleet.push_back({"parked", graph.map_id, "n044", true, false, 0.55});
+        }
+        const auto result = check();
+        CHECK_FALSE(result.review_at_fork);
+        CHECK_FALSE(result.detour);
+    }
+}
+
+TEST_CASE("A shared destination remains reachable after the first robot clears it",
+          "[pocket-exit][decision-replay]") {
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/pocket_exit.json");
+    REQUIRE(input.good());
+    const auto saved = json::parse(input);
+    const auto graph = read_map(saved.at("map"));
+    const auto speed = saved.at("map").at("speed").get<double>();
+    const TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto& window = planner.grant_window;
+    const auto p = graph.node_index.at("P"), k = graph.node_index.at("K");
+
+    // Первый кадр — AMR 02 ещё едет к D. Последний — он уже ждёт в F.
+    REQUIRE(saved.at("frames").size() == 2);
+    for (const auto& frame : saved.at("frames")) {
+        CAPTURE(frame.at("at_ms"));
+        const auto gate = replay_frame(graph, router, planner, frame);
+        REQUIRE(frame.at("window_edges") == 0);
+        REQUIRE(frame.at("opposing").empty());
+        auto grant = frame.at("wanted").get<ProtectedRoute>();
+        const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+        const auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+        const std::array exits{ParkingContinuation{held.at(1).nodes.back(), p}};
+        REQUIRE(parking_blocks_exit(router, p, {}, exits));
+        REQUIRE_FALSE(parking_blocks_exit(router, k, {}, exits));
+
+        const auto clear = std::max(gate.released_nodes, gate.free_nodes) - held.at(0).nodes.size();
+        const auto pass = window.through_passage(grant.nodes, clear, [](auto) { return false; },
+            [&](std::size_t i) {
+                const auto v = grant.nodes[i];
+                return frame.at("can_wait").at(std::to_string(v)).get<bool>() &&
+                    !parking_blocks_exit(router, v, {}, exits);
+            });
+        REQUIRE(pass);
+        REQUIRE(pass->end == 4);
+        grant.nodes.resize(pass->end + 1);
+        grant.edges.resize(pass->end);
+        REQUIRE(grant.nodes.back() == k);
+        CHECK(FixedRouteGate{}.check(graph, fleet, held, grant).granted);
+
+        // Перепроверяем только конечную точку выбранной base, как в queue_extension.
+        CHECK(window.junction_end(held.at(0).nodes, grant.nodes, pass->end, false,
+            [&](auto i) { return i == pass->end; }, pass->edges) == pass->end);
+        auto updated = frame;
+        updated["through_passage"] = true;
+        updated["shared_edges"] = pass->edges.to_ullong();
+        updated["parking"]["4"] = true;
+        updated["window_edges"] = pass->end;
+        replay_frame(graph, router, planner, updated);
     }
 }

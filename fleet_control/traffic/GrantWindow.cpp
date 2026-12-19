@@ -152,7 +152,7 @@ std::size_t GrantWindow::shared_exit(std::span<const std::uint32_t> path, std::s
     return 0;
 }
 
-std::optional<GrantWindow::FollowingPassage> GrantWindow::following_passage(
+std::optional<GrantWindow::Passage> GrantWindow::following_passage(
     std::span<const std::uint32_t> path, std::size_t clear,
     const std::function<bool(std::size_t)>& shared_node,
     const std::function<bool(std::size_t)>& opposing_edge,
@@ -170,7 +170,40 @@ std::optional<GrantWindow::FollowingPassage> GrantWindow::following_passage(
     }
     const auto end = shared_exit(path, free, shared, safe_exit);
     if (!end || (end + 1 < path.size() && opposing_edge(end))) return std::nullopt;
-    return FollowingPassage{end, shared};
+    return Passage{end, shared};
+}
+
+std::optional<GrantWindow::Passage> GrantWindow::through_passage(
+    std::span<const std::uint32_t> path, std::size_t clear,
+    const std::function<bool(std::size_t)>& opposing_edge,
+    const std::function<bool(std::size_t)>& safe_exit) const {
+    if (path.empty() || clear >= path.size()) throw std::invalid_argument("invalid passage");
+    if (clear < 4 || !is_junction(path[1])) return {};
+
+    // X → P → J → K. До K не пересекаем встречную заявку и не заходим в петлю.
+    const auto bound = std::min(clear, intersection_lookahead);
+    std::size_t blocked = 0;
+    bool past_junction = false;
+    for (std::size_t i = 1; i <= bound; ++i) {
+        if (opposing_edge(i - 1) || std::ranges::contains(path.first(i), path[i])) return {};
+        if (is_junction(path[i])) {
+            if (blocked) past_junction = true;
+            continue;
+        }
+        if (!safe_exit(i)) {
+            if (!blocked) blocked = i;
+            continue;
+        }
+        // Более близкую остановку оставляем обычной выдаче.
+        if (!past_junction || (i + 1 < path.size() && opposing_edge(i))) return {};
+
+        // Участок до последнего ребра неделим. Перед журналом shared_exit
+        // проверит выход ещё раз. Обрезать выдачу посередине нельзя.
+        PassageEdges section;
+        for (auto edge = blocked - 1; edge + 1 < i; ++edge) section.set(edge);
+        return Passage{i, section};
+    }
+    return {};
 }
 
 std::size_t GrantWindow::stage_before_group(std::span<const std::uint32_t> issued,

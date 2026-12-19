@@ -204,8 +204,10 @@ bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& g
         if (!router || !planner) return false;
         const auto occupants = traffic_availability_->traffic_occupants();
         const auto protection = departure_protection(graph, active, robot);
+        std::optional<traffic::TrafficPassages> passages;
         auto route = work_point::follow_up_route(mission, graph, *router, planner->grant_window, from, robot,
-            {occupants, traffic_routes_, protection.goals, protection.exits});
+            {occupants, traffic_routes_, protection.goals, protection.exits},
+            [&](auto node) { return departure_stop_free(graph, robot, node, active, passages, mission.id); });
         if (!route) return false;
         if (follow_up) *follow_up = std::move(route);
     }

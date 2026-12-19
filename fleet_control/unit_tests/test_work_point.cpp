@@ -477,3 +477,35 @@ TEST_CASE("The queue exception applies only to the same final point", "[work-poi
     CHECK(traffic::parking_blocks_exit(router, point, {}, transit) == std::size_t{0});
     CHECK(traffic::parking_blocks_exit(router, point, {}, service) == std::size_t{0});
 }
+
+TEST_CASE("A directed exit can skip a temporary pocket only with a legal stop",
+          "[route-return][work-point]") {
+    // A → X → P → J → B → G. Из J можно убрать робота в K.
+    // Из K разрешён только обратный путь в J. У B сейчас другой робот.
+    Graph g;
+    g.map_id = "dock";
+    g.version = 3;
+    g.nodes = {{"A",0,0},{"X",4,0},{"P",8,0},{"J",12,0},
+               {"B",16,0},{"G",20,0},{"K",12,4},{"F",4,4}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    g.edges = {{"AX",0,1,4},{"XA",1,0,4},{"FX",7,1,4},{"XP",1,2,4},{"PX",2,1,4},
+               {"PJ",2,3,4},{"JP",3,2,4},{"JB",3,4,4},{"BG",4,5,4},{"JK",3,6,4},{"KJ",6,3,4}};
+    routing::Router router(g, 1);
+    traffic::GrantWindow window(g, 1);
+    Mission m{.id="m", .map_id=g.map_id, .steps={{"A"}, {"G"}}};
+    std::array fleet{traffic::TrafficOccupant{"one","dock","A",true,false,0.3},
+                     traffic::TrafficOccupant{"two","dock","B",true,true,0.3}};
+    std::map<std::string, traffic::ProtectedRoute> held{{"two", {"two","q","dock",3,{4},{},0}}};
+    std::vector<std::uint32_t> goals;
+    std::vector<traffic::ParkingContinuation> exits;
+    bool use_pocket = false;
+    SECTION("P is free") {}
+    SECTION("P is another job's goal") { goals.push_back(2); use_pocket = true; }
+    SECTION("P closes the only exit from F") { exits.push_back({7,5}); use_pocket = true; }
+    SECTION("B is a final parking reservation") { held.at("two").terminal_parking = true; use_pocket = true; }
+    const auto path = work_point::follow_up_route(m, g, router, window, 0, "one",
+        {fleet, held, goals, exits}, [](auto v) { return v == 2; });
+    REQUIRE(path);
+    if (use_pocket) CHECK(path->nodes == std::vector<std::uint32_t>{0,1,2,3,6,3,4,5});
+    else CHECK(path->nodes == std::vector<std::uint32_t>{0,1,2,3,4,5});
+}

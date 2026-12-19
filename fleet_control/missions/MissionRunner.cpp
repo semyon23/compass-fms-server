@@ -3410,6 +3410,16 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                             f["early_clearance"] = true;
                             if (group->peer_stop) f["peer_stop"] = graph->nodes[*group->peer_stop].id;
                         });
+                    } else if (at_entry && issued.size() == 1 && !mission->transit_yield && mission->yield_from.empty()) {
+                        // Резервы уже ограничили clear. Запрет остановки внутри
+                        // участка не отменяет проверку проезда и стоянки на выходе.
+                        if (auto pass = window.through_passage(next_nodes, clear,
+                                [&](auto i) { return opposite(i).shared; },
+                                [&](auto i) { return can_wait(next_nodes[i]) && can_stop(i); })) {
+                            grant_edges = pass->end;
+                            shared = pass->edges;
+                            capture.observe([](json& f) { f["through_passage"] = true; });
+                        }
                     }
                 }
                 bool common_approach = false;
@@ -4000,7 +4010,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         mission.id, graph->nodes[traffic_routes_.at(mission.robot_id).nodes.back()].id,
                         proposal.approach_after);
                 else if (proposal.shared.any())
-                    spdlog::info("[traffic] following passage: {} clears to {}", mission.id, graph->nodes[stop].id);
+                    spdlog::info("[traffic] passage: {} clears to {}", mission.id, graph->nodes[stop].id);
                 else if (proposal.rolling_junction)
                     spdlog::info("[traffic] rolling junction: {} extends to {}", mission.id, graph->nodes[stop].id);
                 const auto& accepted = traffic_routes_.at(mission.robot_id);

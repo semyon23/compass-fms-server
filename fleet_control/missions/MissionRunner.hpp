@@ -364,6 +364,9 @@ private:
     };
     DepartureProtection departure_protection(const Graph& graph, std::span<Mission* const> active,
                                              std::string_view departing_robot, bool record_passages = false) const;
+    bool departure_stop_free(const Graph& graph, std::string_view robot, std::uint32_t node,
+        std::span<Mission* const> active, std::optional<traffic::TrafficPassages>& passages,
+        std::string_view starting = {}) const;
     std::optional<traffic::RequiredDeparture> required_departure(
         const Graph& graph, const Mission& mission, const Plan& plan, std::size_t step,
         std::span<Mission* const> active, std::span<const std::uint32_t> parked,

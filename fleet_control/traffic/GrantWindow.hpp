@@ -78,15 +78,21 @@ public:
     std::size_t shared_exit(std::span<const std::uint32_t> path, std::size_t clear,
         const PassageEdges& shared, const std::function<bool(std::size_t)>& safe_exit) const;
 
-    struct FollowingPassage {
+    struct Passage {
         std::size_t end;
         PassageEdges edges;
     };
     // Для робота, подтвердившего остановку перед въездом. shared_node(i) означает,
     // что другой текущий horizon использует те же въезд и выезд в узле i.
-    std::optional<FollowingPassage> following_passage(std::span<const std::uint32_t> path,
+    std::optional<Passage> following_passage(std::span<const std::uint32_t> path,
         std::size_t clear, const std::function<bool(std::size_t)>& shared_node,
         const std::function<bool(std::size_t)>& opposing_edge,
+        const std::function<bool(std::size_t)>& safe_exit) const;
+
+    // Если между перекрёстками нельзя ждать, ищем первый безопасный выезд.
+    // Вызываем только после остановки на границе base и проверки очереди.
+    std::optional<Passage> through_passage(std::span<const std::uint32_t> path,
+        std::size_t clear, const std::function<bool(std::size_t)>& opposing_edge,
         const std::function<bool(std::size_t)>& safe_exit) const;
 
     // Уступающий может приблизиться до первого перекрёстка и до общего пути.

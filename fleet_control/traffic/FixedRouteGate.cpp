@@ -815,8 +815,16 @@ GateResult FixedRouteGate::check_impl(
                 if (auto other = geometry.edge_blocker(wanted.robot, e); other && *other != owner.robot) return choice;
                 if (auto other = geometry.node_blocker(wanted.robot, to); other && *other != owner.robot) return choice;
                 if (!state) state = timing->observe(owner);
-                if (!state->moving_order || state->moving_order->map_version != graph.version ||
-                    !confirmed_exit_time(owner, resources, e, to, *grant_window,
+                if (!state->moving_order || state->moving_order->map_version != graph.version) return choice;
+                // Обе ветки заканчиваются одним ребром за движущимся лидером.
+                // Сравниваем подъезды. Цель остаётся занята, clear уже ограничен
+                // первым занятым узлом. Ни одно ребро лидера не попадёт в base.
+                if (k + 1 == path->edges.size() && clear < k && owner.terminal_parking &&
+                    state->fresh && tail.back() == e && state->confirmed_exit_edges == k - clear &&
+                    std::ranges::equal(std::span(owner.edges).subspan(owner.reached),
+                                       std::span(path->edges).subspan(clear + 1)))
+                    break;
+                if (!confirmed_exit_time(owner, resources, e, to, *grant_window,
                                          state->confirmed_exit_edges, DetourTiming::max_exit_wait, false))
                     return choice;
                 clear = std::min(clear, k);

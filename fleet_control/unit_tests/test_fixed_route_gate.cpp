@@ -2611,3 +2611,36 @@ TEST_CASE("A claim beyond the grant changes only a costly reversal with time to 
         CHECK_FALSE(hold(3));
     }
 }
+
+TEST_CASE("A blocked stop between junctions needs the first open exit", "[pocket-exit]") {
+    // Малый стенд. AMR 02 едет из F через X в P. AMR 01 должен освободить P.
+    Graph g;
+    g.nodes = {{"A"}, {"X"}, {"P"}, {"J"}, {"K"}, {"B"}, {"G"}, {"F"}};
+    g.edges = {{"AX",0,1,4},{"XA",1,0,4},{"FX",7,1,6},{"XP",1,2,4},{"PX",2,1,4},
+               {"PJ",2,3,4},{"JP",3,2,4},{"JK",3,4,4},{"KJ",4,3,4},{"JB",3,5,4},{"BG",5,6,4}};
+    GrantWindow window(g, 1);
+    const std::array<std::uint32_t, 8> path{0,1,2,3,4,3,5,6};
+    const auto issued = std::span(path).first(1);
+    const auto none = [](auto) { return false; };
+    const auto exit = [](auto i) { return i == 4; };
+    const auto near = [](auto i) { return i == 2 || i == 4; };
+
+    // Сохраняем короткую base, если в P можно ждать.
+    CHECK(window.junction_end(issued, path, 4, true, near) == 2);
+    CHECK_FALSE(window.through_passage(path, 4, none, near));
+
+    // Без разрешения до K нельзя останавливаться ни в P, ни на J.
+    REQUIRE(window.junction_end(issued, path, 4, true, exit) == 0);
+    const auto pass = window.through_passage(path, 4, none, exit);
+    REQUIRE(pass);
+    CHECK(pass->end == 4);
+    CHECK(window.junction_end(issued, path, 4, true, exit, pass->edges) == 4);
+    CHECK_FALSE(window.through_passage(path, 3, none, exit));
+    CHECK_FALSE(window.through_passage(path, 4, none, none));
+
+    // Встречная заявка на пути или сразу за K отменяет сквозную выдачу.
+    for (std::size_t edge = 0; edge <= 4; ++edge)
+        CHECK_FALSE(window.through_passage(path, 4, [edge](auto i) { return i == edge; }, exit));
+    // Если K закрыт, нельзя проехать K → J и выбрать дальнюю остановку за петлёй.
+    CHECK_FALSE(window.through_passage(path, 7, none, [](auto i) { return i == 6; }));
+}

@@ -118,6 +118,6 @@ std::optional<routing::Route> departure_with_traffic(
 std::optional<routing::Route> follow_up_route(
     const Mission& mission, const Graph& graph, routing::Router& router,
     const traffic::GrantWindow& window, std::uint32_t from, const std::string& robot,
-    const DepartureTraffic& traffic);
+    const DepartureTraffic& traffic, const std::function<bool(std::uint32_t)>& can_wait = {});
 
 } // namespace work_point

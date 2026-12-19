@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace work_point {
@@ -21,6 +22,29 @@ std::string_view load_id(const nlohmann::json& action) {
     if (params == action.end() || !params->is_array()) return {};
     for (const auto& param : *params)
         if (field(param, "key") == "loadId") return field(param, "value");
+    return {};
+}
+
+// Только для двух частей одного ещё не выданного шага без действий.
+// Пропускаем заезд в карман по общему узлу. Сохраняем направленные рёбра.
+std::optional<routing::Route> without_pocket(const routing::Router& router,
+    const routing::Route& out, const routing::Route& onward) {
+    if (out.edges.size() < 2 || onward.edges.empty()) return {};
+    std::unordered_map<std::uint32_t, std::size_t> back;
+    for (std::size_t j = 1; j < onward.nodes.size(); ++j) back.emplace(onward.nodes[j], j);
+    for (std::size_t i = 1; i < out.edges.size(); ++i) {
+        const auto join = back.find(out.nodes[i]);
+        if (join == back.end()) continue;
+        const auto j = join->second;
+        routing::Route path;
+        path.nodes.assign(out.nodes.begin(), out.nodes.begin() + i + 1);
+        path.edges.assign(out.edges.begin(), out.edges.begin() + i);
+        path.nodes.insert(path.nodes.end(), onward.nodes.begin() + j + 1, onward.nodes.end());
+        path.edges.insert(path.edges.end(), onward.edges.begin() + j, onward.edges.end());
+        path.seconds = router.path_seconds(path.edges);
+        if (path.seconds < out.seconds + onward.seconds) return path;
+        return {};
+    }
     return {};
 }
 
@@ -328,7 +352,7 @@ std::optional<routing::Route> departure_with_traffic(
 std::optional<routing::Route> follow_up_route(
     const Mission& mission, const Graph& graph, routing::Router& router,
     const traffic::GrantWindow& window, std::uint32_t from, const std::string& robot,
-    const DepartureTraffic& traffic_state) {
+    const DepartureTraffic& traffic_state, const std::function<bool(std::uint32_t)>& can_wait) {
     if (mission.map_id != graph.map_id || mission.steps.size() < 2 || !move_only(mission) ||
         (!mission.requested_robot_id.empty() && mission.requested_robot_id != robot) ||
         std::ranges::any_of(mission.steps, [](const auto& step) { return !drop_source(step).empty(); })) return {};
@@ -342,11 +366,12 @@ std::optional<routing::Route> follow_up_route(
     if (!nominal) return {};
 
     const auto access = window.single_access(from);
-    const auto checked_departure = [&](const routing::Route& route, bool detour) {
+    const auto checked_departure = [&](const routing::Route& route, bool detour,
+                                       const traffic::ServiceDepartureLimits* limits = nullptr) {
         const traffic::ProtectedRoute proposed{robot, mission.id + "/local-departure",
             graph.map_id, graph.version, route.nodes, route.edges, 0};
         return traffic::service_departure_route(graph, router, proposed, access,
-            traffic_state.occupants, traffic_state.held, detour);
+            traffic_state.occupants, traffic_state.held, detour, limits);
     };
     if (auto clear = checked_departure(*nominal, true)) return clear;
 
@@ -357,6 +382,24 @@ std::optional<routing::Route> follow_up_route(
     const auto remaining = router.route(departure->nodes.back(), targets,
         [&](std::uint32_t, std::uint32_t to) { return to != from && to != access; });
     if (!remaining) return {};
+
+    // Если более ранняя остановка перекроет выезд, оставляем карман.
+    if (auto path = can_wait ? without_pocket(router, *departure, *remaining) : std::nullopt) {
+        std::vector<std::uint32_t> parked;
+        for (const auto& o : traffic_state.occupants) {
+            if (o.map != graph.map_id || o.robot == robot || !o.stationary || o.has_mission) continue;
+            if (auto v = graph.find_node(o.node)) parked.push_back(*v);
+        }
+        for (const auto& [id, r] : traffic_state.held)
+            if (id != robot && r.map == graph.map_id && r.terminal_parking && !r.nodes.empty())
+                parked.push_back(r.nodes.back());
+        const traffic::ServiceDepartureLimits limits{window, parked, traffic_state.continuations,
+            [&](auto v) { return !std::ranges::contains(traffic_state.goals, v) && can_wait(v); }};
+        // Принимаем только проверенный префикс именно этого пути.
+        auto safe = checked_departure(*path, true, &limits);
+        if (safe && safe->edges.size() <= path->edges.size() &&
+            std::equal(safe->edges.begin(), safe->edges.end(), path->edges.begin())) return path;
+    }
 
     departure->nodes.insert(departure->nodes.end(), std::next(remaining->nodes.begin()), remaining->nodes.end());
     departure->edges.insert(departure->edges.end(), remaining->edges.begin(), remaining->edges.end());

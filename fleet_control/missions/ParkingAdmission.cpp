@@ -27,6 +27,23 @@ bool MissionRunner::reaches_step_end(const Plan& plan, std::size_t step, const t
     return base.nodes.size() == total;
 }
 
+// Учитываем ещё не подтверждённые замены хвостов. При неполном снимке не сокращаем выезд.
+bool MissionRunner::departure_stop_free(const Graph& graph, std::string_view robot, std::uint32_t node,
+    std::span<Mission* const> active, std::optional<traffic::TrafficPassages>& passages,
+    std::string_view starting) const {
+    if (!passages) {
+        std::vector<Mission*> on_map;
+        for (auto* peer : active) {
+            // У назначаемой миссии ещё нет плана до AddMission.
+            if (peer->map_id != graph.map_id || peer->id == starting) continue;
+            if (peer->state != "QUEUED" && !is_next(peer->id) && !plans_.contains(peer->id)) return false;
+            on_map.push_back(peer);
+        }
+        passages.emplace(traffic_passages(on_map));
+    }
+    return passages->can_wait(graph.map_id, graph.nodes[node].id, robot);
+}
+
 // Одинаковые ограничения при выдаче въезда и при проверке соседней base.
 std::optional<traffic::RequiredDeparture> MissionRunner::required_departure(
     const Graph& graph, const Mission& mission, const Plan& plan, std::size_t step,
@@ -56,16 +73,7 @@ std::optional<traffic::RequiredDeparture> MissionRunner::required_departure(
     traffic::ServiceDepartureLimits limits{planner->grant_window, parked, protection.exits, {}};
     if (detour) limits.can_wait = [this, &graph, &mission, &protection, &passages, active](auto node) {
         if (std::ranges::contains(protection.goals, node)) return false;
-        if (!passages) {
-            std::vector<Mission*> on_map;
-            for (auto* peer : active) {
-                if (peer->map_id != graph.map_id) continue;
-                if (peer->state != "QUEUED" && !is_next(peer->id) && !plans_.contains(peer->id)) return false;
-                on_map.push_back(peer);
-            }
-            passages.emplace(traffic_passages(on_map));
-        }
-        return passages->can_wait(graph.map_id, graph.nodes[node].id, mission.robot_id);
+        return departure_stop_free(graph, mission.robot_id, node, active, passages);
     };
     return traffic::RequiredDeparture{key(step), std::move(route), detour, std::move(limits)};
 }
