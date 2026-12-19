@@ -10,6 +10,24 @@ struct ReadyPassage {
     GrantRank rank;
 };
 
+// Прогноз очереди становится подсказкой только после выдачи лидеру.
+// Никаких разрешений для остальных участников эта запись не создаёт.
+struct DepartureOrder {
+    struct Entry {
+        std::string robot, key;
+        std::size_t anchor;
+        std::vector<std::uint32_t> edges;
+        bool same_path(const ProtectedRoute&) const;
+        bool matches(const ProtectedRoute&) const;
+    };
+    std::vector<Entry> sequence;
+    std::string map;
+    std::uint32_t version{}, revision{};
+    std::uint64_t epoch{};
+    bool issued(const ProtectedRoute& leader) const;
+    bool precedes(const ProtectedRoute& self, std::span<const ReadyPassage> peers) const;
+};
+
 // Пустая очередь означает, что больше никто не ждёт. Нет значения — оценка недоступна.
 std::optional<OpposingQueue> opposing_clearance(const GrantWindow&, const ProtectedRoute& self,
                                                 std::span<const ReadyPassage> peers);
@@ -60,6 +78,11 @@ struct GroupTurn {
         void add(Time drive, Time delay);
         bool beats(Cost other) const;
     } detour, direct, peers_first;
+    // Используем остаток прежнего срока. Дальнейшее ожидание возможно
+    // только после фактического продвижения лидера по этой же base.
+    struct Progress { std::size_t reached; Clock::time_point limit; };
+    std::optional<Progress> progress;
+    std::optional<DepartureOrder> order;
 };
 
 // Цена трёх вариантов до одной и той же цели и выхода всей встречной очереди.
@@ -78,6 +101,7 @@ std::optional<GroupTurn> group_detour(
     const GrantWindow& window, const ReadyPassage& self, const routing::Route& via,
     std::size_t grant, const ProtectedRoute& leader, const DetourObservation& motion,
     std::span<const ReadyPassage> peers, GroupTurn::Clock::time_point now,
-    const FixedRouteGate::CanWait& safe);
+    const FixedRouteGate::CanWait& safe, const DepartureOrder* order = nullptr,
+    const DetourWait* waiting = nullptr);
 
 } // namespace traffic

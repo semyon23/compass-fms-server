@@ -1,0 +1,801 @@
+{
+  "decision": {
+    "allow_following_approach": false,
+    "at_ms": 1797688284822,
+    "attempt": 1,
+    "base_request": true,
+    "can_wait": {
+      "5": false,
+      "47": true
+    },
+    "clears_future": false,
+    "confirm": false,
+    "gate": {
+      "blocker": "",
+      "detour": {
+        "edges": [
+          76,
+          78,
+          36,
+          133,
+          134,
+          139,
+          136,
+          141,
+          142,
+          51,
+          103,
+          100,
+          0,
+          11,
+          107,
+          104,
+          12,
+          61
+        ],
+        "nodes": [
+          48,
+          47,
+          29,
+          8,
+          62,
+          7,
+          63,
+          10,
+          64,
+          0,
+          34,
+          54,
+          1,
+          2,
+          15,
+          55,
+          16,
+          12,
+          41
+        ],
+        "seconds": 77.64267154308112
+      },
+      "granted": true,
+      "nodes": 22,
+      "reason": "node n007 is reserved by robot amr-06 (free detour 77.64s)",
+      "wait": null
+    },
+    "held": [
+      {
+        "edges": [
+          62,
+          51,
+          103,
+          100,
+          0,
+          47
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-4/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          42,
+          0,
+          34,
+          54,
+          1,
+          2,
+          33
+        ],
+        "reached": 6,
+        "robot": "amr-01",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          52,
+          79,
+          77
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-1/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          35,
+          29,
+          47,
+          48
+        ],
+        "reached": 3,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          54,
+          83,
+          80,
+          29
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-10/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          37,
+          18,
+          49,
+          6,
+          26
+        ],
+        "reached": 1,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          35,
+          33,
+          5,
+          2,
+          23
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          28,
+          4,
+          9,
+          3,
+          21
+        ],
+        "reached": 6,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "mission": "wsl-v10-departure-order-20261219-164814-1",
+    "observations": {
+      "amr-06": {
+        "confirmed_exit_edges": 3,
+        "fresh": false,
+        "moving_order": {
+          "map_version": 10,
+          "revision": 1
+        },
+        "progress": null
+      }
+    },
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n055",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-4-s1",
+          "sequence": 12,
+          "x": 23.543702487962275,
+          "y": -12.085347750222441
+        },
+        "radius": 0.55,
+        "robot": "amr-01",
+        "stationary": false
+      },
+      {
+        "has_mission": false,
+        "map": "map-sh47ao",
+        "node": "n068",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-8-s1",
+          "sequence": 22,
+          "x": 29.094648303073797,
+          "y": -1.1107895038207323
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": true
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n070",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-1-s1",
+          "sequence": 6,
+          "x": 18.194600939290385,
+          "y": -29.072779322170035
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": false
+      },
+      {
+        "has_mission": false,
+        "map": "map-sh47ao",
+        "node": "n064",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-9-s1",
+          "sequence": 26,
+          "x": 0.9387652880387128,
+          "y": -9.080983977707076
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": true
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n040",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-10-s1",
+          "sequence": 2,
+          "x": 28.030240099792735,
+          "y": -28.846116102869345
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n007",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-2-s1",
+          "sequence": 12,
+          "x": 23.343240947316808,
+          "y": -21.58979175074322
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ],
+    "opposing": [],
+    "parking": {
+      "1": true
+    },
+    "prior_wait": {
+      "base": "wsl-v10-departure-order-20261219-164814-2/0/s1",
+      "blocker": "amr-06",
+      "confirmed_exit": true,
+      "continuation_left_ms": 28170,
+      "left_ms": 8170,
+      "reached": 6,
+      "reason": "node n007 is reserved by robot amr-06 (wait for confirmed exit, direct 48.35s, release ~3.63s, detour 89.16s)",
+      "route": "wsl-v10-departure-order-20261219-164814-1/0/s1"
+    },
+    "rank": 1,
+    "ready_opposing": [
+      {
+        "path": [
+          48,
+          5,
+          28,
+          4,
+          9,
+          3,
+          22,
+          23,
+          59,
+          58,
+          12,
+          41
+        ],
+        "queued": true
+      },
+      {
+        "path": [
+          48,
+          47,
+          29,
+          8,
+          62,
+          7,
+          63,
+          10,
+          64,
+          0,
+          34,
+          54,
+          1,
+          2,
+          15,
+          55,
+          16,
+          12,
+          41
+        ],
+        "queued": false
+      },
+      {
+        "path": [
+          48,
+          5,
+          28,
+          4,
+          9,
+          3,
+          22,
+          23,
+          59,
+          58,
+          12,
+          41
+        ],
+        "queued": true
+      },
+      {
+        "path": [
+          48,
+          47,
+          29,
+          8,
+          62,
+          7,
+          63,
+          10,
+          64,
+          0,
+          34,
+          54,
+          1,
+          2,
+          15,
+          55,
+          16,
+          12,
+          41
+        ],
+        "queued": false
+      }
+    ],
+    "recheck_clear_tail": false,
+    "recheck_departure": false,
+    "remaining": 0,
+    "revision": 2,
+    "router": true,
+    "stage_first_base": false,
+    "stage_junction": true,
+    "step": 1,
+    "wait_ms": 1830,
+    "wanted": {
+      "edges": [
+        52,
+        79,
+        77,
+        72,
+        35,
+        33,
+        5,
+        2,
+        25,
+        91,
+        123,
+        120,
+        116,
+        61
+      ],
+      "key": "wsl-v10-departure-order-20261219-164814-1/0/s1",
+      "map": "map-sh47ao",
+      "nodes": [
+        35,
+        29,
+        47,
+        48,
+        5,
+        28,
+        4,
+        9,
+        3,
+        22,
+        23,
+        59,
+        58,
+        12,
+        41
+      ],
+      "reached": 3,
+      "robot": "amr-03",
+      "terminal_parking": false,
+      "version": 10
+    },
+    "window_edges": 1
+  },
+  "peer": {
+    "rank": 1,
+    "wait_ms": 0,
+    "wanted": {
+      "edges": [
+        62,
+        51,
+        103,
+        100,
+        0,
+        47,
+        48,
+        3,
+        4,
+        32,
+        34,
+        17,
+        55
+      ],
+      "key": "wsl-v10-departure-order-20261219-164814-4/0/s1",
+      "map": "map-sh47ao",
+      "nodes": [
+        42,
+        0,
+        34,
+        54,
+        1,
+        2,
+        33,
+        3,
+        9,
+        4,
+        28,
+        5,
+        18,
+        37
+      ],
+      "reached": 6,
+      "robot": "amr-01",
+      "terminal_parking": false,
+      "version": 10
+    }
+  },
+  "progress": [
+    {
+      "fn": 1714,
+      "at_ms": 1797688287258,
+      "base": {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          35,
+          33,
+          5,
+          2,
+          23
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          28,
+          4,
+          9,
+          3,
+          21
+        ],
+        "reached": 7,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      },
+      "robot": {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n018",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-2-s1",
+          "sequence": 14,
+          "x": 23.254584330705327,
+          "y": -18.394853653086287
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      },
+      "observations": {
+        "amr-03": {
+          "confirmed_exit_edges": 3,
+          "fresh": true,
+          "moving_order": {
+            "map_version": 10,
+            "revision": 4
+          },
+          "progress": {
+            "confirmed_edges": 3,
+            "incoming_remaining": 6,
+            "observed_at": 89,
+            "remaining_fraction": 1
+          }
+        },
+        "amr-05": {
+          "confirmed_exit_edges": 2,
+          "fresh": true,
+          "moving_order": {
+            "map_version": 10,
+            "revision": 2
+          },
+          "progress": {
+            "confirmed_edges": 2,
+            "incoming_remaining": 337,
+            "observed_at": 1989,
+            "remaining_fraction": 1
+          }
+        },
+        "amr-06": {
+          "confirmed_exit_edges": 2,
+          "fresh": true,
+          "moving_order": {
+            "map_version": 10,
+            "revision": 1
+          },
+          "progress": {
+            "confirmed_edges": 2,
+            "incoming_remaining": 311,
+            "observed_at": 288,
+            "remaining_fraction": 1
+          }
+        }
+      }
+    },
+    {
+      "fn": 1722,
+      "at_ms": 1797688288878,
+      "base": {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          35,
+          33,
+          5,
+          2,
+          23
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          28,
+          4,
+          9,
+          3,
+          21
+        ],
+        "reached": 8,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      },
+      "robot": {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n006",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-2-s1",
+          "sequence": 16,
+          "x": 23.28436681595857,
+          "y": -15.237883635690265
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      },
+      "observations": {
+        "amr-06": {
+          "confirmed_exit_edges": 1,
+          "fresh": true,
+          "moving_order": {
+            "map_version": 10,
+            "revision": 1
+          },
+          "progress": {
+            "confirmed_edges": 1,
+            "incoming_remaining": 0,
+            "observed_at": 1970,
+            "remaining_fraction": 0.9993771345624769
+          }
+        }
+      }
+    },
+    {
+      "fn": 1724,
+      "at_ms": 1797688289082,
+      "base": {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          35,
+          33,
+          5,
+          2,
+          23,
+          97,
+          98
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          28,
+          4,
+          9,
+          3,
+          21,
+          53,
+          20
+        ],
+        "reached": 8,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      },
+      "robot": {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n006",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-2-s1",
+          "sequence": 16,
+          "x": 23.2789687159448,
+          "y": -15.17543190926717
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      },
+      "observations": {
+        "amr-06": {
+          "confirmed_exit_edges": 3,
+          "fresh": true,
+          "moving_order": {
+            "map_version": 10,
+            "revision": 2
+          },
+          "progress": {
+            "confirmed_edges": 3,
+            "incoming_remaining": 0,
+            "observed_at": 1865,
+            "remaining_fraction": 0.9978468017008278
+          }
+        }
+      }
+    },
+    {
+      "fn": 1743,
+      "at_ms": 1797688292919,
+      "base": {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          35,
+          33,
+          5,
+          2,
+          23,
+          97,
+          98
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          28,
+          4,
+          9,
+          3,
+          21,
+          53,
+          20
+        ],
+        "reached": 8,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      },
+      "robot": {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n006",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-2-s1",
+          "sequence": 16,
+          "x": 23.2789687159448,
+          "y": -15.17543190926717
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      },
+      "observations": {
+        "amr-06": {
+          "confirmed_exit_edges": 3,
+          "fresh": false,
+          "moving_order": {
+            "map_version": 10,
+            "revision": 2
+          },
+          "progress": null
+        }
+      }
+    },
+    {
+      "fn": 1744,
+      "at_ms": 1797688293121,
+      "base": {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          35,
+          33,
+          5,
+          2,
+          23,
+          97,
+          98
+        ],
+        "key": "wsl-v10-departure-order-20261219-164814-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          28,
+          4,
+          9,
+          3,
+          21,
+          53,
+          20
+        ],
+        "reached": 9,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      },
+      "robot": {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n043",
+        "pose": {
+          "order": "wsl-v10-departure-order-20261219-164814-2-s1",
+          "sequence": 18,
+          "x": 19.885451404618046,
+          "y": -14.902030943483686
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      },
+      "observations": {}
+    }
+  ]
+}

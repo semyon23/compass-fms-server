@@ -6,6 +6,78 @@
 
 using namespace traffic;
 
+TEST_CASE("A confirmed approach can change the first departure without granting the approach",
+          "[departure-impact][group-passage]") {
+    // A и B встречаются на X–Y. C подойдёт к J на выезде B.
+    // За J путь C продолжается далеко, но на время разъезда это не влияет.
+    Graph graph{.map_id = "local"};
+    graph.nodes = {{"A",-2,0}, {"X",0,0}, {"Y",2,0}, {"Z",4,0}, {"P",8,0},
+                   {"B",2,2}, {"J",0,-1}, {"F",0,-2}, {"C",-6,-1}, {"D",6,-1}, {"E",90,-1}};
+    graph.edges = {{"AX",0,1,2}, {"XY",1,2,2}, {"YZ",2,3,2}, {"ZP",3,4,4},
+                   {"BY",5,2,2}, {"YX",2,1,2}, {"XJ",1,6,1}, {"JF",6,7,1},
+                   {"CJ",8,6,6}, {"JD",6,9,6}, {"DE",9,10,84}};
+    const GrantWindow window(graph, 1.0);
+    std::array<TrafficOccupant, 3> fleet{{
+        {"a","local","A",true,true,0.1}, {"b","local","B",true,true,0.1},
+        {"c","local","C",false,true,0.1}}};
+    constexpr std::array a{0U,1U,2U,3U,4U}, b{5U,2U,1U,6U,7U};
+    constexpr std::array c{8U,6U,9U,10U};
+    constexpr std::array ea{0U,1U,2U,3U}, eb{4U,5U,6U,7U};
+    constexpr std::array ec{8U,9U,10U};
+    const std::array paths{
+        StoppedPassage{a, {}, {}, true, false, ea, 1, false, "a"},
+        StoppedPassage{b, {}, {}, true, false, eb, 1, false, "b"},
+        StoppedPassage{c, {}, {}, false, false, ec, 1, true, "c"}};
+    const std::array<PassageTiming, 3> bids{{
+        {0, 0, {1, 0}, true}, {0, 0, {1, 0}, true}, {0, 0, {1, 40'000}, false}}};
+    constexpr std::array<std::size_t, 3> exits{4, 4, 0};
+    const auto pick = [&](std::optional<Time> eta) {
+        return first_checked_departure(window, {graph, fleet}, bids, paths, exits,
+            [&](auto i) { CHECK(i == 2); return eta; });
+    };
+    CHECK(pick({}) == 0);         // Без State сравниваем A и B.
+    CHECK(pick(4'000) == 1);      // B успевает освободить J для C.
+    CHECK(pick(60'000) == 0);     // C будет далеко после обоих выездов.
+    // В обратном порядке перечисления первым остаётся B.
+    constexpr std::array<std::size_t, 3> other_exits{0, 4, 4};
+    CHECK(first_checked_departure(window, {graph, fleet}, std::array{bids[2], bids[1], bids[0]},
+        std::array{paths[2], paths[1], paths[0]}, other_exits,
+        [](auto) { return 4'000; }) == 1);
+    // Если A остановится на P, C уже не пересечёт P. Сначала пропускаем B.
+    constexpr std::array via_p{8U, 4U, 9U};
+    graph.nodes[8] = {"C", 8, 6};
+    graph.nodes[9] = {"D", 8, -6};
+    graph.edges[8] = {"CP", 8, 4, 6};
+    graph.edges[9] = {"PD", 4, 9, 6};
+    auto alternative = paths;
+    alternative[2].nodes = via_p;
+    alternative[2].edges = std::span(ec).first(2);
+    const GrantWindow changed(graph, 1.0);
+    CHECK(first_checked_departure(changed, {graph, fleet}, bids, alternative, exits,
+        [](auto) { return 4'000; }) == 1);
+    fleet[2].radius.reset();
+    CHECK(first_checked_departure(changed, {graph, fleet}, bids, alternative, exits,
+        [](auto) { return 4'000; }) == 0); // Без габаритов не делаем прогноз.
+}
+
+TEST_CASE("Approach time offsets a conflict only once", "[departure-impact][group-passage]") {
+    DepartureSchedule plan;
+    plan.drive = {10'000, 6'000, 12'000};
+    plan.available[2] = 4'000;
+    plan.release[0][1] = 9'000;
+    plan.release[0][2] = 8'000;
+    plan.release[1][2] = 5'000;
+    plan.approach[1][2] = 6'000;
+    DepartureSchedule::Times start;
+    constexpr std::array<std::size_t, 3> order{0, 1, 2};
+    // C подходит за 6 с. Оба ограничения разрешают начать через 8 с.
+    CHECK(plan.evaluate(order, start) == PassageScore{20'000, 13'000});
+    CHECK(start[2] == 8'000);
+    // Готовность через 12 с не создаёт ещё 12 с простоя.
+    plan.available[2] = 12'000;
+    CHECK(plan(order) == PassageScore{24'000, 9'000});
+}
+
 TEST_CASE("A departure waits for the last blocking predecessor", "[departure-order][group-passage]") {
     // A задерживает B на 4 с. Для C нужны оба выезда. Считаем от старта
     // каждого предшественника. Одновременные задержки не складываем.

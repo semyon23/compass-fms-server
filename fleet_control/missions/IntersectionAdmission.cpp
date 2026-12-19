@@ -261,6 +261,8 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     timings.reserve(group.size());
     std::vector<traffic::StoppedPassage> stopped;
     stopped.reserve(group.size());
+    constexpr auto state_interval = traffic::DetourTiming::state_interval;
+    std::array<std::optional<traffic::Time>, traffic::max_passage_group> arrival{};
     for (auto& member : group) {
         const auto& entry = member.candidate;
         const auto count = std::min(member.path.size() - 1, traffic::GrantWindow::intersection_lookahead);
@@ -358,12 +360,12 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         if (base.reached < base.edges.size()) {
             // Для очереди хватает обычного state с поправкой на его возраст.
             // Это время не попадает в прогноз освобождения ресурсов SIPP.
-            constexpr traffic::Time state_interval = 30'000;
             const auto motion = detour_observation(graph, base, planner.forecast, now, state_interval).progress;
             const auto in_base = std::span(base.edges).subspan(base.reached);
             if (motion && motion->confirmed_edges == in_base.size()) {
-                approach = std::max<traffic::Time>(0, window.remaining_time(in_base, *motion) -
-                                                       (state_interval - motion->observed_at));
+                const auto eta = window.confirmed_approach_time(in_base, *motion, state_interval);
+                arrival[stopped.size() - 1] = eta;
+                approach = eta.value_or(traffic::kForever);
             } else if (robot->driving() && robot->localized() && robot->has_pose() &&
                        robot->pose().map_id() == graph.map_id &&
                        robot->last_node_id() == graph.nodes[base.nodes[base.reached]].id &&
@@ -438,8 +440,24 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         return !occupied[i] &&
             stop_admitted(mission, *entry.plan, entry.step, member.nodes[end], finishes, false);
     };
-    const auto passage = traffic::plan_opposing_passage(window, timings, stopped, can_stop, approach_window,
-        traffic::DepartureGeometry{graph, occupants});
+    const traffic::DepartureGeometry scene{graph, occupants};
+    // Учитываем соседа только при сравнении очередей. Резервы остаются в силе.
+    const auto estimate = [&](std::size_t i) -> std::optional<traffic::Time> {
+        if (!stopped[i].ready) return arrival[i];
+        const auto first = traffic_gate_.check(graph, occupants, held, proposed(group[i], 1));
+        if (first.granted) return 0;
+        const auto owner = std::ranges::find(held, first.blocking_robot, &traffic::ProtectedRoute::robot);
+        if (owner == held.end() || owner->reached >= owner->edges.size() ||
+            owner->nodes.size() != owner->edges.size() + 1) return {};
+        const auto motion = detour_observation(graph, *owner, planner.forecast, now, state_interval).progress;
+        if (!motion) return {};
+        return traffic::approach_after_clearance(window, scene, stopped[i], owner->robot,
+            std::span(owner->nodes).subspan(owner->reached), std::span(owner->edges).subspan(owner->reached),
+            *motion, state_interval);
+    };
+    std::vector<std::size_t> selected;
+    const auto passage = traffic::plan_opposing_passage(window, timings, stopped, can_stop,
+        approach_window, scene, estimate, &selected);
     if (!passage) return std::nullopt;
     const auto& winner = group[passage->member];
     const auto granted = passage->edges;
@@ -448,6 +466,27 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     });
     if (&self == &winner) {
         GroupPassage result{true, granted, winner.candidate.mission->robot_id, passage->shared};
+        if (!detour && selected.size() >= 3 && selected.front() == passage->member) {
+            auto& order = result.order.emplace();
+            order.map = graph.map_id;
+            order.version = graph.version;
+            order.epoch = mission_stream_epoch_;
+            // У будущего шага свой ключ, хотя робот ещё завершает предыдущий.
+            for (auto index : selected) {
+                const auto& member = group[index];
+                const auto& c = member.candidate;
+                const auto& m = *c.mission;
+                if (c.step_attempt > 1 || m.transit_yield) {
+                    result.order.reset();
+                    break;
+                }
+                const auto edges = index == passage->member ? stopped[index].edges.first(granted)
+                                                            : stopped[index].edges;
+                order.sequence.push_back({m.robot_id,
+                    std::format("{}/{}/s{}", m.id, journal_attempt(m.id), c.step),
+                    member.anchor, {edges.begin(), edges.end()}});
+            }
+        }
         // Группа уже выбрала направление и проверила выезд дальнего.
         // Попутный сосед может выехать, пока победитель подъезжает.
         if (detour && !candidate.mission->transit_yield) {

@@ -2432,6 +2432,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
     using Exit = traffic::ExitConfirmation;
     std::map<std::string, Exit> confirmations;
     std::map<std::string, traffic::GroupTurn> turns;
+    traffic::GroupTurnPause::Orders departure_orders;
     std::map<std::string, traffic::JointBoundary> deferred;
     std::map<std::string, traffic::JointApproach> approaches;
     traffic::WaitContinuity continuity;
@@ -2478,8 +2479,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 confirmations.clear();
                 const traffic::GroupTurnPause pause{waiting_plans_, traffic_routes_, mission_stream_epoch_,
                                                     traffic::GrantClock::now()};
-                const auto held_keys = pause.hold(turns,
-                    !turns.empty() && !checkpoint_jobs_.empty() && traffic_inputs_ready({}) && uncertain_.empty(),
+                const auto held_keys = pause.hold(turns, departure_orders,
+                    (!turns.empty() || !departure_orders.empty()) && !checkpoint_jobs_.empty() &&
+                    traffic_inputs_ready({}) && uncertain_.empty(),
                     checkpoint_jobs_, [&](const auto& id) { return journal_attempt(id); }, healthy);
                 for (auto& [mission_id, plan] : plans_) plan.grant_block.reset();
                 for (const auto* mission : active) {
@@ -2614,6 +2616,11 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 }
             }
             const auto opposing = opposing_requests(active, ordered);
+            std::erase_if(departure_orders, [&](const auto& saved) {
+                const auto leader = traffic_routes_.find(saved.first);
+                return saved.second.epoch != mission_stream_epoch_ || leader == traffic_routes_.end() ||
+                    !saved.second.issued(leader->second);
+            });
             std::size_t grants = 0;
             std::array<traffic::ForkReview::Growth, kMaxGrantsPerTick> added{};
             const auto update_held = [&](const GrantCandidate& candidate) {
@@ -2689,6 +2696,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 std::optional<std::size_t> review_after;
                 bool reserved = false;
                 std::optional<std::uint32_t> approach_to;
+                std::optional<traffic::DepartureOrder> departure_order;
             };
             std::vector<PendingGrant> pending;
             std::vector<traffic::JunctionBid> bids;
@@ -2770,6 +2778,16 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (std::ranges::any_of(ready, [&](const auto& p) {
                     return p.path.key != owner.key && !std::ranges::contains(turn.participants, p.path.key);
                 })) return false;
+                if (turn.order) {
+                    const auto stop = owner.nodes.back();
+                    if (c.step_attempt != 1 || !passages->can_wait(m.map_id, graph->nodes[stop].id, m.robot_id) ||
+                        !stop_admitted(m, *c.plan, c.step, stop, false, false) ||
+                        !turn.order->precedes(requested_path(*graph, c, owner), ready) ||
+                        ready.size() != turn.participants.size() ||
+                        std::ranges::any_of(behind, [](const auto* p) { return p->step_attempt != 1; }) ||
+                        std::ranges::any_of(ready, [&](const auto& p) { return p.rank.score > c.rank.score; }))
+                        return false;
+                }
                 // Заявка, ревизия, маршрут и запись резерва относятся к одному победителю.
                 const auto submit = [&](const auto& route, const auto& shared) {
                     const auto& winner = *first->mission;
@@ -3536,9 +3554,23 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     if (group) f["group_stop"] = {{"first", group->first}, {"edge_limit", group->edge_limit},
                                                    {"lead_robot", group->lead_robot}, {"clearance", group_exit}};
                     if (group && group->contested_edge) f["group_stop"]["contested_edge"] = *group->contested_edge;
+                    // В кадре различаем рассчитанную очередь и запись после фактической выдачи.
+                    if (group && group->order)
+                        for (const auto& e : group->order->sequence) f["planned_order"].push_back(e.key);
+                    if (detour && timing.waiting) {
+                        auto& saved = f["issued_order"] = json::array();
+                        const auto it = departure_orders.find(timing.waiting->blocker);
+                        if (it != departure_orders.end())
+                            for (const auto& e : it->second.sequence) saved.push_back(e.key);
+                    }
                 });
-                // Сравниваем только готовые заявки двух ветвей. Horizon не резервируем.
-                if (detour && group_exit && grant_edges && !group->peer && !group->joint && !group->merge &&
+                // Встречная заявка появилась на прямом пути. Проверяем также
+                // свободный объезд, если ранее уже выбрали порядок выезда.
+                const bool check_order = detour && !allowed.wait && !timing.transit_clearance && !group &&
+                    timing.waiting && candidate.step_attempt == 1 && mission->yield_from.empty() &&
+                    departure_orders.contains(timing.waiting->blocker);
+                if (detour && grant_edges && (check_order ||
+                    (group_exit && !group->peer && !group->joint && !group->merge)) &&
                     at_boundary && !mission->transit_yield && allowed.bypassed_node &&
                     *allowed.bypassed_node < wanted.nodes.size() && !turns.contains(mission->id)) {
                     const auto blocked = wanted.nodes[*allowed.bypassed_node];
@@ -3550,8 +3582,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         std::vector<traffic::ReadyPassage> peers;
                         has_ready_opposing(*graph, *mission, opposing, direct_nodes, now, &peers);
                         has_ready_opposing(*graph, *mission, opposing, next_nodes.first(grant_edges + 1), now, &peers);
+                        const auto* order = check_order ? &departure_orders.at(timing.waiting->blocker) : nullptr;
                         auto turn = traffic::group_detour(window, {wanted, candidate.rank}, *detour, grant_edges,
-                            *leader, timing.observe(*leader), peers, decision_tick, can_wait);
+                            *leader, timing.observe(*leader), peers, decision_tick, can_wait, order, timing.waiting);
                         if (turn) {
                             turn->epoch = mission_stream_epoch_;
                             if (follow_turn(candidate, *turn)) {
@@ -3560,6 +3593,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                         {"peers_first", turn->peer.has_value()}, {"yielding", turn->yielding},
                                         {"first", turn->first().key}, {"exit", turn->first().nodes.back()},
                                         {"finish_ms", {turn->detour.finish, turn->direct.finish, turn->peers_first.finish}}};
+                                    if (turn->order) f["group_wait"]["departure_order"] = true;
                                 });
                                 spdlog::info("[traffic] group wait: {} for {} to {} (detour/direct/others {} / {} / {} ms)",
                                     mission->id, turn->key, graph->nodes[turn->exit_node].id,
@@ -3875,6 +3909,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                    following_exit, grants_when_checked,
                                    group_exit && grant_edges > traffic::GrantWindow::intersection_lookahead});
                 pending.back().common_approach = common_approach;
+                if (group_exit && !detour && group->order)
+                    pending.back().departure_order = std::move(group->order);
                 // Для обычной пары сравниваем путь до цели, а выдаём только проверенную base.
                 if (at_boundary && ready && !group && !detour && !allowed.first_approach &&
                     !mission->transit_yield && mission->yield_from.empty() && approach_after.empty() &&
@@ -4050,6 +4086,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (!queued) continue;
                 proposal.reserved = true;
                 update_held(candidate);
+                // Сохраняем очередь после настоящей постановки команды.
+                // Укороченная выдача и отклонённая команда её не создают.
+                if (auto& hint = proposal.departure_order;
+                    hint && hint->issued(traffic_routes_.at(mission.robot_id))) {
+                    hint->revision = extensions_.at(mission.id).request().revision();
+                    departure_orders.insert_or_assign(mission.robot_id, std::move(*hint));
+                }
                 detour_waits_.erase(mission.id);
                 // Запоминаем решение только после успешной постановки команды
                 // и установки её настоящего локального резерва.

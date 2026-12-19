@@ -3,6 +3,7 @@
 #include "fms_types.pb.h"
 #include "traffic/GroupDetour.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -30,15 +31,38 @@ struct GroupTurnPause {
             closing.insert(base->second.key).second;
     }
 
+    using Orders = std::map<std::string, DepartureOrder>;
+
     template<class Job>
-    std::set<std::string> hold(std::map<std::string, GroupTurn>& turns, bool inputs_ready,
-                               const std::map<std::string, Job>& jobs, const auto& attempt,
-                               const auto& healthy) const {
-        if (turns.empty()) return {};
+    std::set<std::string> hold(std::map<std::string, GroupTurn>& turns, Orders& orders,
+                               bool inputs_ready, const std::map<std::string, Job>& jobs,
+                               const auto& attempt, const auto& healthy) const {
+        if (turns.empty() && orders.empty()) return {};
         std::set<std::string> closing;
         for (const auto& [id, job] : jobs)
             if (!completed(id, attempt(id), closing)) break;
         const bool normal = inputs_ready && !jobs.empty() && closing.size() == jobs.size();
+        // Чужой финал не меняет очередь. Участник может ещё ехать к началу
+        // будущего шага. Его полный путь проверит precedes перед выбором.
+        const auto unaffected = [&](const DepartureOrder& order) {
+            if (!normal || order.epoch != epoch || order.sequence.empty()) return false;
+            return std::ranges::all_of(order.sequence, [&](const auto& entry) {
+                const auto it = bases.find(entry.robot);
+                return it != bases.end() && it->second.map == order.map && it->second.version == order.version &&
+                    !closing.contains(it->second.key) && healthy(entry.robot);
+            });
+        };
+        // До начала ожидания нужна именно та base, которую выдали лидеру.
+        std::erase_if(orders, [&](const auto& item) {
+            const auto leader = bases.find(item.first);
+            return leader == bases.end() || !item.second.issued(leader->second) || !unaffected(item.second);
+        });
+        // При активном ожидании разрешено продление по тому же пути за выездом.
+        const auto same_order = [&](const GroupTurn& turn) {
+            const auto leader = bases.find(turn.leader);
+            return turn.order && leader != bases.end() && unaffected(*turn.order) &&
+                turn.order->sequence.front().same_path(leader->second);
+        };
         const auto same_exit = [&](const GroupTurn& turn) {
             const auto it = bases.find(turn.leader);
             // Если несколько миссий завершились рядом, журнал лидера может закрыться первым.
@@ -52,11 +76,13 @@ struct GroupTurnPause {
         std::set<std::string> waiting;
         for (auto& [id, turn] : turns) {
             if (!turn.active) continue;
-            turn.active = normal && turn.terminal_exit && epoch == turn.epoch && now < turn.until &&
-                same_exit(turn) && healthy(turn.leader) && healthy(turn.route.robot) &&
+            const bool finishing = turn.terminal_exit && same_exit(turn);
+            // Чужой финал не меняет срок и не завершает миссию лидера.
+            turn.active = normal && epoch == turn.epoch && now < turn.until &&
+                (finishing || same_order(turn)) && healthy(turn.leader) && healthy(turn.route.robot) &&
                 (!turn.peer || healthy(turn.peer->robot));
             if (!turn.active) continue;
-            turn.closing_leader = true;
+            turn.closing_leader = finishing;
             // Остальные роботы сохраняют возможность независимого выезда.
             waiting.insert(turn.route.key);
             waiting.insert(turn.yielding.begin(), turn.yielding.end());

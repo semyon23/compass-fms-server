@@ -207,17 +207,47 @@ std::optional<ExitOrders> compare_exit_orders(const Graph& graph, const GrantWin
     return costs;
 }
 
+bool DepartureOrder::Entry::same_path(const ProtectedRoute& route) const {
+    return robot == route.robot && key == route.key && route.nodes.size() == route.edges.size() + 1 &&
+        anchor <= route.reached && route.reached <= route.edges.size() &&
+        !edges.empty() && edges.size() <= route.edges.size() - anchor &&
+        std::ranges::equal(edges, Path(route.edges).subspan(anchor, edges.size()));
+}
+
+bool DepartureOrder::Entry::matches(const ProtectedRoute& route) const {
+    return same_path(route) && route.reached - anchor < edges.size();
+}
+
+bool DepartureOrder::issued(const ProtectedRoute& leader) const {
+    return sequence.size() >= 3 && leader.map == map && leader.version == version &&
+        sequence.front().matches(leader) &&
+        leader.edges.size() - sequence.front().anchor == sequence.front().edges.size();
+}
+
+bool DepartureOrder::precedes(const ProtectedRoute& self, std::span<const ReadyPassage> peers) const {
+    if (sequence.size() < 3 || peers.empty() || self.map != map || self.version != version) return false;
+    const auto at = std::ranges::find(sequence, self.robot, &Entry::robot);
+    if (at == sequence.begin() || at == sequence.end() || !at->matches(self)) return false;
+    // Независимые заявки не удерживаем. Каждый встречный должен быть
+    // в той же очереди, позади нас и на том же участке маршрута.
+    return std::ranges::all_of(peers, [&](const auto& peer) {
+        const auto& p = peer.path;
+        return p.map == self.map && p.version == version &&
+            std::any_of(at + 1, sequence.end(), [&](const Entry& entry) { return entry.matches(p); });
+    });
+}
+
 std::optional<GroupTurn> group_detour(
     const GrantWindow& window, const ReadyPassage& self, const routing::Route& via,
     std::size_t grant, const ProtectedRoute& leader, const DetourObservation& motion,
     std::span<const ReadyPassage> peers, GroupTurn::Clock::time_point now,
-    const FixedRouteGate::CanWait& safe) {
+    const FixedRouteGate::CanWait& safe, const DepartureOrder* order, const DetourWait* waiting) {
     const auto& a = self.path;
     const auto valid = [&](const ProtectedRoute& p) {
         return p.map == a.map && p.version == a.version && p.nodes.size() == p.edges.size() + 1 &&
                p.reached < p.edges.size();
     };
-    if (!valid(a) || !valid(leader) || !motion.fresh || !motion.moving_order ||
+    if (!valid(a) || !valid(leader) || !motion.moving_order ||
         motion.moving_order->map_version != a.version || peers.empty() ||
         !grant || grant > horizon || grant > via.edges.size() || via.nodes.size() != via.edges.size() + 1 ||
         via.nodes.front() != a.nodes[a.reached] || via.nodes.back() != a.nodes.back()) return {};
@@ -229,6 +259,16 @@ std::optional<GroupTurn> group_detour(
     const auto straight = drive(edges), detour = drive(via.edges);
     if (detour == kForever || detour <= straight) return {};
     const auto budget = std::min(detour - straight, GroupTurn::max_wait);
+    // Готовность встречного сама по себе не отменяет очередь. Проверяем
+    // разворот, тот же заказ лидера и ещё действующее ожидание.
+    const bool agreed = order && waiting && waiting->confirmed_exit && !waiting->review &&
+        !waiting->queue && waiting->until > now && waiting->route_key == a.key &&
+        waiting->blocker == leader.robot && waiting->blocker_key == leader.key &&
+        waiting->blocker_reached <= leader.reached && motion.moving_order->revision == order->revision &&
+        (!waiting->blocker_order || waiting->blocker_order == motion.moving_order) &&
+        budget > DetourTiming::max_exit_wait && a.reached && via.nodes[1] == a.nodes[a.reached - 1] &&
+        order->issued(leader) && order->precedes(a, peers);
+    if (order ? !agreed : !motion.fresh) return {};
 
     // Учитываем только подтверждённую часть base. Лидер должен выйти
     // за последний общий узел, не заезжая на занятую нами точку.
@@ -249,7 +289,7 @@ std::optional<GroupTurn> group_detour(
     const auto travel = drive(Path(leader.edges).subspan(leader.reached, count));
     if (travel >= budget - margin) return {};
     const auto release = travel + margin;
-    if (release <= DetourTiming::max_exit_wait) return {}; // Обычное короткое ожидание.
+    if (!agreed && release <= DetourTiming::max_exit_wait) return {};
 
     GroupTurn turn;
     turn.detour.add(detour, 0);
@@ -291,12 +331,14 @@ std::optional<GroupTurn> group_detour(
         }
         bids.push_back({duration, through, can_pass});
     }
-    if (!queue_on_detour || turn.yielding.empty()) return {};
+    if ((!queue_on_detour && !agreed) || turn.yielding.empty()) return {};
     turn.peers_first.add(straight, after_peers);
     for (const auto& bid : bids)
         turn.peers_first.add(bid.drive, bid.can_pass || !bid.clear ? 0 :
             after_peers + std::min(bid.clear, kForever - after_peers));
     const bool peers_first = after_peers < budget && !turn.direct.beats(turn.peers_first);
+    // При изменении выгодного порядка новая проверка не навязывает старое решение.
+    if (agreed && peers_first) return {};
     const auto best = peers_first ? turn.peers_first : turn.direct;
     if (!best.beats(turn.detour)) return {};
 
@@ -346,6 +388,14 @@ std::optional<GroupTurn> group_detour(
     turn.exit_node = leader.nodes[leave];
     turn.revision = motion.moving_order->revision;
     turn.until = now + std::chrono::milliseconds(budget);
+    if (agreed) {
+        using std::chrono::milliseconds;
+        turn.order = *order;
+        const auto limit = std::min({turn.until, waiting->continuation_deadline.value_or(waiting->until),
+            now + milliseconds(release + DetourTiming::max_state_review)});
+        turn.until = std::min(turn.until, waiting->until);
+        if (limit > turn.until) turn.progress = GroupTurn::Progress{leader.reached, limit};
+    }
     return turn;
 }
 GroupTurn::Next GroupTurn::review(const Graph& graph, std::span<const TrafficOccupant> fleet,
@@ -379,6 +429,9 @@ GroupTurn::Next GroupTurn::review(const Graph& graph, std::span<const TrafficOcc
     if (front->key != key || front->map != route.map || front->version != route.version ||
         leave >= front->nodes.size() ||
         front->nodes[leave] != exit_node) return Next::Replan;
+    // Продление за выездом допустимо. Замена согласованных рёбер — нет.
+    if (order && (order->sequence.empty() || !order->sequence.front().same_path(*front)))
+        return Next::Replan;
 
     // Выезд уже принят control. Только здесь проверяем настоящую выдачу.
     if (front->reached >= leave)
@@ -415,6 +468,13 @@ GroupTurn::Next GroupTurn::advance(const Graph& graph, std::span<const TrafficOc
     std::span<const ProtectedRoute> bases, const DetourObservation& motion, Clock::time_point now,
     const Submit& submit) {
     auto next = review(graph, fleet, bases, motion, now);
+    if (next == Next::Hold && progress && motion.moving_order) {
+        const auto front = std::ranges::find(bases, leader, &ProtectedRoute::robot);
+        if (front != bases.end() && front->reached > progress->reached) {
+            until = progress->limit; // Один раз. Повторный State срок не сдвигает.
+            progress.reset();
+        }
+    }
     // При временном отказе резерв не установлен. Повторяем проверку до исходного срока.
     if (next == Next::Grant && !submit(first(), shared)) next = Next::Hold;
     active = next == Next::Hold;

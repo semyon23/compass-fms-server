@@ -312,6 +312,7 @@ private:
         std::optional<std::size_t> contested_edge{};
         // Проверенное место перед въездом. Само по себе не даёт разрешения ехать.
         std::optional<std::uint32_t> peer_stop{};
+        std::optional<traffic::DepartureOrder> order{};
     };
     std::optional<GroupPassage> opposing_group(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
