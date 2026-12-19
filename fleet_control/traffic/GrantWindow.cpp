@@ -61,6 +61,30 @@ std::optional<std::uint32_t> GrantWindow::single_access(std::uint32_t node) cons
     return outgoing_.at(node).front();
 }
 
+bool GrantWindow::at_entry(std::uint32_t node, std::uint32_t crossing) const {
+    return node == crossing || std::ranges::binary_search(outgoing_.at(node), crossing);
+}
+
+bool GrantWindow::access_before_junction(std::uint32_t from, std::uint32_t stop,
+    std::uint32_t crossing, const std::function<bool(std::uint32_t)>& vacant) const {
+    if (from == crossing || from == stop || stop == crossing ||
+        !is_junction(stop) || !is_junction(crossing)) return false;
+    const auto& out = outgoing_.at(stop);
+    if (!std::ranges::binary_search(out, crossing)) return false;
+    bool entered = false, side = false;
+    for (const auto& [node, duration] : incoming_time_.at(stop)) {
+        if (node == from) entered = true;
+        // Односторонний въезд с боковой дороги тоже требует свободного X.
+        if (node != from && node != crossing && !std::ranges::binary_search(out, node)) return false;
+    }
+    for (auto node : out) {
+        if (node == from || node == crossing) continue;
+        if (single_access(node) != stop || !vacant(node)) return false;
+        side = true;
+    }
+    return entered && side;
+}
+
 std::optional<std::size_t> GrantWindow::approach_end(std::span<const std::uint32_t> path) const {
     for (std::size_t i = 1; i < path.size(); ++i) {
         if (!junctions_.at(path[i])) continue;

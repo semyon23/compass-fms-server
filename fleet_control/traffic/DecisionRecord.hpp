@@ -68,6 +68,7 @@ inline json wait_record(const DetourWait* w, Clock::time_point tick) {
     if (!w->timed_path.empty()) record["timed_path"] = w->timed_path;
     if (w->confirmed_exit) record["confirmed_exit"] = true;
     if (w->queue) record["queue"] = *w->queue;
+    if (w->queue && w->parallel_exit) record["parallel_exit"] = true;
     if (w->continuation_deadline) {
         record["continuation_left_ms"] =
             std::chrono::ceil<std::chrono::milliseconds>(*w->continuation_deadline - tick).count();

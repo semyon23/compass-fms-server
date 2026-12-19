@@ -58,6 +58,12 @@ public:
 
     bool is_junction(std::uint32_t node) const { return junctions_.at(node); }
 
+    // P → X → Y. В X нет поперечной дороги. Все боковые ветви —
+    // свободные тупики с единственным въездом и выездом через X.
+    bool access_before_junction(std::uint32_t from, std::uint32_t stop, std::uint32_t crossing,
+        const std::function<bool(std::uint32_t)>& vacant) const;
+    bool at_entry(std::uint32_t node, std::uint32_t crossing) const;
+
     // issued начинается в последнем подтверждённом узле, path — в конце base.
     // clear — число свободных новых рёбер. nullopt оставляет обычное продление.
     std::optional<std::size_t> junction_end(std::span<const std::uint32_t> issued,

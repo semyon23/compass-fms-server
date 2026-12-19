@@ -1,5 +1,6 @@
 #include "traffic/GroupDetour.hpp"
 #include "traffic/GroupPassage.hpp"
+#include <set>
 
 namespace traffic {
 namespace {
@@ -72,6 +73,31 @@ const OpposingQueue::Passage* queued_passage(const OpposingQueue& queue, const P
     return owner.reached < path.reached + path.edges.size() ? &path : nullptr;
 }
 
+OpposingQueue issued_exits(const OpposingQueue& agreed, const ProtectedRoute& self,
+    std::span<const ProtectedRoute> held, const GrantWindow& window, std::string_view owner) {
+    OpposingQueue issued{.boundary = self.reached};
+    if (agreed.boundary != self.reached || agreed.members.empty()) return issued;
+    for (const auto& base : held) {
+        if (base.robot == owner || base.robot == self.robot ||
+            base.map != self.map || base.version != self.version) continue;
+        // Сверяем попытку и все рёбра до выхода. Когда reached дошёл
+        // до конца согласованного участка, этот проезд больше не нужен.
+        const auto* path = queued_passage(agreed, base);
+        if (!path) continue;
+        if (!issued.members.emplace(base.robot, *path).second) continue;
+        issued.delay += window.remaining_time(path->edges, {0, 1.0}) + margin;
+    }
+    return issued;
+}
+
+bool include_exits(OpposingQueue& queue, const OpposingQueue& issued) {
+    if (queue.boundary != issued.boundary || std::ranges::any_of(issued.members,
+            [&](const auto& member) { return queue.members.contains(member.first); })) return false;
+    queue.members.insert(issued.members.begin(), issued.members.end());
+    queue.delay += issued.delay;
+    return true;
+}
+
 std::optional<DetourWait> follow_queued_exit(
     const DetourWait& wait, const ProtectedRoute& self, const ProtectedRoute& owner,
     const DetourObservation& state, const DetourTiming& timing) {
@@ -88,6 +114,8 @@ std::optional<DetourWait> follow_queued_exit(
     auto ready = timing.opposing_queue();
     if (!ready || ready->boundary != self.reached || !ready->members.emplace(owner.robot, *path).second) return {};
     auto next = wait;
+    // У встречного уже есть своя base. Дальше проверяем её подтверждение.
+    next.parallel_exit = false;
     if (!same) next.queue->members.erase(wait.blocker);
     if (ready->members != next.queue->members) return {};
     next.queue->delay = ready->delay + timing.planner.grant_window.remaining_time(path->edges, {0, 1.0}) + margin;
@@ -130,6 +158,53 @@ bool GroupTurn::Cost::beats(Cost other) const {
     // При близких финишах сравниваем суммарный простой.
     return other.finish - finish > passage_tie ||
         (finish - other.finish <= passage_tie && other.wait - wait > passage_tie);
+}
+
+std::optional<ExitOrders> compare_exit_orders(const Graph& graph, const GrantWindow& window,
+    const ProtectedRoute& self, const OpposingQueue& queue, Time release, Time detour) {
+    if (queue.members.empty() || queue.delay <= 0 || release < 0 || queue.boundary != self.reached ||
+        self.reached >= self.edges.size() || self.nodes.size() != self.edges.size() + 1) return {};
+    const auto edges = Path(self.edges).subspan(self.reached);
+    const auto nodes = Path(self.nodes).subspan(self.reached);
+    const auto drive = window.remaining_time(edges, {0, 1.0});
+    if (detour == kForever || detour <= drive) return {};
+
+    // До какого узла нужно доехать по прямой, чтобы пропустить всю очередь.
+    // Два выезда на одну и ту же остановку независимыми считать нельзя.
+    std::set<std::uint32_t> occupied, stops;
+    for (const auto& [robot, p] : queue.members) {
+        if (p.edges.empty()) return {};
+        for (auto e : p.edges) {
+            const auto& edge = graph.edges.at(e);
+            occupied.insert(edge.from);
+            if (stops.contains(edge.from)) return {};
+        }
+        const auto stop = graph.edges.at(p.edges.back()).to;
+        if (occupied.contains(stop) || !stops.insert(stop).second ||
+            std::ranges::contains(nodes, stop)) return {};
+    }
+    std::size_t end = 0;
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+        if (occupied.contains(nodes[i])) end = i + 1;
+    if (!end || end >= nodes.size()) return {};
+    const auto through = window.remaining_time(edges.first(end), {0, 1.0});
+    if (through >= kForever - release - margin) return {};
+
+    ExitOrders costs;
+    // 1. Мы ждём лидера. Встречные ждут, пока мы освободим последний общий узел.
+    costs.direct_first.add(drive, release);
+    // Время выхода всей очереди одно. Задержку перед входом получает
+    // каждый встречный. Ожидание внутри очереди одинаково во всех вариантах.
+    for (std::size_t i = 0; i < queue.members.size(); ++i)
+        costs.direct_first.add(queue.delay, release + through + margin);
+    // 2. Очередь может выехать сейчас. Между собой встречные по-прежнему
+    // едут последовательно. Только движение лидера перекрывается с их выездом.
+    costs.queue_first.add(drive, std::max(release, queue.delay));
+    costs.queue_first.add(queue.delay, 0);
+    // 3. Сравниваем с лучшим случаем для объезда, без задержки на его пути.
+    costs.detour.add(detour, 0);
+    costs.detour.add(queue.delay, 0);
+    return costs;
 }
 
 std::optional<GroupTurn> group_detour(

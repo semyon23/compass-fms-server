@@ -17,6 +17,13 @@ std::optional<OpposingQueue> opposing_clearance(const GrantWindow&, const Protec
 // Есть ли в фактической base все согласованные рёбра до выхода.
 const OpposingQueue::Passage* queued_passage(const OpposingQueue&, const ProtectedRoute& owner);
 
+// Выданные выезды ещё занимают дорогу, но больше не входят в очередь заявок.
+// Отделяем их на время расчёта. Текущего владельца проверяет follow_queued_exit.
+OpposingQueue issued_exits(const OpposingQueue& agreed, const ProtectedRoute& self,
+    std::span<const ProtectedRoute> held, const GrantWindow& window, std::string_view owner = {});
+// Два разных состояния одного робота требуют нового расчёта.
+bool include_exits(OpposingQueue& queue, const OpposingQueue& issued);
+
 // Участок занял один из ранее учтённых встречных. Переносим только ожидание.
 std::optional<DetourWait> follow_queued_exit(
     const DetourWait& wait, const ProtectedRoute& self, const ProtectedRoute& owner,
@@ -54,6 +61,18 @@ struct GroupTurn {
         bool beats(Cost other) const;
     } detour, direct, peers_first;
 };
+
+// Цена трёх вариантов до одной и той же цели и выхода всей встречной очереди.
+struct ExitOrders {
+    GroupTurn::Cost direct_first, queue_first, detour;
+    bool prefer_queue() const {
+        return queue_first.beats(detour) && !direct_first.beats(queue_first);
+    }
+};
+
+// Независимость выезда от уже выданных base проверяет шлюз.
+std::optional<ExitOrders> compare_exit_orders(const Graph&, const GrantWindow&,
+    const ProtectedRoute&, const OpposingQueue&, Time release, Time detour);
 
 std::optional<GroupTurn> group_detour(
     const GrantWindow& window, const ReadyPassage& self, const routing::Route& via,

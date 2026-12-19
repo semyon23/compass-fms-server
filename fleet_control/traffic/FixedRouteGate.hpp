@@ -27,6 +27,7 @@ namespace traffic {
         double y;
         std::string order;
         std::uint32_t sequence;
+        bool operator==(const ObservedTrafficPose&) const = default;
     };
 
     // Входы должны описывать ВСЕХ зарегистрированных роботов.
@@ -41,6 +42,7 @@ namespace traffic {
         // неизвестный габарит передаётся как nullopt и закрывает допуск.
         std::optional<double> radius = 0.0;
         std::optional<ObservedTrafficPose> pose;
+        bool operator==(const TrafficOccupant&) const = default;
     };
 
     // Только фактические/уже зарезервированные разрешения, без horizon.
@@ -53,6 +55,7 @@ namespace traffic {
         std::vector<std::uint32_t> edges;
         std::size_t reached = 0;
         bool terminal_parking = false;  // Base включает последнюю физическую цель миссии.
+        bool operator==(const ProtectedRoute&) const = default;
     };
 
     struct DetourOrder {
@@ -66,6 +69,7 @@ namespace traffic {
         std::chrono::steady_clock::time_point until;
         bool awaiting_extension = false;
         bool awaiting_arrival = false;
+        bool operator==(const DetourStateReview&) const = default;
     };
 
     // Учитываем только путь встречного до выхода. Порядок обхода роботов
@@ -99,6 +103,9 @@ namespace traffic {
         // Верхняя граница, рассчитанная при первом сравнении с дорогим объездом.
         std::optional<std::chrono::steady_clock::time_point> continuation_deadline{};
         std::optional<OpposingQueue> queue{};
+        // Срок рассчитан с учётом одновременного выезда. Проверять путь очереди при пересчёте.
+        bool parallel_exit = false;
+        bool operator==(const DetourWait&) const = default;
     };
 
     struct GateResult {

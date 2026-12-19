@@ -11,6 +11,8 @@
 #include "traffic/ParkingExit.hpp"
 #include "traffic/PointPassage.hpp"
 #include "traffic/SideExit.hpp"
+#include "traffic/JunctionApproach.hpp"
+#include "traffic/WaitContinuity.hpp"
 #include "traffic/JointPassage.hpp"
 #include "traffic/JointBase.hpp"
 #include "traffic/MergeApproach.hpp"
@@ -73,6 +75,7 @@ std::optional<DetourWait> read_detour_wait(const json& frame, Clock::time_point 
         if (w.contains("timed_path")) w.at("timed_path").get_to(wait->timed_path);
         wait->confirmed_exit = w.value("confirmed_exit", false);
         if (w.contains("queue")) wait->queue = w.at("queue").get<OpposingQueue>();
+        wait->parallel_exit = w.value("parallel_exit", false);
         if (w.contains("continuation_left_ms"))
             wait->continuation_deadline = tick + std::chrono::milliseconds(w.at("continuation_left_ms").get<Time>());
         if (const auto review = w.find("review"); review != w.end()) {
@@ -100,14 +103,13 @@ DetourObservation read_motion(const json& frame, const ProtectedRoute& peer) {
 }
 
 GateResult replay_frame(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
-                        const json& frame, bool compare_history = true) {
+                        const json& frame, bool compare_history = true, Clock::time_point tick = {}) {
     const auto wanted = frame.at("wanted").get<ProtectedRoute>();
     const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
     const auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
     REQUIRE(wanted.map == graph.map_id);
     REQUIRE(wanted.version == graph.version);
     // Время воспроизведения заморожено. Срок ожидания отсчитывается от этого кадра.
-    const Clock::time_point tick{};
     const auto wait = read_detour_wait(frame, tick);
     const auto observe = [&](const ProtectedRoute& peer) { return read_motion(frame, peer); };
     const auto can_wait = [&](std::uint32_t node) {
@@ -146,6 +148,34 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
             for (const auto& path : *paths) peers.push_back({path.get<ProtectedRoute>(), {}});
             return opposing_clearance(planner.grant_window, wanted, peers);
         };
+    }
+    if (frame.value("wait_reused", false)) {
+        // На этом такте поиск пути не выполнялся. Проверяем свидетельства
+        // выезда и прежнюю границу, затем сверяем записанный результат.
+        REQUIRE(wait);
+        REQUIRE(wait->until > tick);
+        REQUIRE(wait->confirmed_exit);
+        REQUIRE_FALSE(wait->review);
+        REQUIRE(wait->route_key == wanted.key);
+        REQUIRE(can_wait(wanted.nodes.at(wanted.reached)));
+        const auto leader = std::ranges::find(held, wait->blocker, &ProtectedRoute::robot);
+        REQUIRE(leader != held.end());
+        REQUIRE(leader->key == wait->blocker_key);
+        REQUIRE(leader->reached == wait->blocker_reached);
+        const auto motion = observe(*leader);
+        REQUIRE(motion.moving_order);
+        REQUIRE(motion.confirmed_exit_edges > 0);
+        if (wait->blocker_order) REQUIRE(motion.moving_order == wait->blocker_order);
+        REQUIRE(timing.opposing_queue);
+        auto ready = timing.opposing_queue();
+        REQUIRE(ready);
+        if (wait->queue) {
+            REQUIRE(include_exits(*ready, issued_exits(*wait->queue, wanted, held, planner.grant_window)));
+            REQUIRE(*ready == *wait->queue);
+        } else REQUIRE(ready->members.empty());
+        const GateResult kept{false, wait->reason, wanted.reached + 1, {}, wait, wait->blocker};
+        REQUIRE(replay::gate_record(kept, tick) == frame.at("gate"));
+        return kept;
     }
     const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
         if (!i || i + 1 >= path.size()) return false;
@@ -202,6 +232,17 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     }
     REQUIRE(actual_record.dump() == frame.at("gate").dump());
     if (frame.value("wait_for_transit_yield", false)) return actual;
+    if (const auto stop = frame.find("junction_approach"); stop != frame.end()) {
+        // В журнале записано предложение до арбитража. Сверяем границу и резервы.
+        REQUIRE(actual.free_nodes == old + 1);
+        REQUIRE(wanted.nodes.size() > old + 1);
+        REQUIRE(*stop == wanted.nodes[old]);
+        auto prefix = *owner;
+        prefix.nodes.push_back(wanted.nodes[old]);
+        prefix.edges.push_back(wanted.edges[old - 1]);
+        REQUIRE(FixedRouteGate{}.check(graph, occupants, held, prefix).granted);
+        return actual;
+    }
     if (const auto hint = frame.find("joint_approach"); hint != frame.end()) {
         routing::Route route;
         hint->at("nodes").get_to(route.nodes);
@@ -7008,4 +7049,622 @@ TEST_CASE("The short route of mission nine has a usable first grant",
     wanted.edges.resize(*end);
     CHECK(wanted.nodes == std::vector{start, node("n070"), node("n069")});
     CHECK(FixedRouteGate{}.check(g, fleet, bases, wanted).granted);
+}
+
+TEST_CASE("A free opposing exit can overlap a confirmed departure", "[group-order][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_route_return.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    // Кадр 1227. №8 уже едет к n054. №2 только запросила путь от n071.
+    auto f = json::parse(std::ifstream(dir / "v10_group_order.json"));
+    const auto plan = [&] { return replay_frame(graph, router, planner, f, false); };
+    const auto prior = read_detour_wait(f, Clock::time_point{});
+    REQUIRE(prior);
+    REQUIRE(prior->until == Clock::time_point{} + 27'300ms);
+    REQUIRE(f.at("gate").at("detour").at("seconds").get<double>() > 113);
+
+    SECTION("let the queue clear without extending either base") {
+        const auto choice = plan();
+        INFO(choice.reason);
+        REQUIRE_FALSE(choice.detour);
+        REQUIRE_FALSE(choice.granted);
+        CHECK(choice.released_nodes == 5);
+        REQUIRE(choice.wait);
+        CHECK(choice.wait->until == prior->until);
+        CHECK(choice.wait->blocker_order == prior->blocker_order);
+        REQUIRE(choice.wait->queue);
+        CHECK(choice.wait->parallel_exit);
+        const auto& q = *choice.wait->queue;
+        CHECK(q.delay == 21'707);
+        const auto self = f.at("wanted").get<ProtectedRoute>();
+        const auto via = f.at("gate").at("detour").at("edges").get<std::vector<std::uint32_t>>();
+        const auto& window = planner.grant_window;
+        const auto costs = compare_exit_orders(graph, window, self, q, 19'974,
+                                               window.remaining_time(via, {0, 1.0}));
+        REQUIRE(costs);
+        CHECK(costs->direct_first.finish == 74'248);
+        CHECK(costs->queue_first.finish == 53'774);
+        CHECK(costs->queue_first.wait == 21'707);
+        CHECK(costs->detour.finish == 113'359);
+        CHECK(costs->prefer_queue());
+        // Если объезд быстрее, прежняя очередность больше не выгодна.
+        const auto cheap = compare_exit_orders(graph, planner.grant_window, self, q, 19'974, 50'000);
+        REQUIRE(cheap);
+        CHECK_FALSE(cheap->prefer_queue());
+        CHECK(graph.nodes.at(graph.edges.at(q.members.at("amr-06").edges.back()).to).id == "n069");
+        // Следующий такт не открывает ещё одно окно ожидания.
+        f["prior_wait"] = replay::wait_record(&*choice.wait, Clock::time_point{} + 10s);
+        const auto next = plan();
+        REQUIRE(next.wait);
+        CHECK(next.wait->until == prior->until - 10s);
+        CHECK_FALSE(next.granted);
+        f["prior_wait"] = replay::wait_record(&*choice.wait, prior->until);
+        CHECK(plan().detour);
+    }
+    SECTION("both exits must fit the original deadline") {
+        f["prior_wait"]["left_ms"] = 21'708;
+        REQUIRE(plan().wait);
+        f["prior_wait"]["left_ms"] = 21'707;
+        CHECK(plan().detour);
+    }
+    SECTION("a third robot occupies the exit at n069") {
+        const auto initial = plan();
+        REQUIRE(initial.wait);
+        const auto exit = graph.node_index.at("n069");
+        for (auto& base : f["held"])
+            if (base.at("robot") == "amr-03") base["nodes"] = {exit};
+        for (auto& robot : f["occupants"])
+            if (robot.at("robot") == "amr-03") {
+                robot["node"] = "n069";
+                robot.erase("pose");
+            }
+        CHECK(plan().detour);
+        // Выезд закрыли уже ПОСЛЕ выбора очередности. Срок ещё не истёк.
+        f["prior_wait"] = replay::wait_record(&*initial.wait, Clock::time_point{} + 1s);
+        CHECK(plan().detour);
+    }
+    SECTION("a different robot blocks the exit with its footprint") {
+        const auto& stop = graph.nodes.at(graph.node_index.at("n069"));
+        for (auto& robot : f["occupants"])
+            if (robot.at("robot") == "amr-03") {
+                robot["pose"]["x"] = stop.x;
+                robot["pose"]["y"] = stop.y;
+            }
+        CHECK(plan().detour);
+    }
+    SECTION("the leader has not confirmed the last edge of its exit") {
+        f["observations"][prior->blocker]["confirmed_exit_edges"] = 4;
+        CHECK(plan().detour);
+    }
+    SECTION("a second request has no independent way out") {
+        auto peer = f["queue_paths"][0];
+        peer["robot"] = "amr-03";
+        f["queue_paths"].push_back(peer);
+        CHECK(plan().detour);
+    }
+    SECTION("the opposing request no longer matches the issued base") {
+        f["queue_paths"][0]["key"] = "another-step";
+        CHECK(plan().detour);
+    }
+    SECTION("the leader has stopped") {
+        f["observations"][prior->blocker] = {{"fresh", false}, {"progress", nullptr}};
+        CHECK(plan().detour);
+    }
+}
+
+TEST_CASE("Only the leader can overlap the opposing queue", "[group-order][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures" / "queued_exit_handoff.json";
+    const auto data = json::parse(std::ifstream(file)).at("multi");
+    const auto graph = read_map(data.at("map"));
+    const GrantWindow window(graph, data.at("map").at("speed").get<double>());
+    const auto self = data.at("wanted").get<ProtectedRoute>();
+    std::vector<ReadyPassage> peers;
+    for (const auto& p : data.at("queue_paths")) peers.push_back({p.get<ProtectedRoute>(), {}});
+    REQUIRE(peers.size() == 2);
+    if (GENERATE(false, true)) std::ranges::reverse(peers);
+
+    // Обоим нужен Y → X. До U и W едем по очереди. Лидер выезжает 12 с.
+    auto queue = opposing_clearance(window, self, peers);
+    REQUIRE(queue);
+    CHECK(queue->delay == 22'486);
+    const auto order = compare_exit_orders(graph, window, self, *queue, 12'000, 45'000);
+    REQUIRE(order);
+    CHECK(order->queue_first.finish == 33'486);
+    CHECK(order->direct_first.finish == 45'986);
+    // 12 с у лидера и по 23,5 с дополнительного ожидания у двух встречных.
+    CHECK(order->direct_first.wait == 59'000);
+    CHECK(order->prefer_queue());
+
+    // Нельзя дважды использовать одно и то же место для остановки.
+    auto& members = queue->members;
+    members.begin()->second.edges.back() = members.rbegin()->second.edges.back();
+    CHECK_FALSE(compare_exit_orders(graph, window, self, *queue, 12'000, 45'000));
+}
+
+TEST_CASE("Only a clear access may serve as a stop before a junction",
+          "[junction-approach][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_route_return.json")).at("map");
+    const auto data = json::parse(std::ifstream(dir / "v10_junction_approach.json"));
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto& window = planner.grant_window;
+
+    // Заявки восстанавливаем из путей активных шагов. Ссылки на строки
+    // действуют до конца теста, как ссылки на планы в MissionRunner.
+    const auto names = [&](const ProtectedRoute& path) {
+        std::array<std::vector<std::string>, 1> steps;
+        for (auto node : path.nodes) steps[0].push_back(graph.nodes[node].id);
+        return steps;
+    };
+    const auto eleven = data.at("claim11").get<ProtectedRoute>();
+    const auto four = data.at("claim4").get<ProtectedRoute>();
+    const auto reverse = names(eleven), branch = names(four);
+    const auto& f = data.at("444");
+    const auto wanted = f.at("wanted").get<ProtectedRoute>();
+    auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto gate = replay_frame(graph, router, planner, f);
+    const auto n = wanted.reached + 1;
+    const auto x = wanted.nodes[n], y = wanted.nodes[n + 1];
+    REQUIRE(graph.nodes[wanted.nodes[n - 1]].id == "n071");
+    REQUIRE(graph.nodes[x].id == "n040");
+    REQUIRE(graph.nodes[y].id == "n008");
+    REQUIRE_FALSE(gate.granted);
+    REQUIRE(gate.free_nodes == n + 1);
+    auto peer = std::ranges::find(held, eleven.robot, &ProtectedRoute::robot);
+    REQUIRE(peer != held.end());
+    TrafficPassages claims;
+    const auto self = names(wanted);
+    claims.add_active_step(graph.map_id, wanted.robot, self, {0, wanted.reached, n, true});
+    claims.add_active_step(graph.map_id, eleven.robot, reverse, {0, peer->reached, peer->nodes.size(), true});
+    REQUIRE_FALSE(claims.can_wait(graph.map_id, graph.nodes[x].id, wanted.robot));
+
+    // В старом кадре 444 планировщик не запросил наблюдение. Сверяем
+    // принятый State №12 с позой, ревизией и выездом из того же снимка.
+    const auto& s = data.at("leaderState");
+    const auto lead = std::ranges::find(held, gate.blocking_robot, &ProtectedRoute::robot);
+    const auto robot = std::ranges::find(fleet, gate.blocking_robot, &TrafficOccupant::robot);
+    REQUIRE(lead != held.end());
+    REQUIRE(robot != fleet.end());
+    REQUIRE(robot->pose);
+    REQUIRE(robot->pose->order == s.at("orderId").get<std::string>());
+    REQUIRE(robot->pose->sequence == s.at("lastNodeSequenceId"));
+    REQUIRE(robot->pose->sequence == 2 * lead->reached);
+    REQUIRE(s.at("lastNodeId").get<std::string>() == graph.nodes[y].id);
+    REQUIRE(s.at("driving").get<bool>());
+    REQUIRE_FALSE(s.at("paused").get<bool>());
+    const auto age = f.at("at_ms").get<Time>() - s.at("at").get<Time>();
+    REQUIRE(age == 127);
+    const auto& released = s.at("released");
+    REQUIRE(lead->reached + released.size() == lead->edges.size());
+    for (std::size_t i = 0; i < released.size(); ++i)
+        REQUIRE(released.at(i).get<std::string>() == graph.nodes[lead->nodes[lead->reached + 1 + i]].id);
+    DetourObservation motion{.fresh = age <= DetourTiming::limits.max_sample_age,
+        .moving_order = DetourOrder{graph.version, s.at("orderUpdateId").get<std::uint32_t>()},
+        .confirmed_exit_edges = released.size()};
+    const DetourTiming timing{planner, [&](const ProtectedRoute& r) {
+        return r.key == lead->key ? motion : DetourObservation{};
+    }, {}};
+    bool safe_stop = true;
+    const auto approach = [&] {
+        return junction_approach(graph, window, claims, fleet, held, wanted, gate, timing,
+            [&](auto node) { return safe_stop && node == x; });
+    };
+
+    SECTION("3 advances one edge, 12 keeps the junction") {
+        auto next = approach();
+        REQUIRE(next);
+        REQUIRE(next->nodes.size() == n + 1);
+        CHECK(next->nodes.back() == x);
+        CHECK(next->edges.back() == wanted.edges[n - 1]);
+        std::map<std::string, ProtectedRoute> bases;
+        for (const auto& r : held) bases.emplace(r.robot, r);
+        // Повторная проверка читает живые резервы в том же виде, что и queue_extension.
+        REQUIRE(junction_access_clear(graph, window, claims, fleet, std::views::values(bases),
+                                      bases.at(wanted.robot), x, y));
+        REQUIRE_FALSE(joint_base_issue(graph, router, fleet, bases, std::span(&*next, 1), {}));
+        CHECK(window.stage_before_group(std::span(next->nodes).subspan(n - 1, 1),
+            std::span(next->nodes).last(2), 1, 1, [](auto) { return true; }) == 1);
+        // Проверяем запрет на въезд в Y тем же физическим допуском.
+        next->nodes.push_back(y);
+        next->edges.push_back(wanted.edges[n]);
+        CHECK_FALSE(FixedRouteGate{}.check(graph, fleet, held, *next).granted);
+    }
+    SECTION("the opposing base ends at the entrance") {
+        // Меняем только выданную часть пути №11. До n008 остаётся одно ребро.
+        peer->nodes.assign(eleven.nodes.begin(), eleven.nodes.begin() + 10);
+        peer->edges.assign(eleven.edges.begin(), eleven.edges.begin() + 9);
+        REQUIRE(window.at_entry(peer->nodes.back(), y));
+        CHECK_FALSE(approach());
+    }
+    SECTION("a new reservation at the stop invalidates the proposal") {
+        REQUIRE(approach());
+        // Узел физически занят. Старого расчёта свободного префикса недостаточно.
+        fleet.push_back({"new", graph.map_id, "n040", true});
+        CHECK_FALSE(approach());
+    }
+    SECTION("the leader pauses or its exit is not confirmed") {
+        const auto moving = motion;
+        motion.fresh = false;
+        CHECK_FALSE(approach());
+        motion = moving;
+        motion.moving_order.reset();
+        CHECK_FALSE(approach());
+        motion = moving;
+        motion.confirmed_exit_edges = 0;
+        CHECK_FALSE(approach());
+        motion = moving;
+        ++motion.moving_order->map_version;
+        CHECK_FALSE(approach());
+    }
+    SECTION("another robot needs the branch or the stop closes an exit") {
+        safe_stop = false;
+        CHECK_FALSE(approach());
+        safe_stop = true;
+        fleet.push_back({"parked", graph.map_id, "n059", true});
+        CHECK_FALSE(approach());
+        fleet.pop_back();
+        claims.add_active_step(graph.map_id, four.robot, branch, {0, 4, 5, true});
+        CHECK_FALSE(approach());
+    }
+    SECTION("2 must leave access to n059 for 4") {
+        const auto number = GENERATE(1228, 1287, 1350);
+        CAPTURE(number);
+        const auto& frame = data.at(std::to_string(number));
+        const auto plan = frame.at("wanted").get<ProtectedRoute>();
+        const auto routes = frame.at("held").get<std::vector<ProtectedRoute>>();
+        const auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+        const auto original = replay_frame(graph, router, planner, frame);
+        const auto base = std::ranges::find(routes, plan.robot, &ProtectedRoute::robot);
+        const auto other = std::ranges::find(routes, four.robot, &ProtectedRoute::robot);
+        REQUIRE(base != routes.end());
+        REQUIRE(other != routes.end());
+        REQUIRE(other->key == four.key);
+        REQUIRE(plan.nodes[base->nodes.size()] == x);
+        TrafficPassages active;
+        // После 1228 у №4 сменился путь, но остался тот же въезд в n059.
+        const auto via = data.at(number == 1228 ? "claim4" : "claim4Detour").get<ProtectedRoute>();
+        REQUIRE(std::ranges::equal(other->nodes, std::span(via.nodes).first(other->nodes.size())));
+        const auto path = names(via);
+        active.add_active_step(graph.map_id, four.robot, path, {0, other->reached, other->nodes.size(), true});
+        const auto ten = data.at("claim10").get<ProtectedRoute>();
+        const auto path10 = names(ten);
+        if (number == 1350) {
+            const auto follow = std::ranges::find(routes, ten.robot, &ProtectedRoute::robot);
+            REQUIRE(follow != routes.end());
+            REQUIRE(follow->key == ten.key);
+            active.add_active_step(graph.map_id, ten.robot, path10, {0, follow->reached, follow->nodes.size(), true});
+        }
+        CHECK_FALSE(junction_access_clear(graph, window, active, occupants, routes, *base, x, y));
+        const DetourTiming captured{planner, [&](const auto& r) { return read_motion(frame, r); }, {}};
+        CHECK_FALSE(junction_approach(graph, window, active, occupants, routes, plan,
+                                     original, captured, [](auto) { return true; }));
+    }
+}
+
+TEST_CASE("A through road is never a waiting bay", "[junction-approach]") {
+    // P → X → Y. У X два боковых тупика. У Y есть два выезда.
+    constexpr std::uint32_t p = 0, x = 1, y = 2, left = 3, right = 4;
+    Graph g;
+    g.nodes.resize(7);
+    const auto connect = [&](auto a, auto b) {
+        g.edges.push_back({.from = a, .to = b, .length = 1});
+    };
+    connect(p, x);
+    connect(x, y);
+    connect(y, 5u);
+    connect(y, 6u);
+    for (auto side : {left, right}) {
+        connect(x, side);
+        connect(side, x);
+    }
+    const auto free = [](auto) { return true; };
+    CHECK(GrantWindow(g, 1).access_before_junction(p, x, y, free));
+    CHECK_FALSE(GrantWindow(g, 1).access_before_junction(p, x, y,
+        [](auto node) { return node != right; }));
+    SECTION("a side branch has a second exit") { connect(left, 5u); }
+    SECTION("another road enters X in one direction") { connect(6u, x); }
+    CHECK_FALSE(GrantWindow(g, 1).access_before_junction(p, x, y, free));
+}
+
+TEST_CASE("A wait survives unchanged State and yields to a newly ready queue",
+          "[state-continuity][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_route_return.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto rows = json::parse(std::ifstream(dir / "v10_state_continuity.json"));
+    const auto start = rows.front().at("change").at("at_ms").get<Time>();
+    WaitContinuity memory;
+    std::optional<DetourWait> prior;
+    std::vector<int> calculated;
+    auto frame = json::object();
+
+    // №4 у n004. В старом журнале нет времени приёма State в control.
+    // Смену сообщения определяем по времени MQTT для тех же orderId и sequence.
+    for (const auto& row : rows) {
+        frame.update(row.at("change"));
+        const auto id = row.at("frame").get<int>();
+        CAPTURE(id);
+        const auto tick = Clock::time_point{} + std::chrono::milliseconds(frame.at("at_ms").get<Time>() - start);
+        const auto path = frame.at("wanted").get<ProtectedRoute>();
+        const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+        const auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+        const auto& stamps = row.at("broker_ms");
+        const auto evidence = [&](const ProtectedRoute& lead) -> std::optional<WaitContinuity::Evidence> {
+            const auto o = read_motion(frame, lead);
+            REQUIRE(o.moving_order);
+            return WaitContinuity::Evidence{stamps[0].get<Time>(), stamps[1].get<Time>(),
+                frame.at("revision").get<unsigned>(), frame.at("attempt").get<unsigned>(),
+                *o.moving_order, o.confirmed_exit_edges, frame.at("base_request").get<bool>(),
+                frame.at("rank").get<std::uint64_t>()};
+        };
+        DetourTiming timing{planner, {}, tick, prior ? &*prior : nullptr};
+        timing.opposing_queue = [&] {
+            std::vector<ReadyPassage> peers;
+            if (frame.at("ready_opposing").front().at("queued").get<bool>())
+                for (const auto& p : frame.at("queue_paths")) peers.push_back({p.get<ProtectedRoute>(), {}});
+            return opposing_clearance(planner.grant_window, path, peers);
+        };
+        memory.begin(1, held, fleet);
+        frame["prior_wait"] = replay::wait_record(timing.waiting, tick);
+        auto result = memory.repeat(path, timing, evidence);
+        if (!result) {
+            calculated.push_back(id);
+            result = replay_frame(graph, router, planner, frame, false, tick);
+            memory.remember(path, *result, held, fleet, evidence);
+        } else {
+            // Отдельно проверяем формат записи повтора в журнале.
+            auto recorded = frame;
+            recorded["wait_reused"] = true;
+            recorded["wait_states"] = stamps;
+            recorded["queue_paths"] = json::array();
+            recorded["can_wait"][std::to_string(path.nodes[path.reached])] = true;
+            recorded["gate"] = replay::gate_record(*result, tick);
+            replay_frame(graph, router, planner, recorded, true, tick);
+        }
+        REQUIRE(result->wait);
+        CHECK_FALSE(result->granted);
+        CHECK_FALSE(result->detour);
+        CHECK(result->released_nodes == 5);
+        CHECK(result->wait->until == Clock::time_point{} + 30s);
+        CHECK(result->wait->parallel_exit == (id == 1227));
+        prior = result->wait;
+    }
+    REQUIRE(rows.size() == 14);
+    // В 1203 и 1223 изменился снимок парка. В 1213 лидер достиг узла.
+    // В 1227 появилась №2. Порядок выбираем заново по правилу 6а.
+    CHECK(calculated == std::vector<int>{1171, 1203, 1213, 1223, 1227});
+    REQUIRE(prior->queue);
+    CHECK(prior->queue->members.contains("amr-06"));
+}
+
+TEST_CASE("Only a verified wait can survive the next planning cycle",
+          "[state-continuity][group-order][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_route_return.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto f = json::parse(std::ifstream(dir / "v10_group_order.json"));
+    auto path = f.at("wanted").get<ProtectedRoute>();
+    auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    auto first = replay_frame(graph, router, planner, f, false);
+    REQUIRE(first.wait);
+    REQUIRE(first.wait->parallel_exit);
+    const auto leader = std::ranges::find(held, first.wait->blocker, &ProtectedRoute::robot);
+    REQUIRE(leader != held.end());
+    const auto o = read_motion(f, *leader);
+    REQUIRE(o.moving_order);
+    std::optional<WaitContinuity::Evidence> state{{100, 101, 2, 1, *o.moving_order, o.confirmed_exit_edges, true, 1}};
+    const auto evidence = [&](const ProtectedRoute&) { return state; };
+    WaitContinuity memory;
+    memory.begin(1, held, fleet);
+    auto ready = first.wait->queue;
+    DetourTiming timing{planner, {}, Clock::time_point{} + 200ms, &*first.wait};
+    timing.opposing_queue = [&] { return ready; };
+
+    SECTION("a grant is never reused") { first.granted = true; }
+    SECTION("no waiting decision") { first.wait.reset(); timing.waiting = nullptr; }
+    SECTION("a short confirmation window has its own rules") {
+        first.wait->review = DetourStateReview{1, Clock::time_point{} + 1s};
+    }
+    SECTION("an unchanged queue keeps the original deadline") {
+        memory.remember(path, first, held, fleet, evidence);
+        for (auto time : {200ms, 10s + 1ms, 27'299ms}) {
+            timing.tick = Clock::time_point{} + time;
+            memory.begin(1, held, fleet);
+            const auto repeated = memory.repeat(path, timing, evidence);
+            REQUIRE(repeated);
+            REQUIRE(repeated->wait);
+            CHECK(repeated->wait->until == first.wait->until);
+            CHECK_FALSE(repeated->granted);
+        }
+        timing.tick = first.wait->until;
+        memory.begin(1, held, fleet);
+        CHECK_FALSE(memory.repeat(path, timing, evidence));
+        return;
+    }
+    SECTION("a change requires a new decision") {
+        memory.remember(path, first, held, fleet, evidence);
+        std::uint64_t epoch = 1;
+        SECTION("new leader State") { ++state->leader_state_ms; }
+        SECTION("new waiting State") { ++state->self_state_ms; }
+        SECTION("pause or missing State") { state.reset(); }
+        SECTION("different order") { ++state->order.revision; }
+        SECTION("exit not confirmed") { state->confirmed_edges = 0; }
+        SECTION("new step attempt") { ++state->attempt; }
+        SECTION("new revision") { ++state->revision; }
+        SECTION("new base request") { state->base_requested = false; }
+        SECTION("higher priority") { ++state->score; }
+        SECTION("new stream") { ++epoch; }
+        SECTION("map update") { ++path.version; }
+        SECTION("new horizon") { path.edges.back() = 0; }
+        SECTION("changed reservation") { ++leader->reached; }
+        SECTION("third robot") { fleet.push_back({"new", graph.map_id, "n069", true}); }
+        SECTION("waiting no longer admitted") { ready.reset(); }
+        SECTION("changed queue") { ready->members.clear(); }
+        SECTION("changed exit") { ready->members.begin()->second.edges.back() = 0; }
+        SECTION("interrupted cycle") { memory.begin(epoch, held, fleet); }
+        memory.begin(epoch, held, fleet);
+        CHECK_FALSE(memory.repeat(path, timing, evidence));
+        return;
+    }
+    memory.remember(path, first, held, fleet, evidence);
+    memory.begin(1, held, fleet);
+    CHECK_FALSE(memory.repeat(path, timing, evidence));
+}
+
+TEST_CASE("A granted opposing exit stays in the queue until it clears",
+          "[queue-continuity][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto data = json::parse(std::ifstream(dir / "queue_continuity.json"));
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto run = GENERATE(0, 1);
+    const auto& frames = data.at("runs").at(run);
+    const auto start = frames.front().at("at_ms").get<Time>();
+    std::optional<DetourWait> wait;
+    Clock::time_point deadline;
+    for (auto frame : frames) {
+        const auto elapsed = frame.at("at_ms").get<Time>() - start;
+        CAPTURE(run, elapsed);
+        const auto tick = Clock::time_point{} + std::chrono::milliseconds(elapsed);
+        // Передаём реальное решение прошлого такта, включая исходный срок.
+        if (wait) frame["prior_wait"] = replay::wait_record(&*wait, tick);
+        // В последнем кадре старый код не запрашивал очередь. Моделируем
+        // разрешённую остановку в P без новых встречных заявок.
+        if (frame.contains("gate") && !frame.at("gate").at("detour").is_null())
+            frame["queue_paths"] = json::array();
+        const auto result = replay_frame(graph, router, planner, frame, false, tick);
+        INFO(result.reason);
+        CHECK_FALSE(result.detour.has_value());
+        CHECK_FALSE(result.granted);
+        CHECK(result.released_nodes == 2);
+        REQUIRE(result.wait);
+        wait = result.wait;
+        if (!elapsed) {
+            deadline = wait->until;
+            REQUIRE(wait->parallel_exit);
+        }
+        CHECK(wait->until == deadline);
+        CHECK((wait->queue && wait->queue->members.contains("amr-03")));
+    }
+    REQUIRE(wait);
+    CHECK(wait->blocker == "amr-03");
+    CHECK(frames.back().at("gate").at("detour").at("seconds") == 58.0);
+    // Варианты после прежнего разворота. Наш робот остался у P.
+    auto next = frames.back();
+    auto tick = Clock::time_point{} + std::chrono::milliseconds(next.at("at_ms").get<Time>() - start + 1);
+    next["queue_paths"] = json::array();
+    const auto plan = [&] {
+        next["prior_wait"] = replay::wait_record(&*wait, tick);
+        return replay_frame(graph, router, planner, next, false, tick);
+    };
+    SECTION("same exit, still blocked") {
+        const auto repeated = plan();
+        REQUIRE(repeated.wait);
+        CHECK(repeated.wait->until == deadline);
+        CHECK_FALSE(repeated.granted);
+    }
+    SECTION("the last exit clears") {
+        // Берём реальный State в U. Моделируем применение этого State
+        // к резерву без выданного в старом заезде разворота.
+        const auto& arrival = data.at("arrivals").at(run);
+        tick = Clock::time_point{} + std::chrono::milliseconds(arrival.at("at_ms").get<Time>() - start);
+        REQUIRE(tick < deadline);
+        next["held"][1]["reached"] = 3;
+        next["occupants"][2]["node"] = arrival.at("node");
+        next["occupants"][2]["pose"] = arrival.at("pose");
+        next["occupants"][2]["stationary"] = true;
+        next["can_wait"]["10"] = next["can_wait"]["11"] = next["can_wait"]["2"] = true;
+        next["observations"].clear();
+        const auto clear = plan();
+        INFO(clear.reason);
+        REQUIRE(clear.granted);
+        CHECK(clear.released_nodes > 2);
+        CHECK_FALSE(clear.detour);
+        CHECK_FALSE(clear.wait);
+    }
+    // Не переносим ожидание на другую попытку и не открываем новый срок.
+    SECTION("reconsider the detour") {
+        SECTION("peer paused") { next["observations"]["amr-03"].erase("moving_order"); }
+        SECTION("exit not confirmed") { next["observations"]["amr-03"]["confirmed_exit_edges"] = 0; }
+        SECTION("other attempt") { next["held"][1]["key"] = "foe/1/s0"; }
+        SECTION("other revision") { next["observations"]["amr-03"]["moving_order"]["revision"] = 2; }
+        SECTION("no stop confirmation") { next.erase("queue_paths"); }
+        SECTION("original deadline reached") { tick = deadline; }
+        const auto changed = plan();
+        CHECK_FALSE(changed.wait);
+        CHECK(changed.detour);
+    }
+}
+
+TEST_CASE("Only an unfinished agreed exit belongs to the queue",
+          "[queue-continuity][state-continuity][decision-replay]") {
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto data = json::parse(std::ifstream(dir / "queue_continuity.json"));
+    const auto graph = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto& frames = data.at("runs").front();
+    const auto first = replay_frame(graph, router, planner, frames.front(), false);
+    REQUIRE(first.wait);
+    REQUIRE(first.wait->queue);
+    const auto& queue = *first.wait->queue;
+    const auto self = frames.at(1).at("wanted").get<ProtectedRoute>();
+    auto held = frames.at(1).at("held").get<std::vector<ProtectedRoute>>();
+    auto& peer = held.back();
+    REQUIRE(peer.robot == "amr-03");
+    const auto issued = [&] { return issued_exits(queue, self, held, planner.grant_window); };
+    REQUIRE(issued() == queue);
+    // Один проезд нельзя посчитать два раза.
+    auto duplicate = queue;
+    CHECK_FALSE(include_exits(duplicate, issued()));
+    CHECK(duplicate == queue);
+    CHECK(issued_exits(queue, self, held, planner.grant_window, peer.robot).members.empty());
+    SECTION("the opposing robot clears before the leader") { peer.reached = 3; }
+    SECTION("different attempt") { peer.key += "/retry"; }
+    SECTION("another map version") { ++peer.version; }
+    SECTION("different exit") { peer.edges.back() = 0; }
+    SECTION("partial grant") { peer.edges.pop_back(); peer.nodes.pop_back(); }
+    SECTION("same reservations, new State from the second robot") {
+        // Оба выезда подтверждены. Затем второй робот меняет State
+        // без изменения узла. Кэш больше нельзя использовать.
+        const auto fleet = frames.at(1).at("occupants").get<std::vector<TrafficOccupant>>();
+        WaitContinuity memory;
+        Time stamp = 101;
+        const auto evidence = [&](const ProtectedRoute& base) -> std::optional<WaitContinuity::Evidence> {
+            return WaitContinuity::Evidence{100, base.robot == peer.robot ? stamp : 101,
+                1, 0, {base.version, 1}, base.edges.size() - base.reached, true, 1};
+        };
+        DetourTiming timing{planner, {}, Clock::time_point{} + 200ms, &*first.wait};
+        timing.opposing_queue = [&] { return std::optional{OpposingQueue{.boundary = self.reached}}; };
+        memory.begin(1, held, fleet);
+        memory.remember(self, first, held, fleet, evidence);
+        memory.begin(1, held, fleet);
+        REQUIRE(memory.repeat(self, timing, evidence));
+        ++stamp;
+        memory.begin(1, held, fleet);
+        CHECK_FALSE(memory.repeat(self, timing, evidence));
+        return;
+    }
+    CHECK(issued().members.empty());
 }
