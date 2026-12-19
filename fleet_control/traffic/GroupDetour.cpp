@@ -466,8 +466,14 @@ GroupTurn::Next GroupTurn::review(const Graph& graph, std::span<const TrafficOcc
 
 GroupTurn::Next GroupTurn::advance(const Graph& graph, std::span<const TrafficOccupant> fleet,
     std::span<const ProtectedRoute> bases, const DetourObservation& motion, Clock::time_point now,
-    const Submit& submit) {
+    const Submit& submit, const std::function<bool()>& try_branch) {
     auto next = review(graph, fleet, bases, motion, now);
+    // Выезд по другой ветке допустим и при Hold. Он проходит свою проверку
+    // на реальных резервах. При отказе сохраняем прежний порядок и срок.
+    if (next != Next::Replan && order && !peer && try_branch && try_branch()) {
+        active = false;
+        return Next::Grant;
+    }
     if (next == Next::Hold && progress && motion.moving_order) {
         const auto front = std::ranges::find(bases, leader, &ProtectedRoute::robot);
         if (front != bases.end() && front->reached > progress->reached) {

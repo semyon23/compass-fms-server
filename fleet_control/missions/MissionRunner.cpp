@@ -16,6 +16,7 @@
 #include "traffic/SideExit.hpp"
 #include "traffic/JunctionApproach.hpp"
 #include "traffic/WaitContinuity.hpp"
+#include "traffic/TurnRoutes.hpp"
 
 #include <array>
 #include <limits>
@@ -2433,6 +2434,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
     std::map<std::string, Exit> confirmations;
     std::map<std::string, traffic::GroupTurn> turns;
     traffic::GroupTurnPause::Orders departure_orders;
+    traffic::RouteAlternatives route_search;
     std::map<std::string, traffic::JointBoundary> deferred;
     std::map<std::string, traffic::JointApproach> approaches;
     traffic::WaitContinuity continuity;
@@ -2476,6 +2478,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             const auto healthy = [&](const std::string& id) { return healthy_state(id).has_value(); };
             if (!traffic_ready()) {
                 continuity = {};
+                route_search = {};
                 confirmations.clear();
                 const traffic::GroupTurnPause pause{waiting_plans_, traffic_routes_, mission_stream_epoch_,
                                                     traffic::GrantClock::now()};
@@ -2719,6 +2722,57 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             // Проверяем выбранный порядок до обхода заявок. Иначе встречный
             // успеет получить участок в том же цикле, в котором лидер вышел.
             using Turn = traffic::GroupTurn;
+            using Routes = traffic::TurnRoutes;
+            // Один бюджет поиска на все карты. Снимки живут до конца прохода.
+            std::map<std::string_view, const GrantCandidate*> candidates;
+            std::map<std::string, std::pair<Routes, std::size_t>> groups;
+            std::vector<traffic::AlternativeRequest> searches;
+            if (!turns.empty())
+                for (const auto& c : ordered) candidates.emplace(c.mission->robot_id, &c);
+            for (const auto& [id, turn] : turns) {
+                if (!turn.active || !turn.order || turn.epoch != mission_stream_epoch_) continue;
+                const auto& map = turn.route.map;
+                const auto* graph = maps_.find(map);
+                const auto* timed = maps_.timed_detour(map);
+                auto* router = maps_.router(map);
+                if (!graph || !timed || !router || turn.route.version != graph->version) continue;
+                auto group = Routes::collect(turn, traffic_routes_, [&](const auto& base)
+                    -> std::optional<Routes::Approach> {
+                    const auto it = candidates.find(base.robot);
+                    if (it == candidates.end() || !healthy(base.robot)) return {};
+                    const auto& c = *it->second;
+                    const auto& m = *c.mission;
+                    if (m.map_id != map || m.transit_yield || c.step_attempt != 1 ||
+                        confirmations.contains(m.id) || c.plan->traffic_version != graph->version ||
+                        c.plan->progress[c.step].released_nodes() != base.nodes.size()) return {};
+                    traffic::Time eta = 0;
+                    if (base.reached == base.edges.size()) {
+                        if (!confirmed_boundary(m, *c.plan, c.step, *graph)) return {};
+                    } else {
+                        // Сосед ещё едет. Возраст State влияет только на оценку времени.
+                        constexpr auto age = traffic::DetourTiming::state_interval;
+                        const auto motion = detour_observation(*graph, base, timed->forecast, now, age).progress;
+                        if (!motion) return {};
+                        const auto left = std::span(base.edges).subspan(base.reached);
+                        const auto arrival = timed->grant_window.confirmed_approach_time(left, *motion, age);
+                        if (!arrival) return {};
+                        eta = *arrival;
+                    }
+                    return Routes::Approach{requested_path(*graph, c, base), eta};
+                });
+                if (!group) continue;
+                const auto it = groups.try_emplace(id, std::move(*group), searches.size()).first;
+                searches.push_back(it->second.first.request(*graph, *router, traffic_routes_));
+            }
+            const auto alternatives = route_search.cycle(searches);
+            Routes::Entries entries;
+            if (!groups.empty()) {
+                for (const auto& [edge, p] : opposing) {
+                    const auto& [map, from, to] = edge;
+                    const bool future = p.mission->current_step != static_cast<int>(p.step);
+                    entries.emplace(std::pair{map, to}, future ? std::string_view{} : p.mission->robot_id);
+                }
+            }
             const auto follow_turn = [&](const GrantCandidate& c, Turn& turn) {
                 const auto& m = *c.mission;
                 const auto* graph = maps_.find(m.map_id);
@@ -2805,7 +2859,44 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                  graph->nodes[route.nodes.back()].id, turn.key);
                     return true;
                 };
-                if (turn.advance(*graph, occupants, held, observed, traffic::GrantClock::now(), submit)
+                const auto try_branch = [&] {
+                    const auto group = groups.find(m.id);
+                    if (group == groups.end()) return false;
+                    const auto& [routes, index] = group->second;
+                    const auto& paths = alternatives.results[index];
+                    if (paths.pending || paths.paths.empty()) return false;
+                    const auto started = traffic::GrantClock::now();
+                    const auto can_stop = [&](const auto& plan, auto at, std::string_view replaced) {
+                        const auto& p = *candidates.at(plan.robot);
+                        const auto node = plan.nodes[at];
+                        const bool final = at == plan.edges.size();
+                        return (final || passages->can_wait(m.map_id, graph->nodes[node].id, plan.robot, replaced)) &&
+                            stop_admitted(*p.mission, *p.plan, p.step, node, final, false);
+                    };
+                    // При отсутствии защищаемых выездов with_joint_exits пропускает callback.
+                    std::optional<Routes::Grant> grant;
+                    const auto evaluate = [&](auto& router, auto fleet, auto exits) {
+                        grant = routes.select({*graph, router, planner->grant_window, fleet,
+                                               traffic_routes_, exits, can_stop}, paths, entries);
+                        return grant.has_value();
+                    };
+                    if (!with_joint_exits(*graph, m.robot_id, evaluate)) return false;
+                    if (!grant && !evaluate(*maps_.router(m.map_id), std::span(occupants),
+                                            std::span<const traffic::RequiredDeparture>{})) return false;
+                    const auto& path = paths.paths[grant->path];
+                    const auto decision = traffic::grant_decision(traffic::GrantKind::Detour, started,
+                        c.rank.wait_ms, c.step_attempt, c.plan->grant_block.sample());
+                    // Только штатная постановка в журнал создаёт резерв для одного робота.
+                    if (!queue_detour(m, *c.plan, c.step, *graph, owner, path, grant->count,
+                                      decision, grant->shared)) return false;
+                    update_held(c);
+                    passages.reset();
+                    detour_waits_.erase(m.id);
+                    spdlog::info("[traffic] group route: {} option {} to {} after {}", m.id,
+                        grant->path + 1, graph->nodes[path.nodes[grant->count]].id, turn.key);
+                    return true;
+                };
+                if (turn.advance(*graph, occupants, held, observed, traffic::GrantClock::now(), submit, try_branch)
                     != Turn::Next::Hold) return false;
                 watch_state(turn.leader, turn.until);
                 behind.push_back(&c);

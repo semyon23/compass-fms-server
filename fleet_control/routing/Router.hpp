@@ -39,6 +39,11 @@ public:
     Router(Router&&) noexcept;
     Router& operator=(Router&&) noexcept;
 
+    // У каждого построенного графа со своими весами есть номер для кэша поиска.
+    uint64_t network_id() const;
+    // Направление, закрытые рёбра и время проезда те же, что в route().
+    void each_exit(uint32_t from, const std::function<void(uint32_t, uint32_t, double)>& visit) const;
+
     // Быстрейший путь от from до ближайшей по времени из targets. Нет пути — nullopt.
     // from среди targets — путь из одного узла, 0 с
     // Фильтр получает индекс ребра и его конечный узел. Вызывается синхронно.

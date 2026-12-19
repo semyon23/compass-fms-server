@@ -69,7 +69,8 @@ struct GroupTurn {
                 const DetourObservation&, Clock::time_point) const;
     using Submit = std::function<bool(const ProtectedRoute&, const GrantWindow::PassageEdges&)>;
     Next advance(const Graph&, std::span<const TrafficOccupant>, std::span<const ProtectedRoute>,
-                 const DetourObservation&, Clock::time_point, const Submit&);
+                 const DetourObservation&, Clock::time_point, const Submit&,
+                 const std::function<bool()>& try_branch = {});
     bool active = true;
     std::vector<std::string> participants;
     std::uint64_t epoch{};

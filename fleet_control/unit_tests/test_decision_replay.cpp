@@ -1,5 +1,8 @@
 #include "assignment/ReadyAllocation.hpp"
 #include "traffic/GroupDetour.hpp"
+#include "traffic/RouteAlternatives.hpp"
+#include "traffic/RouteEvaluation.hpp"
+#include "traffic/TurnRoutes.hpp"
 #include "missions/ExitConfirmation.hpp"
 #include "missions/GroupTurnPause.hpp"
 #include "traffic/ClearBeforeDetour.hpp"
@@ -8242,4 +8245,315 @@ TEST_CASE("A separate journal close keeps the issued departure order",
     }
     CHECK(hold().empty());
     CHECK(orders.empty());
+}
+
+TEST_CASE("Two ways around the first opposing passage on v10",
+          "[route-alternatives][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto data = json::parse(std::ifstream(dir / "v10_departure_wait.json"));
+    const auto g = read_map(map);
+    routing::Router router(g, map.at("speed").get<double>());
+    const auto& frame = data.at("decision");
+    const auto plan = frame.at("wanted").get<ProtectedRoute>();
+    const auto peer = data.at("peer").at("wanted").get<ProtectedRoute>();
+    const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    auto names = [&](auto nodes) {
+        std::vector<std::string> ids;
+        for (auto v : nodes) ids.push_back(g.nodes.at(v).id);
+        return ids;
+    };
+    auto tail = [&](const ProtectedRoute& p) {
+        const auto it = std::ranges::find(held, p.robot, &ProtectedRoute::robot);
+        REQUIRE(it != held.end());
+        return names(std::span(p.nodes).subspan(it->edges.size()));
+    };
+    // №1 уже получила base до n070. №4 идёт ей навстречу от n055.
+    const auto base = std::ranges::find(held, plan.robot, &ProtectedRoute::robot);
+    REQUIRE(base != held.end());
+    const auto shared = opposing_passage_edges(tail(plan), tail(peer));
+    REQUIRE(shared.count() == 4);
+    RouteAlternatives planner;
+    const AlternativeRequest q{g, router, *base, plan, shared};
+    const auto batch = planner.cycle(std::span(&q, 1));
+    const auto& result = batch.results.at(0);
+    REQUIRE_FALSE(result.pending);
+    REQUIRE(result.paths.size() == 2);
+    const auto& a = result.paths[0];
+    const auto& b = result.paths[1];
+    CHECK(names(a.nodes) == std::vector<std::string>{"n070","n008","n050","n007","n047","n072",
+        "n046","n049","n082","n081","n080","n023","n063"});
+    CHECK(names(b.nodes) == std::vector<std::string>{"n070","n008","n040","n071","n009","n048",
+        "n083","n049","n082","n081","n080","n023","n063"});
+    CHECK(std::abs(a.seconds - 48.56004) < 0.0001);
+    CHECK(std::abs(b.seconds - 49.08793) < 0.0001);
+    CHECK(router.path_seconds(a.edges) == a.seconds);
+    CHECK(router.path_seconds(b.edges) == b.seconds);
+}
+
+static void run_saved_route_test(bool live) {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto data = json::parse(std::ifstream(dir / "v10_route_evaluation.json"));
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto g = read_map(map);
+    routing::Router router(g, map.at("speed").get<double>());
+    const GrantWindow window(g, map.at("speed").get<double>());
+
+    // В 1702 проверяем альтернативное решение ДО выдачи №1 пути через n006.
+    const int frame = GENERATE(1700, 1701, 1702);
+    CAPTURE(frame);
+    std::map<std::string, ProtectedRoute> held;
+    auto fleet = data.at("occupants").get<std::vector<TrafficOccupant>>();
+    for (const auto& p : data.at("held").get<std::vector<ProtectedRoute>>()) held[p.robot] = p;
+    if (frame != 1701) {
+        const auto& delta = data.at(frame == 1700 ? "before" : "after");
+        for (const auto& p : delta.at("held").get<std::vector<ProtectedRoute>>()) held.at(p.robot) = p;
+        for (const auto& r : delta.at("occupants").get<std::vector<TrafficOccupant>>()) {
+            const auto it = std::ranges::find(fleet, r.robot, &TrafficOccupant::robot);
+            REQUIRE(it != fleet.end());
+            *it = r;
+        }
+    }
+    const auto saved = held;
+    auto plans = data.at("plans").get<std::array<ProtectedRoute, 3>>();
+    for (auto& p : plans) p.reached = held.at(p.robot).reached;
+    const auto& [one, four, ten] = plans;
+    const auto& base = held.at(one.robot);
+    const auto& moving = held.at(ten.robot);
+    const auto eta = window.remaining_time(std::span(moving.edges).subspan(moving.reached), {0, 1.});
+    const std::array<RouteMember, 3> order{{{ten, eta}, {one, 0}, {four, 0}}};
+
+    // Маску встречного участка получаем из путей №1 и №4.
+    const auto names = [&](const ProtectedRoute& p) {
+        std::vector<std::string> ids;
+        for (auto n : std::span(p.nodes).subspan(held.at(p.robot).edges.size()))
+            ids.push_back(g.nodes[n].id);
+        return ids;
+    };
+    const AlternativeRequest q{g, router, base, one, opposing_passage_edges(names(one), names(four))};
+    const auto paths = RouteAlternatives{}.cycle(std::span(&q, 1)).results.at(0);
+    REQUIRE(paths.paths.size() == 2);
+    RouteScene scene{g, router, window, fleet, held, {}, [](const auto&, auto, auto) { return true; }};
+    const auto choice = compare_routes(scene, order, 1, paths);
+    REQUIRE(choice.scores.size() == 3);
+    for (const auto& score : choice.scores) {
+        REQUIRE(score);
+        REQUIRE(score->preview.size() == 3);
+        CHECK_FALSE(joint_base_issue(g, router, fleet, held, score->preview, {}));
+        CHECK(score->waits.front() == 0); // Движение №10 до конца base не является простоем.
+    }
+    const auto& direct = *choice.scores[0];
+    const auto& via = *choice.scores[1];
+    const auto& other = *choice.scores[2];
+    const auto stop = [&](const RouteScore& score, std::size_t i) {
+        return g.nodes.at(score.preview[i].nodes.back()).id;
+    };
+    CHECK_FALSE(other.usable); // Через n040 нельзя уйти за развилку из-за №10.
+    CHECK(stop(other, 1) == "n070");
+    CHECK(held == saved);
+    if (live) {
+        // Очередь из кадра 1700. №2 получил n043 и остаётся в held.
+        const auto& leader = held.at("amr-06");
+        GroupTurn turn;
+        turn.route = one;
+        turn.route.edges.resize(one.reached + 6);
+        turn.route.nodes.resize(turn.route.edges.size() + 1);
+        turn.leader = leader.robot;
+        turn.key = leader.key;
+        turn.leave = 9;
+        turn.exit_node = leader.nodes.at(turn.leave);
+        turn.revision = 1;
+        turn.until = Clock::time_point{} + std::chrono::seconds(10);
+        auto& agreed = turn.order.emplace();
+        agreed.map = g.map_id;
+        agreed.version = g.version;
+        agreed.sequence.push_back({leader.robot, leader.key, 0,
+                                   {leader.edges.begin(), leader.edges.begin() + 9}});
+        TrafficPassages claims;
+        TurnRoutes::Entries entries;
+        for (const auto& member : order) {
+            const auto& p = member.plan;
+            const auto at = held.at(p.robot).edges.size();
+            // Кадр 1364. В момент выбора очереди границы ещё были 0, 0 и 4.
+            const std::size_t old = p.robot == four.robot ? 4 : 0;
+            const auto end = std::min(p.edges.size(), old + GrantWindow::intersection_lookahead);
+            agreed.sequence.push_back({p.robot, p.key, old, {p.edges.begin() + old, p.edges.begin() + end}});
+            for (auto k = at + 1; k < p.nodes.size(); ++k)
+                entries.emplace(std::pair{std::string_view(g.map_id), std::string_view(g.nodes[p.nodes[k]].id)}, p.robot);
+            for (auto k = p.reached; k < p.nodes.size(); ++k)
+                claims.add(g.map_id, g.nodes[p.nodes[k]].id, p.robot,
+                    k <= at ? TrafficPassages::Part::Retained : TrafficPassages::Part::UnreleasedTail);
+        }
+        scene.can_stop = [&](const auto& p, auto at, auto replaced) {
+            return at == p.edges.size() || claims.can_wait(g.map_id, g.nodes[p.nodes[at]].id, p.robot, replaced);
+        };
+
+        // Два сообщения State №10. Берём возраст сообщения на момент расчёта.
+        constexpr auto age = DetourTiming::state_interval;
+        const ForecastPose pose = frame == 1700
+            ? ForecastPose{age - 3782, 28.030301148, -28.846485947, 1.448750458}
+            : ForecastPose{age - (frame == 1701 ? 1604 : 5805), 33.391553276, -28.737592079, -0.068962089};
+        const TrafficForecast forecast(g, map.at("speed").get<double>());
+        auto motion = forecast.progress_at(g, moving.edges, moving.reached, pose, 0.5);
+        REQUIRE(motion);
+        const auto left = std::span(moving.edges).subspan(moving.reached);
+        motion->confirmed_edges = left.size();
+        const auto arrival = window.confirmed_approach_time(left, *motion, age);
+        REQUIRE(arrival);
+        const auto read = [&](const auto& b) -> std::optional<TurnRoutes::Approach> {
+            const auto p = std::ranges::find(plans, b.robot, &ProtectedRoute::robot);
+            if (p == plans.end()) return {};
+            return TurnRoutes::Approach{*p, b.robot == ten.robot ? *arrival : 0};
+        };
+        const auto routes = TurnRoutes::collect(turn, held, read);
+        REQUIRE(routes);
+        const auto query = routes->request(g, router, held);
+        RouteAlternatives search;
+        const auto batch = std::span(&query, 1);
+        CHECK_FALSE(routes->select(scene, search.cycle(batch, 1).results.at(0), entries));
+        const auto result = search.cycle(batch).results.at(0);
+        REQUIRE(result.paths.size() == 2);
+        CHECK(result.paths[0].nodes == paths.paths[0].nodes);
+        CHECK(result.paths[1].nodes == paths.paths[1].nodes);
+
+        auto external = entries;
+        external.emplace(std::pair{std::string_view(g.map_id), "n047"}, "newcomer");
+        CHECK_FALSE(routes->select(scene, result, external));
+
+        // Пробуем отправить ровно одну команду. До её принятия база не меняется.
+        std::vector<ProtectedRoute> bases;
+        for (const auto& [id, route] : held) bases.push_back(route);
+        const DetourObservation state{.moving_order=DetourOrder{g.version, 1},
+                                      .confirmed_exit_edges=leader.edges.size() - leader.reached};
+        // Если очередь команд отклонила замену, сохраняем исходный срок.
+        auto retry = turn;
+        auto refused = retry.advance(g, fleet, bases, state, {}, [](auto&, auto&) { return true; },
+                                     [] { return false; });
+        CHECK(refused == (frame == 1702 ? GroupTurn::Next::Grant : GroupTurn::Next::Hold));
+        CHECK(retry.until == turn.until);
+        auto expired = turn;
+        CHECK(expired.advance(g, fleet, bases, state, turn.until,
+            [](auto&, auto&) { FAIL("expired direct"); return false; },
+            [] { FAIL("expired replacement"); return false; }) == GroupTurn::Next::Replan);
+
+        int direct_calls = 0, replacements = 0;
+        const auto next = turn.advance(g, fleet, bases, state, {}, [&](auto&, auto&) {
+            ++direct_calls;
+            return true;
+        }, [&] {
+            const auto grant = routes->select(scene, result, entries);
+            if (!grant) return false;
+            const auto& path = result.paths.at(grant->path);
+            CHECK(grant->count == 6);
+            CHECK(g.nodes.at(path.nodes.at(4)).id == "n047");
+            CHECK(g.nodes.at(path.nodes.at(grant->count)).id == "n046");
+            CHECK(grant->shared[1]);
+            CHECK_FALSE(grant->shared[3]);
+            ++replacements;
+            return true;
+        });
+        CHECK(next == (frame == 1700 ? GroupTurn::Next::Hold : GroupTurn::Next::Grant));
+        CHECK(replacements == (frame == 1700 ? 0 : 1));
+        CHECK(direct_calls == 0);
+        CHECK(held == saved);
+
+        // Устаревший снимок не позволяет переиграть выдачу.
+        turn.active = true;
+        auto changed = turn;
+        changed.order->sequence.at(1).edges.front() = one.edges.front();
+        CHECK_FALSE(TurnRoutes::collect(changed, held, read));
+        CHECK_FALSE(TurnRoutes::collect(turn, held, [](const auto&) {
+            return std::optional<TurnRoutes::Approach>{}; // Нет свежего State.
+        }));
+        agreed.sequence.at(1).key += "-retry";
+        CHECK_FALSE(TurnRoutes::collect(turn, held, read));
+        held.at(one.robot) = turn.route;
+        CHECK_FALSE(routes->select(scene, result, entries));
+        return;
+    }
+    if (frame == 1700) {
+        CHECK_FALSE(via.usable); // №2 ещё на n007. Общий подъезд не разрешает поворот.
+        CHECK(choice.selected == 0);
+        return;
+    }
+    CHECK(choice.selected == 1);
+    CHECK(stop(via, 0) == "n062");
+    CHECK(stop(via, 1) == "n046");
+    CHECK(stop(via, 2) == (frame == 1701 ? "n055" : "n018"));
+    CHECK(via.waits[2] < direct.waits[2]);
+    CHECK(via.wait < direct.wait);
+    CHECK(via.finish < direct.finish);
+    if (frame != 1702) return;
+
+    CHECK(stop(direct, 1) == "n044");
+    CHECK(stop(direct, 2) == "n055");
+    CHECK(direct.waits[2] == 25'662);
+    CHECK(via.waits[2] == 12'729);
+    CHECK(direct.finish == 56'768);
+    CHECK(via.finish == 50'852);
+    SECTION("late wait does not delay an earlier exit") {
+        auto later = order;
+        later[0].to_boundary = eta + 5'000;
+        const auto slow = compare_routes(scene, later, 1, paths);
+        REQUIRE(slow.scores.at(0));
+        CHECK(slow.scores[0]->waits[1] > direct.waits[1]);
+        CHECK(slow.scores[0]->waits[2] == direct.waits[2]);
+    }
+    SECTION("candidate order does not decide the route") {
+        auto swapped = paths;
+        std::swap(swapped.paths[0], swapped.paths[1]);
+        CHECK(compare_routes(scene, order, 1, swapped).selected == 2);
+    }
+    SECTION("holding closer is impossible") {
+        scene.can_stop = [&](const auto& p, auto at, auto) { return g.nodes[p.nodes[at]].id != "n018"; };
+        const auto limit = compare_routes(scene, order, 1, paths);
+        REQUIRE(limit.scores.at(1));
+        CHECK(stop(*limit.scores[1], 2) == "n055");
+        CHECK(limit.scores[1]->waits[2] > via.waits[2]);
+    }
+    SECTION("stale branch after an actual extension") {
+        held.at(one.robot) = direct.preview[1];
+        const auto keep = compare_routes(scene, order, 1, paths);
+        CHECK(keep.selected == 0);
+        CHECK(held.at(one.robot) == direct.preview[1]);
+    }
+    SECTION("an idle robot blocks the exit after the turn") {
+        fleet.push_back({.robot="parked", .map=g.map_id, .node="n046", .stationary=true, .radius=0.55});
+        scene.fleet = fleet;
+        const auto blocked = compare_routes(scene, order, 1, paths);
+        REQUIRE(blocked.scores.at(1));
+        CHECK_FALSE(blocked.scores[1]->usable);
+        CHECK(blocked.selected == 0);
+    }
+    SECTION("pending, missing ETA or a different goal") {
+        auto stale = paths;
+        stale.pending = true;
+        CHECK(compare_routes(scene, order, 1, stale).selected == 0);
+        stale.pending = false;
+        stale.paths[0].nodes.back() = base.nodes.front();
+        CHECK(compare_routes(scene, order, 1, stale).selected == 0);
+        auto unknown = order;
+        unknown[0].to_boundary.reset();
+        CHECK(compare_routes(scene, unknown, 1, paths).selected == 0);
+    }
+}
+
+TEST_CASE("A slow neighbour cannot hide an expensive detour", "[route-evaluation]") {
+    const RouteScore direct{.finish=90'000, .wait=10'000, .drive=20'000};
+    RouteScore other{.finish=90'000, .wait=8'000, .drive=30'000};
+    CHECK_FALSE(other.pays_off(direct));
+    other.drive = 21'000;
+    CHECK(other.pays_off(direct));
+    other.penalty = 1'000;
+    CHECK_FALSE(other.pays_off(direct));
+}
+
+TEST_CASE("Compare direct and both alternatives without releasing a live base",
+          "[route-evaluation][decision-replay]") {
+    run_saved_route_test(false);
+}
+
+TEST_CASE("Use the active departure order before granting the direct route",
+          "[turn-routes][decision-replay]") {
+    run_saved_route_test(true);
 }

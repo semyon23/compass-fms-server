@@ -1,6 +1,7 @@
 #include "routing/Router.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <boost/graph/compressed_sparse_row_graph.hpp>
 #include <boost/graph/dijkstra_shortest_paths.hpp>
 #include <boost/graph/reverse_graph.hpp>
@@ -42,6 +43,7 @@ namespace routing {
     } // namespace
 
     struct Router::Impl {
+        uint64_t network_id;
         Csr graph;
         std::vector<uint32_t> edge_from; // откуда ребро — чтобы пройти маршрут назад от цели
         std::vector<double> edge_seconds;
@@ -148,6 +150,8 @@ namespace routing {
 
     Router::Router(const Graph &graph, double default_speed) : impl_(std::make_unique<Impl>()) {
         Impl &s = *impl_;
+        static std::atomic_uint64_t next{0};
+        s.network_id = ++next;
         const auto nodes = static_cast<uint32_t>(graph.nodes.size());
 
         std::vector<std::pair<uint32_t, uint32_t> > ends;
@@ -184,6 +188,15 @@ namespace routing {
     Router::Router(Router &&) noexcept = default;
 
     Router &Router::operator=(Router &&) noexcept = default;
+
+    uint64_t Router::network_id() const { return impl_->network_id; }
+
+    void Router::each_exit(uint32_t from, const std::function<void(uint32_t, uint32_t, double)>& visit) const {
+        const auto& g = impl_->graph;
+        if (from >= num_vertices(g)) return;
+        auto [it, end] = out_edges(from, g);
+        for (; it != end; ++it) visit(g[*it].edge, target(*it, g), g[*it].seconds);
+    }
 
     std::optional<Route> Router::route(uint32_t from, std::span<const uint32_t> targets,
                                       const AllowEdge &allow_edge, std::size_t max_expansions) {

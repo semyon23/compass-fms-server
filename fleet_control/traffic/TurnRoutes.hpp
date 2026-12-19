@@ -1,0 +1,38 @@
+#pragma once
+
+#include "traffic/GroupDetour.hpp"
+#include "traffic/RouteEvaluation.hpp"
+
+namespace traffic {
+
+// Снимок одной очереди до конца текущего прохода MissionRunner.
+class TurnRoutes {
+public:
+    struct Approach {
+        ProtectedRoute plan;
+        Time eta; // До границы base по принятому State.
+    };
+    struct Grant {
+        std::size_t path, count; // Индекс в paths и число новых рёбер.
+        GrantWindow::PassageEdges shared;
+    };
+    using Read = std::function<std::optional<Approach>(const ProtectedRoute&)>;
+    using Bases = std::map<std::string, ProtectedRoute>;
+    // Карта и узел въезда → робот текущего шага. Пустое имя означает будущий шаг.
+    using Entries = std::multimap<std::pair<std::string_view, std::string_view>, std::string_view>;
+
+    static std::optional<TurnRoutes> collect(const GroupTurn&, const Bases&, const Read&);
+    AlternativeRequest request(const Graph&, const routing::Router&, const Bases&) const;
+    std::optional<Grant> select(const RouteScene&, const AlternativeBatch::Result&, const Entries&) const;
+
+private:
+    struct Member {
+        Approach approach;
+        std::size_t anchor;
+    };
+    std::vector<Member> members_;
+    std::size_t subject_ = 0;
+    GrantWindow::PassageEdges opposing(std::span<const std::uint32_t> path) const;
+};
+
+} // namespace traffic
