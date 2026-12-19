@@ -3401,6 +3401,26 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         });
                     }
                 }
+                // После State нового шага проверяем выезд ещё раз. Обычная выдача
+                // и согласованное ожидание сохраняют приоритет.
+                if (stage_first_base && detour_router && !allowed.granted && !allowed.wait &&
+                    !allowed.detour && plan.service_turn && plan.service_turn->key == wanted.key) {
+                    const auto protection = departure_protection(*graph, active, mission->robot_id);
+                    const auto parked = terminal_stops(*graph, occupants);
+                    const traffic::ServiceDepartureLimits limits{timed->grant_window, parked, protection.exits,
+                        [&](auto node) { return !std::ranges::contains(protection.goals, node) && can_wait(node); }};
+                    if (auto turn = traffic::service_turn(*graph, *detour_router, wanted, occupants,
+                                                         held, limits, &*plan.service_turn)) {
+                        const auto count = turn->released_edges;
+                        allowed = {.granted = true, .reason = "checked departure from shared point",
+                                   .released_nodes = old_size + count, .detour = std::move(turn->route)};
+                        // Встречная очередь и проверка перед записью команды остаются общими.
+                        detour_group = choose_detour_group(allowed);
+                        capture.observe([&](json& f) {
+                            f["service_turn"] = {{"edges", allowed.detour->edges}, {"released", count}};
+                        });
+                    }
+                }
                 if (at_boundary && try_transit_yield(candidate, *graph, active, occupants, held, wanted, allowed,
                                                      now, searched_transit_yield)) {
                     plan.base_wait.note("peer_state", allowed.blocking_robot);

@@ -8557,3 +8557,67 @@ TEST_CASE("Use the active departure order before granting the direct route",
           "[turn-routes][decision-replay]") {
     run_saved_route_test(true);
 }
+
+TEST_CASE("v10 lets the first visitor clear the common entrance before the next arrives",
+          "[service-turn][decision-replay]") {
+    std::ifstream in(std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_service_turn.json");
+    REQUIRE(in.is_open());
+    const auto data = json::parse(in);
+    const auto g = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    routing::Router router(g, speed);
+    const GrantWindow window(g, speed);
+    const auto id = [&](const char* name) { return g.node_index.at(name); };
+    const auto& frames = data.at("cases");
+    const auto path = frames.at(1).at("wanted").get<ProtectedRoute>();
+    std::optional<ServiceTurn> saved;
+    REQUIRE(frames.size() == 2);
+    for (const auto& frame : frames) {
+        CAPTURE(frame.at("frame"));
+        const auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+        const auto bases = frame.at("held").get<std::vector<ProtectedRoute>>();
+        const auto claims = frame.at("claims").get<std::vector<std::uint32_t>>();
+        const auto parked = frame.at("parked").get<std::vector<std::uint32_t>>();
+        std::vector<ParkingContinuation> exits;
+        for (const auto& e : frame.at("exits"))
+            exits.push_back({e.at(0), e.at(1), false, e.at(2).get_ref<const std::string&>()});
+        const ServiceDepartureLimits limits{window, parked, exits,
+            [&](auto node) { return !std::ranges::contains(claims, node); }};
+        if (frame.at("frame") == 1072) {
+            // До въезда №2 ещё на n048. №11 ждёт у n071.
+            std::map<std::string, ProtectedRoute> held;
+            for (const auto& base : bases) held.emplace(base.robot, base);
+            const auto entry = frame.at("wanted").get<ProtectedRoute>();
+            REQUIRE(FixedRouteGate{}.check(g, fleet, bases, entry).granted);
+            auto exit = service_departure_route(g, router, path, id("n009"), fleet, held, true, &limits);
+            REQUIRE(exit);
+            REQUIRE(exit->nodes == std::vector<std::uint32_t>{id("n060"),id("n009"),id("n048")});
+            saved = ServiceTurn{path.key, exit->edges[1]};
+            continue;
+        }
+        // После прибытия выдаём только два ребра. Дальняя цель остаётся в horizon.
+        REQUIRE(frame.at("frame") == 1578);
+        REQUIRE(saved);
+        const auto via = service_turn(g, router, path, fleet, bases, limits, &*saved);
+        REQUIRE(via);
+        REQUIRE(via->released_edges == 2);
+        CHECK(via->route.nodes.at(2) == id("n048"));
+        CHECK(via->route.nodes.back() == id("n065"));
+        auto next = *saved;
+        next.key += "/other";
+        CHECK_FALSE(service_turn(g, router, path, fleet, bases, limits, &next));
+
+        // №11 не может въехать, пока №2 занимает общую полосу.
+        const auto first = std::span(via->route.nodes).first(3);
+        const std::array peer{id("n071"), id("n009"), id("n060")};
+        const std::array pair{
+            StoppedPassage{first, {}, opposing_edges_for<std::uint32_t>(first, peer), true},
+            StoppedPassage{peer, {}, opposing_edges_for<std::uint32_t>(peer, first), true}};
+        const auto pass = plan_opposing_passage(window, {}, pair, [&](auto i, auto end) {
+            return limits.can_wait(pair[i].nodes[end]);
+        });
+        REQUIRE(pass);
+        CHECK(pass->member == 0);
+        CHECK(pass->edges == 2);
+    }
+}

@@ -93,6 +93,54 @@ bool service_departure_clear(const Graph& graph, std::uint32_t stop, std::uint32
     });
 }
 
+std::optional<routing::Approach> service_turn(
+    const Graph& graph, routing::Router& router, const ProtectedRoute& path,
+    std::span<const TrafficOccupant> fleet, std::span<const ProtectedRoute> bases,
+    const ServiceDepartureLimits& limits, const ServiceTurn* saved) {
+    if (!limits.can_wait || path.map != graph.map_id || path.version != graph.version ||
+        path.nodes.size() < 2 || path.edges.size() + 1 != path.nodes.size() || path.reached ||
+        (saved && saved->key != path.key)) return {};
+    const auto start = path.nodes.front(), goal = path.nodes.back();
+    const auto access = limits.window.single_access(start);
+    const auto fork = access.value_or(start);
+    const std::size_t turn = access ? 1 : 0;
+    if (path.nodes[turn] != fork || goal == fork || goal == start) return {};
+
+    // На следующем шаге допустима только ещё не продлённая base в точке.
+    const auto own = std::ranges::find(bases, path.robot, &ProtectedRoute::robot);
+    if (own == bases.end() || own->key != path.key || own->nodes.size() != 1 || !own->edges.empty() ||
+        own->reached || own->terminal_parking ||
+        own->nodes.front() != start || own->version != path.version || own->map != path.map) return {};
+
+    // Дальняя временная занятость не запрещает выезд. Стоянки и повторный
+    // въезд в общую точку исключаем из пути до прежней цели.
+    const auto onward = [&](auto, auto to) {
+        return to != start && to != fork && !std::ranges::contains(limits.parked, to);
+    };
+    std::optional<routing::Approach> best;
+    router.each_exit(fork, [&](auto edge, auto to, double) {
+        if (edge == path.edges[turn] || to == goal || !onward(edge, to)) return;
+        const bool preferred = saved && saved->edge == edge;
+        if (best && saved && best->route.edges[turn] == saved->edge) return;
+        auto tail = router.route(to, std::span(&goal, 1), onward);
+        if (!tail) return;
+        ProtectedRoute via{path.robot, path.key, path.map, path.version};
+        via.nodes.assign(path.nodes.begin(), path.nodes.begin() + turn + 1);
+        via.edges.assign(path.edges.begin(), path.edges.begin() + turn);
+        via.edges.push_back(edge);
+        via.nodes.insert(via.nodes.end(), tail->nodes.begin(), tail->nodes.end());
+        via.edges.insert(via.edges.end(), tail->edges.begin(), tail->edges.end());
+        const auto seconds = router.path_seconds(via.edges);
+        if (!preferred && best && best->route.seconds <= seconds) return;
+
+        // Проверяем габариты, чужие резервы, место ожидания и выезд соседей.
+        auto prefix = departure_prefix(graph, router, via, access, fleet, bases, limits, via.nodes.size());
+        if (!prefix) return;
+        best = routing::Approach{{std::move(via.nodes), std::move(via.edges), seconds}, prefix->edges.size()};
+    });
+    return best;
+}
+
 std::optional<routing::Route> service_departure_route(
     const Graph& graph, routing::Router& router, const ProtectedRoute& planned,
     std::optional<std::uint32_t> access, std::span<const TrafficOccupant> occupants,
@@ -125,6 +173,8 @@ std::optional<routing::Route> service_departure_route(
 
     if (!result.granted || result.released_nodes != nodes.size()) {
         if (!limits || !limits->can_wait || !allow_detour || result.detour) return {};
+        // У тупика все ветви начинаются одним ребром. Пока оно занято, искать другие пути рано.
+        if (access && result.free_nodes < 2) return {};
         if (auto direct = departure_prefix(graph, router, planned, access, occupants, projected,
                                            *limits, result.free_nodes)) return direct;
 
@@ -132,17 +182,26 @@ std::optional<routing::Route> service_departure_route(
         // выдать обычный планировщик после подтверждения следующего шага.
         auto alternative = FixedRouteGate{}.plan_extension(graph, occupants, projected, planned,
             limits->can_wait, &router, nullptr, false, &limits->window);
-        if (!alternative.granted || !alternative.detour) return {};
-        auto& via = *alternative.detour;
-        if (via.nodes.back() != goal || (access && (via.nodes.size() < 3 || via.nodes[1] != *access ||
-            std::ranges::contains(std::span(via.nodes).subspan(2), *access)))) return {};
-        auto branch = planned;
-        branch.nodes = std::move(via.nodes);
-        branch.edges = std::move(via.edges);
-        // Весь оставшийся маршрут остаётся в horizon. Для допуска годится
-        // только проверенная часть до остановки за общим въездом.
-        return departure_prefix(graph, router, branch, access, occupants, projected,
-                                *limits, alternative.released_nodes);
+        if (alternative.granted && alternative.detour) {
+            auto& via = *alternative.detour;
+            if (via.nodes.back() == goal && (!access || (via.nodes.size() >= 3 && via.nodes[1] == *access &&
+                !std::ranges::contains(std::span(via.nodes).subspan(2), *access)))) {
+                auto branch = planned;
+                branch.nodes = std::move(via.nodes);
+                branch.edges = std::move(via.edges);
+                if (auto safe = departure_prefix(graph, router, branch, access, occupants, projected,
+                                                  *limits, alternative.released_nodes)) return safe;
+            }
+        }
+        // Первый поворот может временно отдалять от цели. Для допуска
+        // оставляем только проверенный участок за общим въездом.
+        auto turn = service_turn(graph, router, planned, occupants, projected, *limits);
+        if (!turn) return {};
+        auto& [route, end] = *turn;
+        route.nodes.resize(end + 1);
+        route.edges.resize(end);
+        route.seconds = router.path_seconds(route.edges);
+        return std::move(route);
     }
     if (result.detour) return std::move(result.detour);
     return routing::Route{planned.nodes, planned.edges, router.path_seconds(planned.edges)};

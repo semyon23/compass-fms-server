@@ -159,6 +159,7 @@ private:
         traffic::GrantBlockWindow grant_block;
         traffic::BaseWait base_wait;
         work_point::ApproachArrival point_arrival;
+        std::optional<traffic::ServiceTurn> service_turn; // Выбор для следующего шага, без резерва.
         std::string stop_wait_reason;
         struct TransitWait {
             std::string base;
@@ -354,7 +355,10 @@ private:
     static bool reaches_step_end(const Plan& plan, std::size_t step, const traffic::ProtectedRoute& base,
                                  const fms::dispatch::v1::ExtendMissionRequest* extension = nullptr);
     bool stop_admitted(const Mission& mission, Plan& plan, std::size_t step,
-                       std::uint32_t position, bool finishes_step, bool log_denial = true);
+                       std::uint32_t position, bool finishes_step, bool log_denial = true,
+                       std::optional<traffic::ServiceTurn>* turn = nullptr);
+    std::vector<std::uint32_t> terminal_stops(
+        const Graph& graph, std::span<const traffic::TrafficOccupant> fleet) const;
     const fms::v1::RobotStatus* confirmed_boundary(const Mission& mission, const Plan& plan,
                                                   std::size_t step, const Graph& graph) const;
     void observe_point_arrival(const Mission& mission, Plan& plan, std::size_t step) const;

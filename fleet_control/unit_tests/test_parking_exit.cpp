@@ -473,3 +473,86 @@ TEST_CASE("A recovery grant checks the actual base, not its horizon",
     const auto shorten = [&](auto&) { return window(); };
     REQUIRE(admit_joint_grant(GrantKind::Extension, shorten, stop));
 }
+
+TEST_CASE("A visitor may leave by a different branch before the far lane clears",
+          "[service-turn][service-departure]") {
+    using namespace traffic;
+    // P — общая точка, J — единственный въезд. В X стоит следующий робот.
+    // На ветке J → S → B → G узел B пока занят третьим роботом.
+    enum : std::uint32_t { P, J, X, S, B, G, T };
+    Graph g{.map_id = "yard", .version = 1};
+    g.nodes = {{"P",0,-4},{"J",0,0},{"X",-4,0},{"S",4,0},{"B",8,0},{"G",-4,4},{"T",0,4}};
+    for (auto i = 0u; i < g.nodes.size(); ++i) g.node_index[g.nodes[i].id] = i;
+    g.edges = {{"PJ",P,J,4},{"JP",J,P,4},{"JX",J,X,4},{"XJ",X,J,4},{"XG",X,G,4},
+               {"JS",J,S,4},{"SJ",S,J,4},{"SB",S,B,4},{"BG",B,G,13},
+               {"JT",J,T,4,3.0},{"TB",T,B,9,3.0}};
+    std::vector<TrafficOccupant> fleet{{"first","yard","S",true,true,0.4},
+        {"next","yard","X",true,true,0.4},{"far","yard","B",true,true,0.4}};
+    std::map<std::string, ProtectedRoute> held{
+        {"first", {"first","job/0/s0","yard",1,{S},{}}},
+        {"next", {"next","peer/0/s0","yard",1,{X},{}}},
+        {"far", {"far","far/0/s0","yard",1,{B},{}}}};
+    const ProtectedRoute path{"first","job/0/s1","yard",1,{P,J,X,G},{0,2,4}};
+    const std::array queue{ParkingContinuation{X,P,true,"next"}};
+    std::vector<std::uint32_t> parked;
+    bool available = true, movable = true, expect = false;
+    SECTION("only the two clear edges can be released") { expect = true; }
+    SECTION("another request already needs the stop") { available = false; }
+    SECTION("a fixed step cannot change its route") { movable = false; }
+    SECTION("terminal parking cuts off the only onward route") { parked.push_back(B); }
+    SECTION("the branch is closed in the outgoing direction") { g.edges.erase(g.edges.begin() + 5); }
+    SECTION("the only way onward would return through the entrance") { g.edges.erase(g.edges.begin() + 7); }
+    SECTION("the body at the stop would block the next arrival") { g.nodes[S].x = 0.6; }
+
+    routing::Router router(g, 1);
+    const GrantWindow window(g, 1);
+    bool other = false;
+    const ServiceDepartureLimits limits{window, parked, queue, [&](auto n) {
+        return (available && n == S) || (other && n == T);
+    }};
+    const auto exit = service_departure_route(g, router, path, J, fleet, held, movable, &limits);
+    REQUIRE(exit.has_value() == expect);
+    if (!exit) return;
+    CHECK(exit->nodes == std::vector<std::uint32_t>{P,J,S});
+    CHECK(held.at("first").nodes == std::vector<std::uint32_t>{S});
+
+    // Новое подтверждение старта обязательно. Старый подъезд менять нельзя.
+    const ServiceTurn turn{path.key, exit->edges[1]};
+    auto recheck = [&] {
+        std::vector<ProtectedRoute> bases;
+        for (const auto& [id, base] : held) bases.push_back(base);
+        return service_turn(g, router, path, fleet, bases, limits, &turn);
+    };
+    CHECK_FALSE(recheck());
+    fleet[0].node = "P";
+    held.at("first") = {"first", path.key, "yard", 1, {P}, {}};
+    const auto checked = recheck();
+    REQUIRE(checked);
+    CHECK(checked->released_edges == 2);
+    CHECK(checked->route.nodes == std::vector<std::uint32_t>{P,J,S,B,G});
+
+    // Открылся более быстрый путь через T. Сохраняем согласованный S,
+    // пока он доступен. С новой помехой ищем другой безопасный выезд.
+    other = true;
+    const auto kept = recheck();
+    REQUIRE(kept);
+    CHECK(kept->route.nodes[2] == S);
+    available = false;
+    const auto changed = recheck();
+    REQUIRE(changed);
+    CHECK(changed->route.nodes[2] == T);
+    CHECK(changed->route.seconds < kept->route.seconds);
+    other = false;
+    available = true;
+
+    // Пока робот ехал в P, другой робот мог занять S или получить туда base.
+    fleet.push_back({"late","yard","S",true,false,0.4});
+    CHECK_FALSE(recheck());
+    fleet.pop_back();
+    available = false;
+    CHECK_FALSE(recheck());
+    available = true;
+    held.at("first").nodes.push_back(J);
+    held.at("first").edges.push_back(0);
+    CHECK_FALSE(recheck());
+}

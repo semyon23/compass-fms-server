@@ -39,6 +39,19 @@ struct ServiceDepartureLimits {
     std::function<bool(std::uint32_t)> can_wait;
 };
 
+// Направление следующего шага. Привязка к заказу не даёт разрешения ехать.
+struct ServiceTurn {
+    std::string key;
+    std::uint32_t edge;
+};
+
+// До въезда используем снимок после прибытия. При выезде — текущие base.
+// В обоих случаях остальная часть пути остаётся в horizon.
+std::optional<routing::Approach> service_turn(
+    const Graph& graph, routing::Router& router, const ProtectedRoute& path,
+    std::span<const TrafficOccupant> fleet, std::span<const ProtectedRoute> bases,
+    const ServiceDepartureLimits& limits, const ServiceTurn* saved = nullptr);
+
 // Проверка выезда на снимке, где сам робот уже прибыл в общую точку.
 // При заданных limits результатом может быть префикс до безопасной остановки.
 std::optional<routing::Route> service_departure_route(

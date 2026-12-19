@@ -78,6 +78,17 @@ std::optional<traffic::RequiredDeparture> MissionRunner::required_departure(
     return traffic::RequiredDeparture{key(step), std::move(route), detour, std::move(limits)};
 }
 
+std::vector<std::uint32_t> MissionRunner::terminal_stops(
+    const Graph& graph, std::span<const traffic::TrafficOccupant> fleet) const {
+    std::vector<std::uint32_t> parked;
+    for (const auto& o : fleet)
+        if (o.map == graph.map_id && o.stationary && !o.has_mission)
+            if (const auto node = graph.find_node(o.node)) parked.push_back(*node);
+    for (const auto& [id, r] : traffic_routes_)
+        if (r.map == graph.map_id && r.terminal_parking && !r.nodes.empty()) parked.push_back(r.nodes.back());
+    return parked;
+}
+
 bool MissionRunner::with_joint_exits(const Graph& graph, const std::string& robot,
     const std::function<bool(routing::Router&, std::span<const traffic::TrafficOccupant>,
                              std::span<const traffic::RequiredDeparture>)>& check,
@@ -106,12 +117,7 @@ bool MissionRunner::with_joint_exits(const Graph& graph, const std::string& robo
     auto* router = maps_.router(graph.map_id);
     if (!router) return false;
     const auto fleet = traffic_availability_->traffic_occupants();
-    std::vector<std::uint32_t> parked;
-    for (const auto& o : fleet)
-        if (o.map == graph.map_id && o.stationary && !o.has_mission)
-            if (const auto node = graph.find_node(o.node)) parked.push_back(*node);
-    for (const auto& [id, r] : traffic_routes_)
-        if (r.map == graph.map_id && r.terminal_parking && !r.nodes.empty()) parked.push_back(r.nodes.back());
+    const auto parked = terminal_stops(graph, fleet);
 
     // Ссылки на снимок действуют только до возврата из check.
     std::deque<DepartureProtection> storage;
@@ -144,17 +150,24 @@ bool MissionRunner::joint_ready(const Mission& mission, const ExtensionCommand& 
         r->second.map != mission.map_id || r->second.version != p->second.traffic_version) return false;
     const auto step = static_cast<std::size_t>(*mission.current_step);
     const bool end = reaches_step_end(p->second, step, r->second, &request);
-    if (!stop_admitted(mission, p->second, step, r->second.nodes.back(), end)) return false;
+    // Пробные границы не меняют план. Запоминаем выезд только для команды,
+    // которая прошла повторный допуск вместе с резервами соседей.
+    std::optional<traffic::ServiceTurn> turn;
+    if (!stop_admitted(mission, p->second, step, r->second.nodes.back(), end, true, &turn)) return false;
+    if (!command.protected_arrivals.empty()) {
+        const auto* graph = maps_.find(mission.map_id);
+        if (!graph || !with_joint_exits(*graph, mission.robot_id, [&](auto& router, auto fleet, auto exits) {
+                return traffic::joint_grant_clear(*graph, router, fleet, traffic_routes_, exits, command.protected_arrivals);
+            }, command.protected_arrivals)) return false;
+    }
     p->second.stop_wait_reason.clear();
-    if (command.protected_arrivals.empty()) return true;
-    const auto* graph = maps_.find(mission.map_id);
-    return graph && with_joint_exits(*graph, mission.robot_id, [&](auto& router, auto fleet, auto exits) {
-        return traffic::joint_grant_clear(*graph, router, fleet, traffic_routes_, exits, command.protected_arrivals);
-    }, command.protected_arrivals);
+    p->second.service_turn = std::move(turn);
+    return true;
 }
 
 bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_t step,
-                                  std::uint32_t position, bool finishes_step, bool log_denial) {
+                                  std::uint32_t position, bool finishes_step, bool log_denial,
+                                  std::optional<traffic::ServiceTurn>* turn) {
     const auto* graph = maps_.find(mission.map_id);
     auto* router = maps_.router(mission.map_id);
     if (!graph || !router || plan.traffic_version != graph->version ||
@@ -372,9 +385,13 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
         DepartureProtection protection;
         std::optional<traffic::TrafficPassages> passages;
         const auto exit = required_departure(*graph, mission, plan, step, active, parked, protection, passages);
-        if (!exit || exit->next.nodes.front() != position ||
-            !traffic::service_departure_route(*graph, *router, exit->next, access, occupants, traffic_routes_,
-                                              exit->allow_detour, &exit->limits)) return unavailable();
+        if (!exit || exit->next.nodes.front() != position) return unavailable();
+        const auto path = traffic::service_departure_route(*graph, *router, exit->next, access, occupants,
+                                                          traffic_routes_, exit->allow_detour, &exit->limits);
+        if (!path) return unavailable();
+        // В тупике первое ребро общее. Направление задаёт поворот за ним.
+        if (turn && exit->allow_detour)
+            *turn = traffic::ServiceTurn{exit->next.key, path->edges.at(access ? 1 : 0)};
     }
     if (const auto blocked = traffic::parking_blocks_exit(*router, position, parked, continuations)) {
         const auto& continuation = continuations[*blocked];
