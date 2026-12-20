@@ -358,9 +358,10 @@ private:
     static std::size_t next_moving_step(const Plan& plan, std::size_t step);
     static bool reaches_step_end(const Plan& plan, std::size_t step, const traffic::ProtectedRoute& base,
                                  const fms::dispatch::v1::ExtendMissionRequest* extension = nullptr);
+    enum class PointCheck { Normal, Rolling };
     bool stop_admitted(const Mission& mission, Plan& plan, std::size_t step,
                        std::uint32_t position, bool finishes_step, bool log_denial = true,
-                       std::optional<traffic::ServiceTurn>* turn = nullptr);
+                       std::optional<traffic::ServiceTurn>* turn = nullptr, PointCheck check = PointCheck::Normal);
     std::vector<std::uint32_t> terminal_stops(
         const Graph& graph, std::span<const traffic::TrafficOccupant> fleet) const;
     const fms::v1::RobotStatus* confirmed_boundary(const Mission& mission, const Plan& plan,
@@ -369,7 +370,10 @@ private:
     work_point::QueuePosition point_queue_position(const Mission& mission, std::size_t step) const;
     work_point::QueueChoice point_queue(const Mission& mission, std::size_t step,
                                         std::span<Mission* const> active) const;
-    bool point_entry(const Mission& mission, const Plan& plan, std::size_t step, bool issued);
+    bool rolling_point_entry(const Graph& graph, const Mission& mission, std::size_t step,
+                             std::span<Mission* const> active) const;
+    bool point_entry(const Mission& mission, const Plan& plan, std::size_t step, bool issued,
+                     PointCheck check = PointCheck::Normal);
     struct DepartureProtection {
         std::vector<std::uint32_t> goals;
         std::vector<traffic::ParkingContinuation> exits;

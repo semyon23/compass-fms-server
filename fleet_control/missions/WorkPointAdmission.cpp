@@ -131,13 +131,69 @@ work_point::QueueChoice MissionRunner::point_queue(const Mission& mission, std::
         [this](const Mission& peer, std::size_t peer_step) { return point_queue_position(peer, peer_step); });
 }
 
-bool MissionRunner::point_entry(const Mission& mission, const Plan& plan, std::size_t step, bool issued) {
+bool MissionRunner::rolling_point_entry(const Graph& graph, const Mission& mission, std::size_t step,
+                                        std::span<Mission* const> active) const {
+    const auto* planner = maps_.timed_detour(graph.map_id);
+    if (!planner || !traffic_ready()) return false;
+    // У каждого участника сверяем State, план и резерв одной попытки.
+    const auto approach = [&](const Mission& m, std::size_t s) -> std::optional<work_point::EntryPath> {
+        const auto p = plans_.find(m.id);
+        const auto r = traffic_routes_.find(m.robot_id);
+        if (m.state != "RUNNING" || !m.current_step || *m.current_step != s ||
+            p == plans_.end() || r == traffic_routes_.end() || extensions_.contains(m.id)) return {};
+        const auto& plan = p->second;
+        const auto& base = r->second;
+        if (plan.status_instance != mission_stream_instance_ || plan.traffic_version != graph.version ||
+            base.map != graph.map_id || base.version != graph.version || base.reached >= base.nodes.size() ||
+            base.key != std::format("{}/{}/s{}", m.id, journal_attempt(m.id), s) ||
+            s >= plan.progress.size() || s >= plan.routes.size()) return {};
+        const auto& progress = plan.progress[s];
+        const auto& route = plan.routes[s];
+        const auto* state = traffic_availability_->live_status(m.robot_id, mission_stream_instance_);
+        if (!state || progress.last_node_index() != base.reached || progress.released_nodes() != base.nodes.size() ||
+            progress.total_nodes() != route.size() || base.nodes.size() >= route.size() ||
+            progress.revision() != progress.confirmed_revision() || !progress.update_rejected().empty() ||
+            !recovery_assessment::matches_move(*state, m.id, s, progress)) return {};
+        for (auto i = base.reached; i < base.nodes.size(); ++i)
+            if (base.nodes[i] >= graph.nodes.size() || graph.nodes[base.nodes[i]].id != route[i]) return {};
+        if (&m == &mission && !ready_to_cross(m, plan, s, graph, base)) return {};
+        return work_point::EntryPath{std::span(route).subspan(base.reached),
+                                     base.nodes.size() - base.reached, state->driving()};
+    };
+    const auto lead = approach(mission, step);
+    if (!lead || lead->released != 2 || !lead->driving) return false;
+    std::vector<work_point::EntryPath> peers;
+    std::vector<Mission*> others;
+    for (auto* peer : active) {
+        if (peer == &mission || peer->map_id != graph.map_id || peer->state == "QUEUED" || is_next(peer->id)) continue;
+        if (!plans_.contains(peer->id)) return false;
+        if (!work_point::same_move_queue(mission, step, *peer)) {
+            others.push_back(peer);
+            continue;
+        }
+        const auto s = *work_point::current_stop(*peer);
+        const auto entry = approach(*peer, s);
+        if (!entry || point_queue_position(*peer, s).arrived_at) return false;
+        peers.push_back(*entry);
+    }
+    // Заявки вне очереди сохраняют силу, включая неподтверждённые замены пути.
+    std::optional<traffic::TrafficPassages> outside;
+    return work_point::rolling_entry(graph, planner->grant_window, *lead, peers, [&](auto node) {
+        if (!outside) outside.emplace(traffic_passages(others));
+        return outside->can_wait(graph.map_id, node, mission.robot_id);
+    });
+}
+
+bool MissionRunner::point_entry(const Mission& mission, const Plan& plan, std::size_t step, bool issued,
+                                PointCheck check) {
     const auto* graph = maps_.find(mission.map_id);
     if (!graph) return false;
     if (!issued && work_point::move_only(mission)) {
-        const auto queue = point_queue(mission, step, missions_.active());
-        // При конкуренции выдаём общий въезд от подтверждённой границы base.
-        if (!queue.allows_entry(mission, queue.contested && confirmed_boundary(mission, plan, step, *graph)))
+        const auto active = missions_.active();
+        const auto queue = point_queue(mission, step, active);
+        // Запись о прибытии создаёт только подтверждённая остановка.
+        if (!queue.allows_entry(mission, queue.contested && confirmed_boundary(mission, plan, step, *graph)) &&
+            (check != PointCheck::Rolling || !rolling_point_entry(*graph, mission, step, active)))
             return false;
     }
     // Dispatch запускает следующие действия на том же месте сам.

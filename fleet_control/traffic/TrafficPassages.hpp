@@ -56,6 +56,16 @@ public:
         // к одному попутному невыданному проезду. Любое отличие снимает признак.
         if (claims.owners.front().robot.empty()) claims.common_tail = direction;
         if (part != Part::UnreleasedTail || direction != claims.common_tail) claims.common_tail = {};
+        // Учитываем всю очередь до ограничения списка владельцев.
+        // За перекрёстком попутные роботы могут свернуть в разные стороны.
+        if (part == Part::Retained) {
+            if (!claims.held_by.empty() && claims.held_by != robot) claims.mixed_entry = true;
+            claims.held_by = robot;
+        } else {
+            if (direction.from.empty() || direction.to.empty() || direction.from == direction.to ||
+                (!claims.entry.empty() && claims.entry != direction.from)) claims.mixed_entry = true;
+            claims.entry = direction.from;
+        }
         if (claims.has_third_robot) return;
 
         for (auto& owner : claims.owners) {
@@ -100,6 +110,15 @@ public:
         });
     }
 
+    // Только для проезда. На подходе ждём резерв лидера, дальше — только horizon.
+    bool only_followers(std::string_view map, std::string_view node, std::string_view from,
+                        std::string_view expected_holder) const {
+        const auto it = claims_.find({map, node});
+        if (it == claims_.end() || from.empty()) return false;
+        const auto& c = it->second;
+        return !c.mixed_entry && c.held_by == expected_holder && c.entry == from;
+    }
+
     // Для раннего проезда нужно знать каждого претендента на узел.
     // Если список переполнен, обычная очередь сохраняет право выбора.
     std::optional<std::array<std::string_view, 2>> other_owners(
@@ -125,6 +144,8 @@ private:
         // При трёх владельцах всегда останется чужая заявка на этот узел.
         std::array<Owner, 2> owners{};
         Direction common_tail{};
+        std::string_view held_by, entry;
+        bool mixed_entry = false;
         bool has_third_robot = false;
     };
 

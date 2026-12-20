@@ -167,7 +167,7 @@ bool MissionRunner::joint_ready(const Mission& mission, const ExtensionCommand& 
 
 bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_t step,
                                   std::uint32_t position, bool finishes_step, bool log_denial,
-                                  std::optional<traffic::ServiceTurn>* turn) {
+                                  std::optional<traffic::ServiceTurn>* turn, PointCheck check) {
     const auto* graph = maps_.find(mission.map_id);
     auto* router = maps_.router(mission.map_id);
     if (!graph || !router || plan.traffic_version != graph->version ||
@@ -190,7 +190,7 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
     const bool issued = own_base != traffic_routes_.end() &&
         own_base->second.key == std::format("{}/{}/s{}", mission.id, journal_attempt(mission.id), step) &&
         reaches_step_end(plan, step, own_base->second, own_command) && own_base->second.nodes.back() == position;
-    if (finishes_step && !point_entry(mission, plan, step, issued)) {
+    if (finishes_step && !point_entry(mission, plan, step, issued, check)) {
         return deny(std::format("point {} waits for its turn or confirmed unloading", graph->nodes[position].id), "point_queue");
     }
 

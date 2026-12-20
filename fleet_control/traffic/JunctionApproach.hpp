@@ -43,8 +43,7 @@ inline bool junction_access_clear(
     });
 }
 
-// Продлеваем только до X. State подтверждает выезд лидера из Y.
-// Его резерв на Y и следующем ребре остаётся в силе.
+// P → X → Y → Z. В base добавляем только X. Резерв соседа на Y сохраняем.
 inline std::optional<ProtectedRoute> junction_approach(
     const Graph& graph, const GrantWindow& window, const TrafficPassages& claims,
     std::span<const TrafficOccupant> fleet, std::span<const ProtectedRoute> held,
@@ -66,12 +65,28 @@ inline std::optional<ProtectedRoute> junction_approach(
         !std::ranges::equal(base->nodes, std::span(wanted.nodes).first(n)) ||
         !std::ranges::equal(base->edges, std::span(wanted.edges).first(n - 1))) return {};
     const auto stop = wanted.nodes[n], crossing = wanted.nodes[n + 1];
-    if (lead->nodes[lead->reached] != crossing || lead->nodes[lead->reached + 1] != wanted.nodes[n + 2] ||
-        !junction_access_clear(graph, window, claims, fleet, held, *base, stop, crossing)) return {};
+    if (!junction_access_clear(graph, window, claims, fleet, held, *base, stop, crossing)) return {};
 
     const auto state = timing.observe(*lead);
-    if (!state.fresh || !state.moving_order || state.moving_order->map_version != graph.version ||
+    if (!state.moving_order || state.moving_order->map_version != graph.version ||
         !state.confirmed_exit_edges || state.confirmed_exit_edges > lead->edges.size() - lead->reached) return {};
+
+    // Учитываем только рёбра, которые сосед подтвердил в State.
+    const auto tail = std::span(lead->nodes).subspan(lead->reached);
+    const auto confirmed = tail.first(state.confirmed_exit_edges + 1);
+    const auto at = std::ranges::find(confirmed, crossing);
+    if (at == confirmed.end() || at + 1 == confirmed.end()) return {};
+
+    if (at[1] == wanted.nodes[n + 2]) {
+        // Общий выезд Y → Z. Сохраняем прежнее требование к свежести State.
+        if (at != confirmed.begin() || !state.fresh) return {};
+    } else {
+        // Сосед подтвердил другой выезд. X должен оставаться доступным,
+        // даже если сосед остановится до Y. Время проезда не прогнозируем.
+        if (gate.block != GateResult::Block::Node || !gate.granted || gate.released_nodes != n + 1 ||
+            at[1] == stop || std::ranges::count(tail, crossing) != 1 ||
+            !claims.can_wait(base->map, graph.nodes[stop].id, base->robot)) return {};
+    }
 
     // Проверяем реальные габариты, рёбра и резервы, включая выезд лидера.
     auto next = *base;

@@ -534,6 +534,63 @@ TEST_CASE("A crossing needs an exit before the next independent junction", "[jun
     CHECK(cluster.junction_end(p.first(2), p.subspan(1), 3, true, yes) == 0);
 }
 
+TEST_CASE("A rolling leader may cross before its followers turn away",
+          "[rolling-followers][rolling-junction]") {
+    // Лидеру выдано A–P. Попутные роботы свернут в X или Y. Выход Q нужен лидеру.
+    Graph g;
+    g.nodes = {{"A"}, {"P"}, {"X"}, {"Y"}, {"Q"}, {"B"}, {"C"}, {"S"}};
+    g.edges = {{"AP",0,1,1}, {"PX",1,2,1}, {"XY",2,3,1}, {"YQ",3,4,1},
+               {"BA",5,0,1}, {"CA",6,0,1}, {"XS",2,7,1}, {"YS",3,7,1}, {"SX",7,2,1}};
+    const GrantWindow window(g, 1);
+    constexpr std::array base{0U, 1U};
+    constexpr std::array path{1U, 2U, 3U, 4U};
+    const std::vector<std::vector<std::string>> lead{{"A","P","X","Y","Q"}};
+    const std::vector<std::vector<std::string>> left{{"B","A","P","X","S"}};
+    const std::vector<std::vector<std::string>> right{{"C","A","P","X","Y","S"}};
+    TrafficPassages claims;
+    using Part = TrafficPassages::Part;
+    claims.add_active_step("m", "back", left, {0,0,1,true});
+    claims.add_active_step("m", "front", lead, {0,0,2,true});
+    claims.add_active_step("m", "last", right, {0,0,1,true});
+    const auto free = [&](auto i) { return claims.can_wait("m", g.nodes[path[i]].id, "front"); };
+    const auto followers = [&](auto i) {
+        return claims.only_followers("m", g.nodes[path[i]].id,
+            g.nodes[i ? path[i - 1] : base.front()].id, i ? "" : "front");
+    };
+    const auto grant = [&](std::size_t clear = 3, int opposing = -1, bool park = true) {
+        return window.rolling_junction_end(base, path, clear,
+            [&](auto i) { return park && i == 3; }, free,
+            [&](auto i) { return static_cast<int>(i) == opposing; }, followers);
+    };
+    REQUIRE_FALSE(free(0));
+    REQUIRE_FALSE(free(1));
+    REQUIRE(grant() == 3);
+    SECTION("protect the exit and all opposing edges") {
+        CHECK(grant(2) == 0);
+        CHECK(grant(3, -1, false) == 0);
+        for (int i = 0; i < 3; ++i) CHECK(grant(3, i) == 0);
+        // На выходе даже попутная заявка требует обычной очереди.
+        claims.add("m", "Q", "peer", Part::UnreleasedTail, {"Y","S"});
+        CHECK(grant() == 0);
+    }
+    SECTION("a late conflicting claim cannot disappear in a long queue") {
+        // Боковой въезд, разворот, конец шага или неподтверждённое направление.
+        const auto [from, to] = GENERATE(table<std::string_view, std::string_view>({
+            {"S","Y"}, {"P","P"}, {"P",""}, {"",""}}));
+        claims.add("m", "X", "peer", Part::UnreleasedTail, {from, to});
+        CHECK(grant() == 0);
+    }
+    SECTION("another base takes precedence") {
+        claims.add("m", GENERATE("P", "X", "Y"), "peer", Part::Retained);
+        CHECK(grant() == 0);
+    }
+    SECTION("a following claim never authorizes a partial crossing") {
+        // Встречный ждёт на Y–Q. Проезд до X оставит лидера на пути очереди.
+        CHECK(window.rolling_junction_end(base, path, 3, [](auto i) { return i == 1; },
+            free, [](auto i) { return i == 2; }, followers) == 0);
+    }
+}
+
 TEST_CASE("The last edge of base can roll into an uncontested junction", "[rolling-junction]") {
     Graph g;
     g.nodes = {{"A"}, {"P"}, {"X"}, {"Q"}, {"Y"}, {"D"}, {"B"}, {"C"}, {"E"}};

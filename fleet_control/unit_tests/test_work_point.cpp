@@ -112,6 +112,65 @@ TEST_CASE("A later mission can reach a shared point first", "[work-point][work-p
     CHECK_FALSE(work_point::first_move(early, 0, active, position).contested);
 }
 
+TEST_CASE("Only the lone moving leader can enter a shared goal early",
+          "[work-point][rolling-point]") {
+    // У лидера A–P в base. Сосед едет B–C–D к тому же въезду X.
+    Graph g;
+    g.nodes = {{"A"}, {"P"}, {"X"}, {"Q"}, {"B"}, {"C"}, {"D"}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    g.edges = {{"AP",0,1,1}, {"PX",1,2,1}, {"XQ",2,3,1},
+               {"BC",4,5,1}, {"CD",5,6,1}, {"DX",6,2,1}};
+    const traffic::GrantWindow window(g, 1);
+    const std::vector<std::string> own{"A","P","X","Q"}, other{"B","C","D","X","Q"};
+    work_point::EntryPath lead{own, 2, true};
+    std::vector<work_point::EntryPath> peers{{other, 3, true}};
+    std::string_view blocked;
+    const auto allowed = [&] {
+        return work_point::rolling_entry(g, window, lead, peers,
+            [&](auto node) { return node != blocked; });
+    };
+    REQUIRE(allowed());
+    SECTION("one near peer restores normal arrival order") {
+        // Третий робот уже на последнем ребре перед въездом.
+        peers.push_back({std::span(other).subspan(1), 2, true});
+        CHECK_FALSE(allowed());
+        peers.back() = {std::span(other).subspan(2), 1, false};
+        CHECK_FALSE(allowed());
+    }
+    SECTION("keep issued entry and incomplete state protected") {
+        // Между расчётом и записью сосед получил X. Цель Q пока свободна.
+        peers.front().released = other.size() - 1;
+        CHECK_FALSE(allowed());
+        peers.front().released = other.size();
+        CHECK_FALSE(allowed());
+        peers.front().released = 0;
+        CHECK_FALSE(allowed());
+        peers.clear();
+        CHECK_FALSE(allowed());
+    }
+    SECTION("do not merge two different physical destinations") {
+        const std::vector<std::string> alternative{"B","C","D","X","P"};
+        peers.front() = {alternative, 1, false};
+        CHECK_FALSE(allowed());
+    }
+    SECTION("wait for a matching approach") {
+        lead.driving = false;
+        CHECK_FALSE(allowed());
+        lead = {own, 3, true};
+        CHECK_FALSE(allowed());
+    }
+    SECTION("do not ignore another route or an earlier crossing") {
+        for (auto node : {"P","X","Q"}) {
+            blocked = node;
+            CHECK_FALSE(allowed());
+        }
+        blocked = {};
+        const std::vector<std::string> crossing{"P","B","C","D","X","Q"};
+        peers.front() = {crossing, 1, false};
+        CHECK_FALSE(allowed());
+    }
+}
+
 TEST_CASE("An arrival belongs to a final approach and one confirmed attempt", "[work-point][work-point-arrival]") {
     Graph graph;
     graph.nodes = {{"far"}, {"first-junction"}, {"wait"}, {"entrance"}, {"goal"}, {"side-a"}, {"side-b"}};

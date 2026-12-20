@@ -132,7 +132,8 @@ std::size_t GrantWindow::rolling_junction_end(std::span<const std::uint32_t> iss
     std::span<const std::uint32_t> path, std::size_t clear,
     const std::function<bool(std::size_t)>& safe_stop,
     const std::function<bool(std::size_t)>& uncontested,
-    const std::function<bool(std::size_t)>& opposing_edge) const {
+    const std::function<bool(std::size_t)>& opposing_edge,
+    const std::function<bool(std::size_t)>& only_followers) const {
     if (issued.size() < 2 || path.size() < 2 || !is_junction(issued.front()) ||
         !is_junction(path[1])) return 0;
     // В действующей base остаётся одно пересечение, подтверждённое State.
@@ -151,8 +152,17 @@ std::size_t GrantWindow::rolling_junction_end(std::span<const std::uint32_t> iss
             !opposing_edge(2) || opposing_edge(0) || opposing_edge(1)) return 0;
         return uncontested(0) && uncontested(1) && safe_stop(1) ? 1 : 0;
     }
-    for (std::size_t i = 0; i <= *end; ++i)
-        if (!uncontested(i)) return 0;
+    // Попутная очередь начинается на уже выданном подходе. После расхождения
+    // маршрутов новая заявка означает отдельный конфликт. Выход нужен свободный.
+    bool common = true;
+    for (std::size_t i = 0; i <= *end; ++i) {
+        if (i && opposing_edge && opposing_edge(i - 1)) return 0;
+        if (uncontested(i)) {
+            common = false;
+        } else if (!common || i == *end || !opposing_edge || !only_followers || !only_followers(i)) {
+            return 0;
+        }
+    }
     return *end;
 }
 

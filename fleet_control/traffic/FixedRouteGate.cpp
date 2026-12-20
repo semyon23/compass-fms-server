@@ -1441,8 +1441,12 @@ GateResult FixedRouteGate::check_impl(
                             if (queue) comparison += std::format(" (opposing queue ~{:.2f}s)", queue->delay / 1'000.0);
                             if (orders) comparison += std::format(" (exit order direct/queue/detour {} / {} / {} ms)",
                                 orders->direct_first.finish, orders->queue_first.finish, orders->detour.finish);
+                            // Для подъезда важно, что занято за свободной частью пути.
+                            // Сохраняем тип конфликта и после сравнения с объездом.
                             if (i > old_size && !extended)
-                                return GateResult{true, std::move(comparison), i, {}, {}, blocker, free_nodes};
+                                return GateResult{.granted = true, .reason = std::move(comparison),
+                                    .released_nodes = i, .blocking_robot = blocker,
+                                    .free_nodes = free_nodes, .block = conflict};
                             // Смена узла или ревизии соседа не даёт нового срока.
                             const auto deadline = keep_deadline ? wait->until : clearance ? clearance->until :
                                 timing->tick + std::chrono::milliseconds(static_cast<Time>(budget_ms));

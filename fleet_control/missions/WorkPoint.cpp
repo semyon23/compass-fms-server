@@ -142,6 +142,40 @@ bool final_approach(const Graph& graph, const traffic::GrantWindow& window,
     return true;
 }
 
+bool rolling_entry(const Graph& graph, const traffic::GrantWindow& window,
+                   EntryPath lead, std::span<const EntryPath> peers,
+                   const std::function<bool(std::string_view)>& free) {
+    // От State осталось одно выданное ребро A–P. Дальше нужен весь
+    // проезд P–X–...–Q до первой точки за блоком перекрёстков.
+    if (!lead.driving || lead.released != 2 || peers.empty() || lead.nodes.size() < 4 ||
+        lead.nodes.size() - 2 > traffic::GrantWindow::intersection_lookahead) return false;
+    const auto path = lead.nodes.subspan(1);
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const auto node = graph.find_node(path[i]);
+        const bool inside = i > 0 && i + 1 < path.size();
+        if (!node || window.is_junction(*node) != inside ||
+            std::ranges::contains(lead.nodes.first(i + 1), path[i])) return false;
+    }
+
+    for (const auto& peer : peers) {
+        const auto route = peer.nodes;
+        // Сосед уже получил въезд, подошёл или едет по последнему ребру
+        // к своему подходу. Оставляем обычную очередь по времени прибытия.
+        if (!peer.released || peer.released >= route.size() || route.back() != path.back() ||
+            final_approach(graph, window, route) ||
+            (peer.released > 1 && final_approach(graph, window, route.subspan(1)))) return false;
+
+        // Совпадать может только непрерывный конец маршрута в horizon.
+        auto prefix = route.size();
+        for (auto i = path.size(); i && prefix && path[i - 1] == route[prefix - 1]; --i) --prefix;
+        if (prefix < peer.released) return false;
+        for (const auto& id : route.first(prefix))
+            if (!graph.find_node(id) || std::ranges::contains(path, id)) return false;
+    }
+    // Остальные заявки проверяем только после проверки всей очереди к цели.
+    return std::ranges::all_of(path, free);
+}
+
 bool already_served(const Mission& waiting, std::size_t step, const Visit* visit,
                     std::span<Mission* const> active) {
     if (!visit || visit->map != waiting.map_id || visit->node != waiting.steps.at(step).node_id) return false;

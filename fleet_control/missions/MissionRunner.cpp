@@ -1621,7 +1621,11 @@ bool MissionRunner::queue_extension(
     auto guards = traffic::admit_joint_grant(decision.kind, fit_exits, check_window);
     if (!guards) return false;
     const bool finishes_step = reaches_step_end(plan->second, step, reserved, &request);
-    if (!stop_admitted(*mission, plan->second, step, reserved.nodes.back(), finishes_step)) return false;
+    // Перед записью повторно проверяем очередь и выезд на текущих резервах.
+    const auto check = rolling_junction && decision.kind == traffic::GrantKind::Extension &&
+        !request.has_replace_tail() ? PointCheck::Rolling : PointCheck::Normal;
+    if (!stop_admitted(*mission, plan->second, step, reserved.nodes.back(), finishes_step,
+                       true, nullptr, check)) return false;
     reserved.terminal_parking = finishes_step &&
         next_moving_step(plan->second, step) == plan->second.routes.size();
 
@@ -3481,7 +3485,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     }
                 }
 
-                // Лидер выезжает из Y. До X свободно ровно одно ребро.
+                // Сосед подтвердил путь через Y. До X свободно ровно одно ребро.
                 // Участок X → Y остаётся в horizon до следующей проверки.
                 if (at_boundary && progress.waiting_for_release() && !stage_first_base && !entry_group &&
                     !wait_for_step_confirmation && !mission->transit_yield && mission->yield_from.empty() &&
@@ -3639,15 +3643,33 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const bool rolling_candidate = boundary == 0 && at_entry && issued.size() > 1 && !group &&
                     !detour && !allowed.first_approach && ready_to_cross(*mission, plan, step, *graph, current);
                 if (rolling_candidate) {
-                    // Движение по выданному подходу подтверждено текущим State.
-                    // При чужой заявке на этот проезд оставляем обычную очередность.
+                    // State подтверждает движение к концу base. Сверяем въезд
+                    // попутных роботов на подходе и на каждом общем узле.
+                    const auto followers = [&](std::size_t i) {
+                        const auto from = i ? next_nodes[i - 1] : issued[issued.size() - 2];
+                        const auto holder = i ? std::string_view{} : std::string_view{mission->robot_id};
+                        const bool ok = passages && passages->only_followers(mission->map_id,
+                            graph->nodes[next_nodes[i]].id, graph->nodes[from].id, holder);
+                        capture.observe([&](json& f) { f["rolling_followers"][std::to_string(i)] = ok; });
+                        return ok;
+                    };
                     const auto end = window.rolling_junction_end(issued, next_nodes, clear, safe_stop,
-                        [&](std::size_t i) {
-                            return can_wait(next_nodes[i]) && (i == 0 || !opposite(i - 1).shared);
-                        }, [&](std::size_t i) { return opposite(i).shared; });
+                        [&](auto i) { return can_wait(next_nodes[i]); },
+                        [&](auto i) { return opposite(i).shared; }, followers);
                     if (end) {
                         boundary = end;
                         rolling_junction = true;
+                    } else if (issued.size() == 2 && clear == next_edges.size() &&
+                               first_denied_stop == clear && work_point::move_only(*mission) &&
+                               std::ranges::none_of(std::views::iota(std::size_t{0}, clear),
+                                   [&](auto i) { return opposite(i).shared; }) &&
+                               stop_admitted(*mission, plan, step, next_nodes.back(), true,
+                                             false, nullptr, PointCheck::Rolling)) {
+                        // Разрешаем только весь въезд. Частичная выдача оставит
+                        // лидера внутри перекрёстка перед общей целью.
+                        boundary = clear;
+                        rolling_junction = true;
+                        capture.observe([](json& f) { f["rolling_point"] = true; });
                     }
                 }
                 if (!group_exit && boundary == 0 && (at_entry || (group && !group->first)) &&

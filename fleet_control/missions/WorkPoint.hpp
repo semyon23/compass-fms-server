@@ -68,6 +68,17 @@ bool can_assign_move(const Mission& mission, std::span<Mission* const> active);
 bool final_approach(const Graph& graph, const traffic::GrantWindow& window,
                     std::span<const std::string> tail);
 
+// Узлы от последнего подтверждённого State. В released входит текущий узел.
+struct EntryPath {
+    std::span<const std::string> nodes;
+    std::size_t released;
+    bool driving;
+};
+
+bool rolling_entry(const Graph& graph, const traffic::GrantWindow& window,
+                   EntryPath lead, std::span<const EntryPath> peers,
+                   const std::function<bool(std::string_view)>& free);
+
 // Одна остановка обслуживает одну заявку из уже ожидавшей очереди.
 bool already_served(const Mission& waiting, std::size_t step, const Visit* visit,
                     std::span<Mission* const> active = {});
