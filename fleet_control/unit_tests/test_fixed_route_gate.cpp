@@ -2701,3 +2701,49 @@ TEST_CASE("A blocked stop between junctions needs the first open exit", "[pocket
     // Если K закрыт, нельзя проехать K → J и выбрать дальнюю остановку за петлёй.
     CHECK_FALSE(window.through_passage(path, 7, none, [](auto i) { return i == 6; }));
 }
+
+TEST_CASE("Changing a clear tail must justify the extra return along base",
+          "[return-cost][remaining-detour]") {
+    Graph g;
+    g.map_id = "test";
+    g.version = 1;
+    g.nodes = {{"A"}, {"B"}, {"C"}, {"D"}, {"G"}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    // A → B → C пройдено. Назад C → B занимает 2 с, B → A ещё 5 с.
+    // Скорость обратного ребра отличается от скорости на пути сюда.
+    g.edges = {{"AB", 0, 1, 2.5}, {"BC", 1, 2, 2}, {"CB", 2, 1, 2},
+               {"BA", 1, 0, 2.5, 0.5}, {"AG", 0, 4, 1}, {"CD", 2, 3, 5},
+               {"DG", 3, 4, 7}, {"BD", 1, 3, 2}};
+    const ProtectedRoute base{"R", "R/s0", "test", 1, {0, 1, 2}, {0, 1}, 2};
+    auto wanted = base;
+    wanted.nodes.insert(wanted.nodes.end(), {3, 4});
+    wanted.edges.insert(wanted.edges.end(), {5, 6});
+    std::vector<TrafficOccupant> fleet{{"R", "test", "C", true, true}};
+    bool change = false;
+    SECTION("saving four seconds does not justify seven seconds back") {}
+    SECTION("equal saving keeps the current path") { g.edges[5].cost = 3; }
+    SECTION("a larger gain pays for the return") { g.edges[5].cost = 4; change = true; }
+    SECTION("both routes already go back to B") {
+        wanted.nodes.insert(wanted.nodes.begin() + 3, 1);
+        wanted.edges[2] = 7;
+        wanted.edges.insert(wanted.edges.begin() + 2, 2);
+        // Пять секунд до A. Общие C → B не входят в порог.
+        SECTION("three seconds saved") {}
+        SECTION("six seconds saved") { g.edges[7].cost = 3; change = true; }
+    }
+    SECTION("the only free route remains available") {
+        fleet.push_back({"S", "test", "D", true, false});
+        change = true;
+    }
+    routing::Router router(g, 1.0);
+    const auto result = FixedRouteGate{}.plan_extension(g, fleet, std::span(&base, 1), wanted,
+        [](auto) { return true; }, &router, nullptr, false, nullptr, false, {}, true);
+    REQUIRE(result.granted);
+    REQUIRE(result.detour.has_value() == change);
+    if (change) {
+        CHECK(result.detour->nodes == std::vector<std::uint32_t>{2, 1, 0, 4});
+        CHECK(result.detour->seconds == 8.0); // Обратные рёбра уже входят в расчёт.
+    } else {
+        CHECK(result.released_nodes == wanted.nodes.size());
+    }
+}

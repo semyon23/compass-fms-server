@@ -1140,9 +1140,15 @@ GateResult FixedRouteGate::check_impl(
                             return exit && (*exit > DetourTiming::max_exit_wait || keep_limit) &&
                                 waiting_leaves_exit(owner, confirmed);
                         };
+                        // Смена владельца у самого въезда требует проверки нового выезда.
+                        // Обычное ожидание старта здесь потеряло бы общий срок.
+                        const bool handover = exit_wait && wait->continuation_deadline && !wait->blocker_order && !wait->queue &&
+                            issued_queue.members.empty() && blocker != wait->blocker && node_blocked &&
+                            !lane_blocked && free_nodes == old_size && reverses_at_boundary(*detour) &&
+                            saving(*detour) > DetourTiming::max_exit_wait;
                         const auto review_before_reversing = [&](const routing::Route& route) -> std::optional<GateResult> {
-                            if (queued_owner || clearance || expired || (wait && wait->review) || !reverses_at_boundary(route) ||
-                                held_by_blocker == by_robot.end() ||
+                            if (handover || queued_owner || clearance || expired || (wait && wait->review) ||
+                                !reverses_at_boundary(route) || held_by_blocker == by_robot.end() ||
                                 (lane_blocked && node_blocked && lane_owner != node_owner)) return std::nullopt;
                             const auto& owner = *held_by_blocker->second;
                             const auto state = timing->observe(owner);
@@ -1186,10 +1192,18 @@ GateResult FixedRouteGate::check_impl(
                             if (opposed(path) && !opposed(detour->nodes)) return std::nullopt;
                             if (wait->review && wait->review->awaiting_extension) {
                                 // Окно уже начали. Повторы и новый узел не продлевают его.
-                                if (!wait->blocker_order && owner.reached == wait->blocker_reached &&
-                                    timing->tick < wait->review->until && !timing->observe(owner).moving_order)
-                                    return wait_here(*wait);
-                                return std::nullopt;
+                                if (wait->blocker_order || owner.reached != wait->blocker_reached ||
+                                    timing->tick >= wait->review->until) return std::nullopt;
+                                const auto state = timing->observe(owner);
+                                if (state.moving_order) return std::nullopt;
+                                if (state.boundary_state_ms && owner.nodes[owner.reached] == node) return wait_here(*wait);
+                                // До начала движения выезд должен оставаться подтверждённым.
+                                const auto left = std::chrono::ceil<std::chrono::milliseconds>(wait->until - timing->tick);
+                                if (!state.departure_state_ms || opposed(path) ||
+                                    !confirmed_exit_time(owner, resources, edge, node, timing->planner.grant_window,
+                                                         state.confirmed_exit_edges, left.count(), false) ||
+                                    !waiting_leaves_exit(owner, state.confirmed_exit_edges)) return std::nullopt;
+                                return wait_here(*wait);
                             }
                             if (owner.reached <= wait->blocker_reached || owner.nodes[owner.reached] != node)
                                 return std::nullopt;
@@ -1221,15 +1235,14 @@ GateResult FixedRouteGate::check_impl(
                                 return std::nullopt;
                             const bool moving = state.fresh && state.moving_order &&
                                 state.moving_order->map_version == graph.version;
-                            const bool handover = owner.robot != wait->blocker;
-                            if (handover) {
-                                // Предыдущий владелец уже прошёл именно этот узел и получил
-                                // продолжение. На старт следующего не открываем новое окно.
+                            if (owner.robot != wait->blocker) {
+                                // Прежний робот прошёл этот узел. Он может стоять за ним.
+                                // Его следующий резерв проверим отдельно перед выдачей base.
                                 const auto& prior = *peer->second;
-                                if (!same_base || !wait->review || !wait->review->awaiting_extension ||
-                                    wait->review->awaiting_arrival || timing->tick >= wait->review->until ||
-                                    !prior.reached || prior.nodes[prior.reached - 1] != node ||
-                                    prior.reached >= prior.edges.size() || (!moving && !state.departure_state_ms))
+                                if (!handover || !same_base || !prior.reached || prior.nodes[prior.reached - 1] != node ||
+                                    (!moving && !state.departure_state_ms)) return std::nullopt;
+                                if (wait->review && (!wait->review->awaiting_extension ||
+                                    wait->review->awaiting_arrival || timing->tick >= wait->review->until))
                                     return std::nullopt;
                             } else if (wait->review || !moving || owner.reached <= wait->blocker_reached ||
                                        owner.nodes[owner.reached] != node || !state.progress) {
@@ -1237,7 +1250,9 @@ GateResult FixedRouteGate::check_impl(
                             }
                             const auto limit = std::min(*wait->continuation_deadline, timing->tick +
                                 milliseconds(static_cast<Time>(std::min<double>(saving(*detour), max_expensive_wait))));
-                            const auto until = handover ? std::min(wait->until, limit) : limit;
+                            // До первой проверки старта короткий срок относится к прежнему
+                            // роботу. После неё ни один из двух сроков не сдвигаем.
+                            const auto until = handover && wait->review ? std::min(wait->until, limit) : limit;
                             const auto left = std::chrono::duration_cast<milliseconds>(until - timing->tick).count();
                             const auto exit = confirmed_exit_time(owner, resources, edge, node,
                                 timing->planner.grant_window, state.confirmed_exit_edges, left, false,
@@ -1251,7 +1266,11 @@ GateResult FixedRouteGate::check_impl(
                                 next.blocker = owner.robot;
                                 next.blocker_key = owner.key;
                                 if (moving) next.review.reset();
-                                else next.review->state_at_ms = *state.departure_state_ms;
+                                else {
+                                    const auto end = wait->review ? wait->review->until :
+                                        std::min(wait->until, timing->tick + milliseconds(DetourTiming::max_state_review));
+                                    next.review = DetourStateReview{*state.departure_state_ms, std::min(end, until), true};
+                                }
                                 next.reason = reason + " (confirmed successor on the same crossing)";
                             } else {
                                 // Добавляем лишь недостающее время на выезд и итоговый State.
@@ -1285,6 +1304,7 @@ GateResult FixedRouteGate::check_impl(
                                 return wait_here(*next);
                             }
                             if (auto decision = exit_progress(owner, state)) return decision;
+                            if (handover) return std::nullopt; // Нельзя начать новое ожидание после отказа.
                             auto review = wait ? wait->review : std::nullopt;
                             // Лидер прошёл наш вход. Окно подтверждения его заказа
                             // не относится к следующему препятствию дальше по пути.
@@ -1308,6 +1328,9 @@ GateResult FixedRouteGate::check_impl(
                             if (extended && (owner.robot != wait->blocker || owner.key != wait->blocker_key ||
                                 review->awaiting_arrival || (!followed_exit && timing->tick >= review->until)))
                                 return std::nullopt;
+                            // Первое подтверждение движения должно относиться к текущей карте.
+                            if (extended && !followed_exit && state.moving_order &&
+                                (!state.fresh || state.moving_order->map_version != graph.version)) return std::nullopt;
                             // На старте заказ уже принят, но driving ещё может быть false.
                             const bool starting = !review && followed_exit && state.departure_state_ms;
                             if ((review || followed_exit) && !state.moving_order && !starting && !awaiting_final_state)
@@ -1647,16 +1670,28 @@ GateResult FixedRouteGate::check_impl(
             const auto remaining = std::span(wanted.edges).subspan(old_size - 1);
             const auto seconds = detour_router->path_seconds(remaining);
             auto shorter = detour_router->route(start, std::span(&goal, 1), free, max_expansions);
-            // Оба пути свободны. Для возврата по только что пройденному ребру
-            // требуем выигрыша хотя бы на один такой проезд, но не более 10 с.
-            // Если возврат выводит из встречной очереди, сохраняем обычный порог.
+            // Оба пути свободны. Проверяем, оправдан ли дополнительный возврат.
             const auto worthwhile = [&](const routing::Route& route) {
                 const double gain = seconds - route.seconds;
                 if (gain <= DetourTiming::limits.release_margin / 1'000.0) return false;
-                if (!returns_along_base(route)) return true;
-                const auto back = detour_router->path_seconds(std::span(route.edges).first(1));
-                return gain > std::min(back, DetourTiming::max_exit_wait / 1'000.0) ||
-                    (opposed(std::span(wanted.nodes).subspan(old_size - 1)) && !opposed(route.nodes));
+
+                // Считаем только непрерывный возврат от подтверждённой границы base.
+                // После съезда на другую ветку совпадения с прошлым путём не важны.
+                std::size_t back = 0;
+                while (back < route.edges.size() && back + 1 < old_size &&
+                       route.nodes[back + 1] == old.nodes[old_size - 2 - back]) ++back;
+                const auto current = std::span(wanted.nodes).subspan(old_size - 1);
+                std::size_t common = 0;
+                while (common < back && common + 1 < current.size() &&
+                       route.nodes[common + 1] == current[common + 1]) ++common;
+                if (common == back) return true;
+
+                // Обратные рёбра уже входят в route.seconds. Их цена задаёт
+                // только порог смены пути. Выезд из встречной очереди сохраняем.
+                const auto extra = std::span(route.edges).subspan(common, back - common);
+                const auto threshold = std::min(detour_router->path_seconds(extra),
+                                                DetourTiming::max_exit_wait / 1'000.0);
+                return gain > threshold || (opposed(current) && !opposed(route.nodes));
             };
             if (shorter && !shorter->edges.empty() && worthwhile(*shorter) &&
                 !guard.extend(robot, 1, shorter->nodes, shorter->edges)) {

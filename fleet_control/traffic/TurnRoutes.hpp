@@ -35,6 +35,17 @@ public:
         std::span<const TrafficOccupant>, const DepartureOrder&, std::size_t& budget,
         const std::function<bool(const routing::Route&, std::size_t)>& admitted);
 
+    // Пути от границы base. Будущий шаг участвует только в сравнении съездов.
+    struct Preview {
+        std::string_view robot;
+        std::vector<std::uint32_t> current, next;
+    };
+    static std::optional<Preview> preview(const Graph&, const ProtectedRoute&,
+        std::span<const std::string> current, std::span<const std::string> next);
+    static std::optional<Exit> joint_exit(const AlternativeRequest&, const GrantWindow&,
+        std::span<const TrafficOccupant>, std::size_t end, std::span<const Preview>,
+        std::size_t& budget, const std::function<bool(const routing::Route&, std::size_t)>& admitted);
+
 private:
     struct Member {
         Approach approach;

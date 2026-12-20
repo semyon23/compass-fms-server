@@ -158,4 +158,96 @@ std::optional<TurnRoutes::Exit> TurnRoutes::earlier_exit(const AlternativeReques
     return Exit{std::move(path), count, mask};
 }
 
+std::optional<TurnRoutes::Preview> TurnRoutes::preview(const Graph& graph, const ProtectedRoute& base,
+    std::span<const std::string> current, std::span<const std::string> next) {
+    constexpr auto horizon = GrantWindow::intersection_lookahead;
+    const auto at = base.edges.size();
+    if (base.map != graph.map_id || base.version != graph.version || base.reached > at ||
+        base.nodes.size() != at + 1 || current.size() <= at + 1 ||
+        base.nodes.back() >= graph.nodes.size() || graph.nodes[base.nodes.back()].id != current[at]) return {};
+    Preview out{base.robot};
+    const auto read = [&](auto ids, std::size_t edges, auto& path) {
+        for (const auto& id : ids.first(std::min(ids.size(), edges + 1))) {
+            const auto v = graph.node_index.find(id);
+            if (v == graph.node_index.end()) return false;
+            path.push_back(v->second);
+        }
+        return true;
+    };
+    if (!read(current.subspan(at), horizon, out.current)) return {};
+
+    // Считаем дальность будущего шага от последнего подтверждённого узла.
+    const auto left = current.size() - 1 - base.reached;
+    if (left < horizon && !next.empty() && next.front() == current.back() &&
+        !read(next, horizon - left, out.next)) out.next.clear();
+    return out;
+}
+
+std::optional<TurnRoutes::Exit> TurnRoutes::joint_exit(const AlternativeRequest& q,
+    const GrantWindow& window, std::span<const TrafficOccupant> fleet, std::size_t end,
+    std::span<const Preview> peers, std::size_t& budget,
+    const std::function<bool(const routing::Route&, std::size_t)>& admitted) {
+    const auto& [graph, router, base, plan, shared] = q;
+    const auto at = base.edges.size();
+    if (!budget || !admitted || end < 3 || end > GrantWindow::intersection_lookahead ||
+        shared.count() < 2 || base.reached != at || plan.reached != at ||
+        plan.nodes.size() != plan.edges.size() + 1 || at + end >= plan.edges.size() ||
+        base.nodes.size() != at + 1 || !std::ranges::equal(base.nodes, std::span(plan.nodes).first(at + 1)) ||
+        !std::ranges::equal(base.edges, std::span(plan.edges).first(at))) return {};
+    const auto nodes = std::span(plan.nodes).subspan(at);
+    const auto edges = std::span(plan.edges).subspan(at);
+    // Обычная выдача закончится на встречном пути следующего шага соседа.
+    const auto crosses = [&](const Preview& peer) {
+        return peer.robot != base.robot && opposing_edges_for<std::uint32_t>(
+            nodes.subspan(end - 1, 2), peer.next)[0];
+    };
+    if (std::ranges::none_of(peers, crosses)) return {};
+
+    // Закрепляем въезд только внутри поиска. Действующая base не меняется.
+    auto fork = end - 2;
+    while (fork && !(shared[fork - 1] && shared[fork] && window.is_junction(nodes[fork]))) --fork;
+    if (!fork) return {};
+    auto prefix = base;
+    prefix.nodes.insert(prefix.nodes.end(), nodes.begin() + 1, nodes.begin() + fork + 1);
+    prefix.edges.insert(prefix.edges.end(), edges.begin(), edges.begin() + fork);
+    const AlternativeRequest search{graph, router, prefix, plan, GrantWindow::PassageEdges{1}};
+    auto batch = RouteAlternatives{}.cycle(std::span(&search, 1), budget);
+    budget -= batch.expanded;
+    auto& result = batch.results.front();
+    if (result.pending || result.paths.empty()) return {};
+    auto& path = result.paths.front();
+    path.nodes.insert(path.nodes.begin(), nodes.begin(), nodes.begin() + fork);
+    path.edges.insert(path.edges.begin(), edges.begin(), edges.begin() + fork);
+    path.seconds = router.path_seconds(path.edges);
+    const auto extra = 1000 * (path.seconds - router.path_seconds(edges));
+    const auto count = fork + 1;
+    auto mask = shared;
+    for (auto i = fork; i < mask.size(); ++i) mask.reset(i);
+    if (extra > passage_tie || count >= path.edges.size() ||
+        window.shared_exit(path.nodes, count, mask, [=](auto i) { return i == count; }) != count) return {};
+
+    // Требуем выигрыш для текущей встречной заявки. Не считаем неизвестное
+    // время выезда экономией. Проверяем также остальные подходы.
+    const DepartureGeometry scene{graph, fleet};
+    const StoppedPassage old{.nodes = nodes.first(end + 1), .edges = edges.first(end), .robot = base.robot};
+    const StoppedPassage next{.nodes = std::span(path.nodes).first(count + 1),
+                              .edges = std::span(path.edges).first(count), .robot = base.robot};
+    Time gain = 0;
+    for (const auto& peer : peers) {
+        if (peer.robot == base.robot) continue;
+        const auto compare = [&](std::span<const std::uint32_t> lane, bool future) {
+            if (lane.size() < 2) return true;
+            const auto before = departure_release(window, scene, old, peer.robot, lane);
+            const auto after = departure_release(window, scene, next, peer.robot, lane);
+            if (after == kForever || after > before || (future && crosses(peer) && after)) return false;
+            if (!future && before != kForever && (opposing_edges_for(old.nodes, lane) & shared).any())
+                gain = std::max(gain, before - after);
+            return true;
+        };
+        if (!compare(peer.current, false) || !compare(peer.next, true)) return {};
+    }
+    if (!gain || gain <= extra || !admitted(path, count)) return {};
+    return Exit{std::move(path), count, mask};
+}
+
 } // namespace traffic
