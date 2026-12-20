@@ -1,4 +1,5 @@
 #include "missions/MissionRunner.hpp"
+#include "assignment/StartForecast.hpp"
 
 #include "fleet/Availability.hpp"
 #include "missions/WorkPoint.hpp"
@@ -165,6 +166,20 @@ bool MissionRunner::point_entry(const Mission& mission, const Plan& plan, std::s
         }
     }
     return true;
+}
+
+bool MissionRunner::allows_local_start(const Graph& graph, routing::Router& router,
+                                       const assignment::StartForecast& plan) {
+    const auto* planner = maps_.timed_detour(graph.map_id);
+    if (!planner || !traffic_ready()) return false;
+    const auto active = missions_.active();
+    const auto fleet = traffic_availability_->traffic_occupants();
+    const auto protection = departure_protection(graph, active, plan.starts.front().robot);
+    std::optional<traffic::TrafficPassages> passages;
+    const auto result = assignment::review_start(graph, router, planner->grant_window,
+        {fleet, traffic_routes_, protection.goals, protection.exits}, plan,
+        [&](auto robot, auto node) { return departure_stop_free(graph, robot, node, active, passages); });
+    return result == assignment::ForecastResult::Clear || result == assignment::ForecastResult::Following;
 }
 
 bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& graph,

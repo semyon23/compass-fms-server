@@ -1,4 +1,6 @@
 #include "assignment/ReadyAllocation.hpp"
+#include "assignment/StartForecast.hpp"
+#include "missions/FinishingMove.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "traffic/RouteAlternatives.hpp"
 #include "traffic/RouteEvaluation.hpp"
@@ -6481,6 +6483,124 @@ TEST_CASE("Merge preference respects readiness, age and the cost of yielding", "
         return;
     }
     CHECK_FALSE(prefer_a());
+}
+
+TEST_CASE("v10 forecasts the next approach after the first grant at n057",
+          "[start-forecast][decision-replay]") {
+    using namespace assignment;
+    const auto number = GENERATE("588", "683", "684");
+    CAPTURE(number);
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    std::ifstream original(dir / "v10_ready_assignment.json"), records(dir / "v10_start_forecast.json");
+    REQUIRE(original.good());
+    REQUIRE(records.good());
+    const auto map = json::parse(original).at("map");
+    const auto frame = json::parse(records).at(number);
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    routing::Router router(graph, speed);
+    GrantWindow window(graph, speed);
+    const auto node = [&](const auto& id) { return graph.find_node(id).value(); };
+    auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    std::map<std::string, ProtectedRoute> held;
+    TrafficPassages passages;
+    std::vector<ParkingContinuation> exits;
+    std::vector<Start> starts{{"amr-02", node("n057")}};
+    for (const auto& b : frame.at("held").get<std::vector<ProtectedRoute>>()) {
+        // Кадр 683 записан до назначения. В 588 и 684 движение ещё не выдано.
+        if (b.robot == "amr-02") {
+            REQUIRE(b.nodes == std::vector{node("n057")});
+            continue;
+        }
+        held.emplace(b.robot, b);
+        for (auto v : std::span(b.nodes).subspan(b.reached))
+            passages.add(graph.map_id, graph.nodes[v].id, b.robot, TrafficPassages::Part::Retained);
+        const auto tail = frame.at("claims").at(b.robot).get<std::vector<std::string>>();
+        for (const auto& v : tail)
+            passages.add(graph.map_id, graph.nodes[node(v)].id, b.robot, TrafficPassages::Part::UnreleasedTail);
+        if (!tail.empty()) exits.push_back({b.nodes.back(), node(tail.back()), false, held.at(b.robot).robot});
+        if (b.terminal_parking && tail.empty())
+            starts.push_back({b.robot, b.nodes.back(), remaining_seconds(b, router)});
+    }
+    const bool early = std::string_view(number) == "588";
+    REQUIRE(starts.size() == (early ? 3 : 2));
+    for (auto& o : fleet) if (o.robot == "amr-02") { o.stationary = true; o.has_mission = false; }
+    const auto saved = held;
+    std::vector<Mission> jobs;
+    for (const auto& j : frame.at("assignments")) {
+        jobs.push_back(Mission{.id=j.at("id"), .map_id=graph.map_id, .created_at_ms=j.at("at")});
+        for (const auto& point : j.at("points")) jobs.back().steps.push_back({point.get<std::string>()});
+    }
+    std::vector<Mission*> queue;
+    for (auto& job : jobs) queue.push_back(&job);
+    REQUIRE(queue.at(3)->id == "9");
+    const auto can_wait = [&](std::string_view robot, auto v) {
+        return passages.can_wait(graph.map_id, graph.nodes[v].id, robot);
+    };
+    const AssignmentTraffic snapshot(graph, fleet, held);
+    const auto head = snapshot.assess(router, "amr-02", node("n057"), graph.arrival_nodes(node("n065")), true);
+    REQUIRE(head);
+    const auto goals = work_point::remaining_arrival_nodes(graph, queue, "amr-02");
+    const work_point::DepartureTraffic state{fleet, held, goals, exits};
+    auto local = work_point::follow_up_route(*queue[1], graph, router, window,
+        node("n057"), "amr-02", state, [&](auto v) { return can_wait("amr-02", v); });
+    REQUIRE(local);
+    std::optional<ForecastResult> review;
+    ReadyTurns turns;
+    turns.overtaken(*queue.front());
+    const auto choose = [&] {
+        return choose_starts(graph, router, snapshot, std::span(queue).first(starts.size()),
+            starts, 1, turns.get(*queue.front()), [&](std::size_t row, std::size_t j) {
+                REQUIRE(row == 0);
+                return projected_cost(graph, router, snapshot, "amr-02", node("n057"), 0, *queue[j]);
+            }, [&](const auto& normal, const auto& other, auto costs) {
+                review = review_start(graph, router, window, state,
+                    {snapshot, queue, starts, head->route, *local, normal, other, costs}, can_wait);
+                return review == ForecastResult::Clear || review == ForecastResult::Following;
+            });
+    };
+    SECTION("preserve the oldest when the forecast is not reliable") {
+        CHECK(choose().empty());
+        if (early) CHECK(review == ForecastResult::CompetingJob);
+        else CHECK_FALSE(review); // Два оставшихся ребра уже дороже выигрыша.
+    }
+    SECTION("without the competing job a short follow-up is possible") {
+        queue.erase(queue.begin() + 3);
+        if (!early) starts[1].edge_seconds = 3.4; // Контрольная подстановка.
+        CHECK(choose() == std::vector<std::string>{"amr-02"});
+        CHECK(review == ForecastResult::Following);
+
+        // Даже на таком же выгодном снимке второго пропуска уже нет.
+        turns.keep_next(*queue.front());
+        review.reset();
+        CHECK(choose().empty());
+        CHECK_FALSE(review);
+    }
+    SECTION("a lower priority move does not take this robot from the protected job") {
+        queue[3]->priority = 0;
+        starts[1].edge_seconds = 3.4;
+        CHECK(choose() == std::vector<std::string>{"amr-02"});
+        CHECK(review == ForecastResult::Following);
+    }
+    SECTION("opposite directions at n051 cannot share the exit") {
+        queue.erase(queue.begin() + 3);
+        starts[1].edge_seconds = 3.4;
+        // Выход через n069 пересекается со встречным подходом к n051.
+        local = router.route(node("n057"), graph.arrival_nodes(node("n063")),
+            [&](auto, auto to) { return to != node("n017"); });
+        REQUIRE(local);
+        REQUIRE(local->nodes.at(2) == node("n069"));
+        CHECK(choose().empty());
+        CHECK(review == ForecastResult::NoApproach);
+    }
+    SECTION("a peer needs the stopping point") {
+        queue.erase(queue.begin() + 3);
+        starts[1].edge_seconds = 3.4;
+        passages.add(graph.map_id, "n069", "peer", TrafficPassages::Part::Retained);
+        CHECK(choose().empty());
+        CHECK(review == ForecastResult::NoApproach);
+    }
+    CHECK(held == saved);
 }
 
 TEST_CASE("v10 compares a local start with the protected job near frame 612",

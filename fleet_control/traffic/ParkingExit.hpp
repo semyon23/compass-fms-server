@@ -39,6 +39,12 @@ struct ServiceDepartureLimits {
     std::function<bool(std::uint32_t)> can_wait;
 };
 
+// Прогноз первой выдачи. Не меняет резервы и не выбирает другую ветку.
+std::optional<routing::Route> preview_departure(
+    const Graph& graph, routing::Router& router, const ProtectedRoute& path,
+    std::span<const TrafficOccupant> fleet, std::span<const ProtectedRoute> bases,
+    const ServiceDepartureLimits& limits, std::size_t clear_nodes);
+
 // Направление следующего шага. Привязка к заказу не даёт разрешения ехать.
 struct ServiceTurn {
     std::string key;

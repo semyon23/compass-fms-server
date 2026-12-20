@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assignment/ReadyTurns.hpp"
 #include "missions/Mission.hpp"
 
 #include <algorithm>
@@ -19,9 +20,10 @@ inline constexpr std::int64_t kReadyMissionAgeGapMs = 5'000;
 // необязательным ETA и признаком свободного пути. Последний аргумент evaluate
 // требует полностью свободный путь. Оценка ничего не назначает.
 template <typename Evaluate>
-auto select_ready_mission(std::span<Mission* const> queue, bool protect_oldest, Evaluate&& evaluate) {
+auto select_ready_mission(std::span<Mission* const> queue, const ReadyTurns& turns, Evaluate&& evaluate) {
     constexpr double infinity = std::numeric_limits<double>::infinity();
     const Mission& oldest = *queue.front();
+    const bool protect_oldest = turns.protected_job(oldest);
     auto first = evaluate(oldest, infinity, false);
     struct Selection {
         std::size_t offset;
@@ -45,6 +47,18 @@ auto select_ready_mission(std::span<Mission* const> queue, bool protect_oldest, 
         if (candidate.map_id != oldest.map_id) continue;
 
         if (limit == 0) break;
+        // После возврата более старой заявки защищённая может стоять
+        // в середине. Даже медленный свободный подход закрывает обгон.
+        if (turns.protected_job(candidate)) {
+            auto open = evaluate(candidate, infinity, true);
+            if (open && open->clear) {
+                if (open->seconds && *open->seconds < limit) {
+                    selected = i;
+                    best = std::move(open);
+                }
+                break;
+            }
+        }
         auto next = evaluate(candidate, limit, false);
         // Равный ETA и неизвестное ожидание сохраняют позицию в очереди.
         if (next && next->seconds && *next->seconds < limit) {

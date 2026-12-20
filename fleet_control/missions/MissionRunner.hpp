@@ -42,6 +42,7 @@
 #include "traffic/TransitYield.hpp"
 
 class AlarmEngine;
+namespace assignment { struct StartForecast; }
 
 // Исполнение миссий (M-3c): назначенную миссию — в dispatch, статусы из dispatch — в документ миссии.
 //
@@ -85,6 +86,9 @@ public:
                                                      const std::string& robot, std::uint32_t from);
     std::optional<Mission> point_departure();
     bool waiting_for_point_departure() const { return waiting_for_point_departure_; }
+
+    bool allows_local_start(const Graph& graph, routing::Router& router,
+                            const assignment::StartForecast& plan);
 
     struct InitialRoute {
         std::uint32_t map_version;

@@ -20,7 +20,7 @@ std::optional<routing::Route> departure_prefix(
     const Graph& graph, routing::Router& router, const ProtectedRoute& planned,
     std::optional<std::uint32_t> access, std::span<const TrafficOccupant> occupants,
     std::span<const ProtectedRoute> projected, const ServiceDepartureLimits& limits,
-    std::size_t free_nodes) {
+    std::size_t free_nodes, bool ends_step = false) {
     if (free_nodes <= (access ? 2UL : 1UL)) return {};
     const auto start = planned.nodes.front();
     const auto goal = planned.nodes.back();
@@ -55,7 +55,7 @@ std::optional<routing::Route> departure_prefix(
     const auto clear = std::min(free_nodes - 1, GrantWindow::intersection_lookahead);
     const auto initial = std::span(planned.nodes).first(1);
     // Граница должна выдаваться штатно на следующем шаге.
-    const auto junction = limits.window.junction_end(initial, planned.nodes, clear, false, safe_stop);
+    const auto junction = limits.window.junction_end(initial, planned.nodes, clear, ends_step, safe_stop);
     const auto end = junction ? *junction : limits.window.limit(std::span(planned.nodes).first(clear + 1),
         std::span(planned.edges).first(clear), 0, limits.can_wait, safe_stop);
     if (!end) return {};
@@ -68,6 +68,17 @@ std::optional<routing::Route> departure_prefix(
     return routing::Route{std::move(prefix.nodes), std::move(prefix.edges), seconds};
 }
 } // namespace
+
+std::optional<routing::Route> preview_departure(
+    const Graph& graph, routing::Router& router, const ProtectedRoute& path,
+    std::span<const TrafficOccupant> fleet, std::span<const ProtectedRoute> bases,
+    const ServiceDepartureLimits& limits, std::size_t clear_nodes) {
+    if (!limits.can_wait || clear_nodes < 2 || clear_nodes > path.nodes.size() ||
+        path.nodes.size() != path.edges.size() + 1 || path.reached) return {};
+    const auto access = limits.window.single_access(path.nodes.front());
+    return departure_prefix(graph, router, path, access, fleet, bases, limits, clear_nodes,
+                            clear_nodes == path.nodes.size());
+}
 
 bool parking_exit_available(routing::Router& router, const ParkingContinuation& step,
                             std::span<const std::uint32_t> parked) {

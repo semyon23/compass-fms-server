@@ -13,7 +13,9 @@ using ReadyPairClock = std::chrono::steady_clock;
 inline constexpr auto kReadyPairWait = std::chrono::milliseconds(500);
 
 inline std::optional<ReadyPairClock::time_point> ready_pair_deadline(
-    ReadyPairClock::time_point first_free, ReadyPairClock::time_point now, bool peer_working) {
+    ReadyPairClock::time_point first_free, ReadyPairClock::time_point now, bool peer_working,
+    Turn turn = Turn::Normal) {
+    if (turn == Turn::Next) return std::nullopt;
     // Новые сигналы пробуждения не сдвигают срок первого освобождения.
     const auto deadline = first_free + kReadyPairWait;
     if (peer_working && now < deadline) return deadline;
@@ -38,9 +40,9 @@ inline std::span<Mission* const> ready_pair_cohort(std::span<Mission* const> que
 
 // Вторая машина выбирает из оставшихся заявок по действующему старшинству.
 // Для пары сравниваем только подтверждённо свободные подходы с известным ETA.
-template <typename Evaluate, typename IsProtected>
+template <typename Evaluate>
 auto select_ready_partner(std::span<Mission* const> queue, std::size_t robot,
-                          Evaluate&& evaluate, IsProtected&& is_protected) {
+                          Evaluate&& evaluate, const ReadyTurns& turns) {
     const auto clear = [&](const Mission& mission, double limit, bool) {
         auto candidate = evaluate(mission, robot, limit);
         if (candidate && (!candidate->clear || !candidate->seconds)) candidate.reset();
@@ -54,7 +56,7 @@ auto select_ready_partner(std::span<Mission* const> queue, std::size_t robot,
     };
 
     for (std::size_t head = 0; head < queue.size(); ++head) {
-        auto choice = select_ready_mission(queue.subspan(head), is_protected(*queue[head]), clear);
+        auto choice = select_ready_mission(queue.subspan(head), turns, clear);
         if (!choice.candidate) continue;
         return std::optional<Partner>{Partner{
             head + choice.offset, choice.counted_overtake ? std::optional{head} : std::nullopt,
@@ -63,9 +65,9 @@ auto select_ready_partner(std::span<Mission* const> queue, std::size_t robot,
     return std::optional<Partner>{};
 }
 
-template <typename Evaluate, typename IsProtected>
+template <typename Evaluate>
 auto select_ready_pair(std::span<Mission* const> cohort, std::array<std::size_t, 2> robots,
-                       Evaluate&& evaluate, IsProtected&& is_protected) {
+                       Evaluate&& evaluate, const ReadyTurns& turns) {
     constexpr double infinity = std::numeric_limits<double>::infinity();
     using Candidate = typename decltype(evaluate(std::declval<const Mission&>(), robots[0], infinity))::value_type;
     struct Pair {
@@ -83,7 +85,7 @@ auto select_ready_pair(std::span<Mission* const> cohort, std::array<std::size_t,
         auto first = evaluate(*cohort.front(), robots[i], infinity);
         if (!first || !first->seconds || !first->clear) continue;
         const auto other = robots[1 - i];
-        auto second = select_ready_partner(cohort.subspan(1), other, evaluate, is_protected);
+        auto second = select_ready_partner(cohort.subspan(1), other, evaluate, turns);
         if (!second) continue;
         const auto a = *first->seconds;
         const auto b = *second->candidate.seconds;

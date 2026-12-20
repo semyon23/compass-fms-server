@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <boost/asio/experimental/channel.hpp>
-#include "assignment/ReadyAllocation.hpp"
+#include "assignment/ReadyTurns.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "maps/MapStore.hpp"
 #include "missions/MissionStore.hpp"
@@ -55,7 +55,7 @@ private:
     // Момент, когда IDLE и закрытие прежней миссии вместе позволили назначать.
     std::unordered_map<std::string, Clock::time_point> free_since_;
     // Сохраняем старшинство между пробуждениями очереди.
-    std::unordered_map<std::string, assignment::Turn> overtaken_ready_;
+    assignment::ReadyTurns turns_;
     bool stopped_ = false;
 };
 #endif //FLEETMANAGERSYSTEM_MISSIONASSIGNER_HPP

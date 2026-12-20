@@ -1,4 +1,4 @@
-#include "assignment/ReadyAllocation.hpp"
+#include "assignment/StartForecast.hpp"
 #include "missions/FinishingMove.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -49,7 +49,7 @@ TEST_CASE("Ready missions prefer a short approach with a known ETA", "[ready-mis
     auto newer = job("new", "Q", 1'010);
     std::size_t expected = 0;
     std::optional<double> seconds;
-    bool protect_oldest = false;
+    assignment::ReadyTurns turns;
     bool counts = false;
 
     SECTION("a pickup where the robot just finished wins") {
@@ -66,7 +66,7 @@ TEST_CASE("Ready missions prefer a short approach with a known ETA", "[ready-mis
     }
     SECTION("a protected job with a clear path goes before the local pickup") {
         newer.steps.front().node_id = "S";
-        protect_oldest = true;
+        turns.overtaken(old);
         seconds = 2.0;
     }
     SECTION("when the exit is free the original short route wins") {
@@ -80,7 +80,7 @@ TEST_CASE("Ready missions prefer a short approach with a known ETA", "[ready-mis
     routing::Router router(graph, 1.0);
     const traffic::AssignmentTraffic snapshot(graph, occupants, {});
     std::array queue{&old, &newer};
-    const auto [selected, result, counted] = assignment::select_ready_mission(queue, protect_oldest,
+    const auto [selected, result, counted] = assignment::select_ready_mission(queue, turns,
         [&](const Mission& mission, double, bool clear_only) {
             const auto target = graph.find_node(mission.steps.front().node_id);
             REQUIRE(target);
@@ -112,7 +112,7 @@ TEST_CASE("Ready mission selection preserves priority and seniority", "[ready-mi
     SECTION("a head with a requested robot is evaluated on its own") { old.requested_robot_id = "A"; }
     SECTION("equal arrival times keep FIFO") { alternative_eta = 20.0; }
 
-    const auto [selected, result, counted] = assignment::select_ready_mission(queue, false,
+    const auto [selected, result, counted] = assignment::select_ready_mission(queue, {},
         [&](const Mission& mission, double, bool) -> std::optional<Estimate> {
             return Estimate{&mission == &old ? 20.0 : alternative_eta};
         });
@@ -127,7 +127,7 @@ TEST_CASE("Ready mission selection bounds route search in a large queue", "[read
     for (std::size_t i = 0; i < jobs.size(); ++i) queue[i] = &jobs[i];
 
     std::vector<double> limits;
-    const auto [selected, result, counted] = assignment::select_ready_mission(queue, false,
+    const auto [selected, result, counted] = assignment::select_ready_mission(queue, {},
         [&](const Mission& mission, double limit, bool) -> std::optional<Estimate> {
             limits.push_back(limit);
             if (&mission == &jobs[1]) return std::nullopt; // Маршрута к этой цели пока нет.
@@ -154,23 +154,25 @@ TEST_CASE("Only an overtake with an open approach earns the next turn", "[ready-
         return std::nullopt;
     };
 
-    const auto blocked = assignment::select_ready_mission(queue, false, evaluate);
+    assignment::ReadyTurns turns;
+    const auto blocked = assignment::select_ready_mission(queue, turns, evaluate);
     CHECK(blocked.offset == 1);
     CHECK_FALSE(blocked.counted_overtake);
 
     exit_open = true;
-    const auto first = assignment::select_ready_mission(queue, false, evaluate);
+    const auto first = assignment::select_ready_mission(queue, turns, evaluate);
     CHECK(first.offset == 1);
     REQUIRE(first.counted_overtake);
+    turns.overtaken(old);
 
     exit_open = false;
-    const auto blocked_again = assignment::select_ready_mission(queue, first.counted_overtake, evaluate);
+    const auto blocked_again = assignment::select_ready_mission(queue, turns, evaluate);
     CHECK(blocked_again.offset == 1);
     CHECK_FALSE(blocked_again.counted_overtake);
 
     // У старшей остаётся приоритет, пока она ждёт освобождения пути.
     exit_open = true;
-    const auto released = assignment::select_ready_mission(queue, first.counted_overtake, evaluate);
+    const auto released = assignment::select_ready_mission(queue, turns, evaluate);
     REQUIRE(released.candidate);
     CHECK(released.offset == 0);
     CHECK(released.candidate->clear);
@@ -209,9 +211,10 @@ TEST_CASE("Two idle robots take the oldest job and a local pickup together", "[r
         if (!seconds || *seconds >= limit) return std::nullopt;
         return PairEstimate{robot, seconds};
     };
-    const auto protected_job = [&](const Mission& mission) { return &mission == &old; };
+    assignment::ReadyTurns turns;
+    turns.overtaken(old);
     const auto cohort = assignment::ready_pair_cohort(queue);
-    const auto pair = assignment::select_ready_pair(cohort, {0, 1}, evaluate, protected_job);
+    const auto pair = assignment::select_ready_pair(cohort, {0, 1}, evaluate, turns);
     REQUIRE(pair);
     CHECK(pair->first.robot_index == 0);
     CHECK(pair->second_robot == 1);
@@ -219,7 +222,7 @@ TEST_CASE("Two idle robots take the oldest job and a local pickup together", "[r
     CHECK(cohort[pair->second_offset]->id == "12");
     CHECK(old.state == "QUEUED");
 
-    const auto rechecked = assignment::select_ready_partner(cohort.subspan(1), 1, evaluate, protected_job);
+    const auto rechecked = assignment::select_ready_partner(cohort.subspan(1), 1, evaluate, turns);
     REQUIRE(rechecked);
     CHECK(rechecked->offset == 2);
     CHECK_FALSE(rechecked->overtaken); // У №10 и №11 сейчас нет свободного подхода.
@@ -228,7 +231,7 @@ TEST_CASE("Two idle robots take the oldest job and a local pickup together", "[r
         [&](const Mission& mission, std::size_t robot, double limit) -> std::optional<PairEstimate> {
             if (&mission == &local_b) return std::nullopt;
             return evaluate(mission, robot, limit);
-        }, protected_job);
+        }, turns);
     CHECK_FALSE(blocked_after_first);
 }
 
@@ -251,6 +254,8 @@ TEST_CASE("A protected ready job keeps the second place in a pair", "[ready-miss
         expected = 0;
     }
 
+    assignment::ReadyTurns turns;
+    turns.overtaken(older);
     const auto pair = assignment::select_ready_pair(assignment::ready_pair_cohort(queue), {0, 1},
         [&](const Mission& mission, std::size_t robot, double limit) -> std::optional<PairEstimate> {
             if ((robot == 0) != (&mission == &first)) return std::nullopt;
@@ -259,7 +264,7 @@ TEST_CASE("A protected ready job keeps the second place in a pair", "[ready-miss
             // Даже известное ожидание здесь не считается свободным подъездом.
             const bool clear = &mission == &first || (&mission == &older ? older_clear : local_clear);
             return PairEstimate{robot, seconds, clear};
-        }, [&](const Mission& mission) { return &mission == &older; });
+        }, turns);
     if (expected == 0) {
         CHECK_FALSE(pair);
     } else {
@@ -369,25 +374,28 @@ TEST_CASE("Only independent automatic moves take part in the comparison", "[read
     CHECK_FALSE(assignment::comparable_move(m));
 }
 
-TEST_CASE("A finishing robot is a forecast only on its confirmed last edge", "[finishing-move]") {
+TEST_CASE("Forecast a finishing robot only on a confirmed path to the goal", "[finishing-move]") {
     namespace v = fms::v1;
     Graph g;
     g.map_id = "warehouse";
     g.version = 2;
-    g.nodes = {{"A"}, {"B"}, {"C"}};
-    g.node_index = {{"A", 0}, {"B", 1}, {"C", 2}};
-    g.edges = {{"AB", 0, 1, 2}, {"BC", 1, 2, 3}};
+    g.nodes = {{"A"}, {"X"}, {"B"}, {"C"}};
+    g.node_index = {{"A", 0}, {"X", 1}, {"B", 2}, {"C", 3}};
+    g.edges = {{"AX", 0, 1, 7}, {"XB", 1, 2, 2}, {"BC", 2, 3, 3}};
+    const routing::Router router(g, 1.0);
     auto m = job("trip", "A", 10);
     m.steps.push_back({"C"});
     m.state = "RUNNING";
     m.current_step = 1;
     m.robot_id = "R";
-    traffic::ProtectedRoute base{"R", "trip/0/s1", g.map_id, g.version, {0, 1, 2}, {0, 1}, 1, true};
+    const auto reached = GENERATE(0u, 1u, 2u);
+    CAPTURE(reached);
+    traffic::ProtectedRoute base{"R", "trip/0/s1", g.map_id, g.version, {0, 1, 2, 3}, {0, 1, 2}, reached, true};
     v::MoveProgress p;
-    p.set_last_node_id("B");
-    p.set_last_node_index(1);
-    p.set_total_nodes(3);
-    p.set_released_nodes(3);
+    p.set_last_node_id(g.nodes[reached].id);
+    p.set_last_node_index(reached);
+    p.set_total_nodes(4);
+    p.set_released_nodes(4);
     p.set_revision(2);
     p.set_confirmed_revision(2);
     v::RobotStatus s;
@@ -399,22 +407,33 @@ TEST_CASE("A finishing robot is a forecast only on its confirmed last edge", "[f
     s.set_localized(true);
     s.set_driving(true);
     s.mutable_pose()->set_map_id(g.map_id);
-    s.set_last_node_id("B");
+    s.set_last_node_id(p.last_node_id());
     auto* order = s.mutable_observed_order();
     order->set_order_id("trip-s1");
     order->set_update_id(2);
-    order->set_node_sequence(2);
+    order->set_node_sequence(2 * reached);
     std::int64_t age = 400;
     const auto valid = [&] { return assignment::finishing_move(m, g, base, p, s, age); };
     REQUIRE(valid());
+    // После нового State пройденные рёбра больше не участвуют в оценке.
+    constexpr std::array seconds{12.0, 5.0, 3.0};
+    CHECK(assignment::remaining_seconds(base, router) == seconds[reached]);
     SECTION("stopped by obstacle") { s.set_driving(false); }
     SECTION("paused") { s.set_paused(true); }
+    SECTION("robot error") { s.add_errors(); }
     SECTION("safety field") { s.mutable_safety()->set_field_violation(true); }
     SECTION("different attempt") { order->set_order_id("trip-s1-a2"); }
     SECTION("new revision has not been accepted") { p.set_revision(3); }
-    SECTION("a horizon remains") { p.set_released_nodes(2); }
-    SECTION("the node is not confirmed") { order->set_node_sequence(0); }
+    SECTION("a horizon remains") { p.set_released_nodes(3); }
+    SECTION("the node is not confirmed") { order->set_node_sequence(2 * reached + 2); }
+    SECTION("waiting for a grant") { p.set_waiting_for_release(true); }
+    SECTION("update rejected") { p.set_update_rejected("rejected"); }
     SECTION("another map version") { ++base.version; }
+    SECTION("missing edge") { base.edges.pop_back(); }
+    SECTION("unknown edge") { base.edges[reached] = 99; }
+    SECTION("disconnected path") { base.edges[reached] = (reached + 1) % 3; }
+    SECTION("unknown node") { base.nodes[reached + 1] = 99; }
+    SECTION("no remaining edge") { base.reached = base.edges.size(); }
     SECTION("wrong last edge") { base.edges.back() = 0; }
     SECTION("the reserved end is not the final goal") { m.steps.back().node_id = "A"; }
     SECTION("not the last step") { m.steps.push_back({"A"}); }
@@ -422,6 +441,52 @@ TEST_CASE("A finishing robot is a forecast only on its confirmed last edge", "[f
     SECTION("stale state") { age = traffic::DetourTiming::state_interval + 1; }
     SECTION("future state") { age = -1; }
     CHECK_FALSE(valid());
+}
+
+TEST_CASE("A forecast allows a separate approach but never assigns a moving robot",
+          "[start-forecast][ready-allocation]") {
+    using namespace assignment;
+    Graph g;
+    g.map_id = "warehouse";
+    g.version = 2;
+    g.nodes = {{"A"}, {"B"}, {"X"}, {"L"}, {"P"}, {"T"}};
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id, i);
+    g.edges = {{"AX",0,2,10}, {"AL",0,3,12}, {"BA",1,0,5}, {"BX",1,2,12},
+               {"PB",4,1,1}, {"XT",2,5,50}};
+    routing::Router router(g, 1.0);
+    traffic::GrantWindow window(g, 1.0);
+    std::vector<traffic::TrafficOccupant> fleet{
+        {"idle",g.map_id,"A",true,false}, {"peer",g.map_id,"P",false,true}};
+    std::map<std::string, traffic::ProtectedRoute> held{
+        {"peer", {"peer","trip",g.map_id,g.version,{4,1},{4},0,true}}};
+    auto old = job("old","X",1000), here = job("here","A",1010);
+    here.steps.push_back({"L"});
+    std::array jobs{&old, &here};
+    std::array starts{Start{"idle",0}, Start{"peer",1,1}};
+    routing::Route head{{0,2},{0},10}, departure{{0,3},{1},12};
+    ForecastResult expected = ForecastResult::Clear;
+    bool stop_allowed = true;
+    SECTION("both routes are clear") {}
+    SECTION("the next stop is unavailable") { stop_allowed = false; expected = ForecastResult::NoApproach; }
+    SECTION("fewer empty metres but a later finish") {
+        old.steps.push_back({"T"});
+        expected = ForecastResult::Slower;
+    }
+    const traffic::AssignmentTraffic snapshot(g, fleet, held);
+    std::optional<ForecastResult> checked;
+    const auto picked = choose_starts(g, router, snapshot, jobs, starts, 1, Turn::Protected,
+        [&](auto r, auto j) {
+            return projected_cost(g, router, snapshot, starts[r].robot, starts[r].node, 0, *jobs[j]);
+        }, [&](const auto& normal, const auto& local, auto costs) {
+            checked = review_start(g, router, window, {fleet, held, {}, {}},
+                {snapshot, jobs, starts, head, departure, normal, local, costs},
+                [&](auto robot, auto) { return robot != "peer" || stop_allowed; });
+            return checked == ForecastResult::Clear || checked == ForecastResult::Following;
+        });
+    CHECK(checked == expected);
+    if (expected == ForecastResult::Clear) CHECK(picked == std::vector<std::string>{"idle"});
+    else CHECK(picked.empty());
+    CHECK(held.at("peer").nodes == std::vector<std::uint32_t>{4,1});
 }
 
 TEST_CASE("Only confirmed starts are returned in queue order", "[ready-allocation]") {
@@ -581,5 +646,105 @@ TEST_CASE("Job masks match exhaustive assignment on small fleets", "[ready-fleet
                 CHECK(result->trips == reference->trips);
             }
         }
+    }
+}
+
+TEST_CASE("A rejected assignment keeps the next turn for the mission", "[assignment-priority]") {
+    using namespace assignment;
+    auto old = job("8", "P", 1'000);
+    auto local = job("1", "S", 1'010);
+    ReadyTurns turns;
+    turns.overtaken(old);
+    REQUIRE(turns.get(old) == Turn::Protected);
+    CHECK(may_compare(turns.get(old), 1));
+
+    // Проверяем быстрый отказ и отказ после нескольких проходов очереди.
+    const auto refresh = [&] {
+        turns.refresh([&](const auto& id) { return id == old.id ? &old : nullptr; });
+    };
+    turns.keep_next(old);
+    old.state = "ASSIGNED";
+    old.robot_id = "A";
+    if (GENERATE(false, true)) {
+        refresh();
+        refresh();
+        REQUIRE(turns.get(old) == Turn::Next);
+    }
+    old.state = "QUEUED";
+    old.robot_id.clear();
+    refresh();
+    turns.overtaken(old); // Повторный учёт не возвращает право уступить.
+    REQUIRE(turns.get(old) == Turn::Next);
+    CHECK_FALSE(may_compare(turns.get(old), 1));
+    CHECK_FALSE(may_compare(turns.get(old), 2));
+    const ReadyPairClock::time_point now{};
+    CHECK_FALSE(ready_pair_deadline(now, now, true, turns.get(old)));
+
+    // Робот B свободен. У него на месте есть младшая заявка.
+    std::array queue{&old, &local};
+    const auto choice = select_ready_mission(queue, turns,
+        [&](const Mission& m, double, bool) -> std::optional<PairEstimate> {
+            return PairEstimate{1, m.id == old.id ? 12.0 : 0.0};
+        });
+    REQUIRE(choice.candidate);
+    CHECK(choice.offset == 0);
+    CHECK(choice.candidate->robot_index == 1);
+    CHECK_FALSE(choice.counted_overtake);
+}
+
+TEST_CASE("A confirmed start or removal retires only that mission's turn", "[assignment-priority]") {
+    using namespace assignment;
+    auto old = job("old", "P", 1);
+    auto other = job("other", "Q", 2);
+    ReadyTurns turns;
+    turns.keep_next(old);
+    CHECK(turns.get(old) == Turn::Normal); // Без обгона защиты нет.
+    turns.overtaken(old);
+    turns.keep_next(old);
+    turns.overtaken(other);
+    old.state = GENERATE("RUNNING", "PAUSED", "CANCELING", "CANCELED", "FAILED", "COMPLETED", "removed");
+    CAPTURE(old.state);
+    turns.refresh([&](const auto& id) {
+        if (id == other.id) return &other;
+        return old.state == "removed" ? nullptr : &old;
+    });
+    CHECK(turns.get(old) == Turn::Normal);
+    CHECK(turns.get(other) == Turn::Protected);
+}
+
+TEST_CASE("A returned job cannot hide a protected job in the middle", "[assignment-priority]") {
+    using namespace assignment;
+    auto first = job("first", "P", 1);
+    auto back = job("back", "Q", 2);
+    auto old = job("old", "R", 3);
+    auto local = job("local", "S", 4);
+    std::array queue{&first, &back, &old, &local};
+    ReadyTurns turns;
+    turns.overtaken(old);
+    turns.keep_next(old);
+    const auto tail = std::span(queue).subspan(1);
+
+    // Свободный выход к старшей проверяем без ограничения по времени
+    // подхода к предыдущей заявке. При блокировке можно работать дальше.
+    const double seconds = GENERATE(4.0, 12.0);
+    bool open = false;
+    const auto evaluate = [&](const Mission& m, std::size_t robot, double limit)
+            -> std::optional<PairEstimate> {
+        if ((robot == 0) != (&m == &first) || (&m == &old && !open)) return {};
+        const double eta = &m == &local ? 0.0 : (&m == &old ? seconds : 8.0);
+        if (eta >= limit) return {};
+        return PairEstimate{robot, eta};
+    };
+    for (bool available : {false, true}) {
+        open = available;
+        const std::size_t expected = !open ? 2 : seconds < 8 ? 1 : 0;
+        const auto solo = select_ready_mission(tail, turns,
+            [&](const Mission& m, double limit, bool) { return evaluate(m, 1, limit); });
+        REQUIRE(solo.candidate);
+        CHECK(solo.offset == expected);
+        const auto pair = select_ready_pair(queue, {0, 1}, evaluate, turns);
+        REQUIRE(pair);
+        CHECK(pair->second_offset == expected + 1);
+        CHECK(turns.get(old) == Turn::Next);
     }
 }

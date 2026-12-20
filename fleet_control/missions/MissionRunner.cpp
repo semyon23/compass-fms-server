@@ -845,8 +845,7 @@ std::vector<MissionRunner::Finishing> MissionRunner::finishing_moves(
             !assignment::finishing_move(*m, graph, base, it->second.progress[step], *state, now - *sample))
             continue;
 
-        // Полная цена последнего ребра. Позицию по времени не экстраполируем.
-        const auto seconds = router.path_seconds(std::span(base.edges).last(1));
+        const auto seconds = assignment::remaining_seconds(base, router);
         if (std::isfinite(seconds)) result.push_back({robot, base.nodes.back(), seconds});
     }
     return result;

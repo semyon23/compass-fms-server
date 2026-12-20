@@ -1,0 +1,139 @@
+#include "StartForecast.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace assignment {
+namespace {
+using namespace traffic;
+
+// Нижняя оценка времени после первого прибытия. При нескольких точках
+// обслуживания нельзя подставлять произвольный вход в станцию.
+struct Travel {
+    double first = 0;
+    double rest = 0;
+    double total() const { return first + rest; }
+};
+
+std::optional<Travel> onward(const Graph& graph, routing::Router& router, const Mission& job) {
+    Travel time;
+    for (std::size_t i = 1; i < job.steps.size(); ++i) {
+        const auto from = graph.find_node(job.steps[i - 1].node_id);
+        const auto to = graph.find_node(job.steps[i].node_id);
+        if (!from || !to) return {};
+        const auto starts = graph.arrival_nodes(*from);
+        if (starts.size() != 1) return {};
+        const auto leg = router.route(starts.front(), graph.arrival_nodes(*to));
+        if (!leg) return {};
+        if (i == 1) time.first = leg->seconds;
+        else time.rest += leg->seconds;
+    }
+    return time;
+}
+
+// После слияния оба должны продолжить по одному направленному ребру.
+// Встречный въезд и остановка лидера на слиянии не подходят.
+std::size_t before_merge(const routing::Route& lead, const routing::Route& next) {
+    const auto join = std::ranges::find_first_of(next.nodes, lead.nodes);
+    if (join == next.nodes.end()) return 0;
+    const std::size_t i = std::ranges::find(lead.nodes, *join) - lead.nodes.begin();
+    const std::size_t j = join - next.nodes.begin();
+    if (!i || !j || i >= lead.edges.size() || j >= next.edges.size() || lead.edges[i] != next.edges[j])
+        return 0;
+    return j;
+}
+} // namespace
+
+ForecastResult review_start(const Graph& graph, routing::Router& router,
+    const GrantWindow& window, const work_point::DepartureTraffic& state,
+    const StartForecast& plan, const std::function<bool(std::string_view, std::uint32_t)>& can_wait) {
+    using enum ForecastResult;
+    if (!can_wait || plan.waiting.size() < 2 || plan.starts.size() != plan.costs.size() ||
+        !plan.local.robot[0] || plan.local.robot[0] >= plan.starts.size() ||
+        !plan.normal.robot[1] || plan.normal.robot[1] >= plan.starts.size() ||
+        !plan.costs[plan.normal.robot[1]][1]) return NoApproach;
+    const auto& idle = plan.starts.front();
+    const auto& peer = plan.starts[plan.local.robot[0]];
+    const auto& oldest = *plan.waiting[0];
+    const auto& local = *plan.waiting[1];
+    const auto end = state.held.find(peer.robot);
+    if (oldest.steps.empty() || local.steps.size() < 2 ||
+        end == state.held.end() || end->second.map != graph.map_id || !end->second.terminal_parking ||
+        end->second.nodes.empty() || end->second.nodes.back() != peer.node ||
+        state.held.contains(idle.robot)) return NoApproach;
+
+    // Прогноз работает на копии. До прибытия второго робота учитываем всю его base.
+    std::vector<ProtectedRoute> bases;
+    std::vector<std::uint32_t> parked;
+    std::vector<ParkingContinuation> exits(state.continuations.begin(), state.continuations.end());
+    for (const auto& [id, base] : state.held) {
+        if (base.map != graph.map_id) continue;
+        if (base.version != graph.version || base.nodes.empty()) return NoExit;
+        bases.push_back(base);
+        if (base.terminal_parking) parked.push_back(base.nodes.back());
+    }
+    for (const auto& o : state.occupants)
+        if (o.map == graph.map_id && o.stationary && !o.has_mission && o.robot != idle.robot)
+            if (const auto v = graph.find_node(o.node)) parked.push_back(*v);
+    bases.push_back({idle.robot, "preview", graph.map_id, graph.version, {idle.node}});
+    const auto preview = [&](const Start& start, const routing::Route& path, std::size_t clear) {
+        ProtectedRoute wanted{start.robot, "preview", graph.map_id, graph.version, path.nodes, path.edges};
+        return preview_departure(graph, router, wanted, state.occupants, bases,
+            {window, parked, exits, [&](auto node) {
+                return (node == path.nodes.back() || !std::ranges::contains(state.goals, node)) &&
+                       can_wait(start.robot, node);
+            }}, clear);
+    };
+    const auto head = preview(idle, plan.ordinary, plan.ordinary.nodes.size());
+    const auto lead = preview(idle, plan.departure, plan.departure.nodes.size());
+    if (!head || !lead) return NoExit;
+
+    // Старшая должна сохранить проход и после выдачи первого участка младшей.
+    const auto goal = graph.find_node(oldest.steps.front().node_id);
+    if (!goal) return NoApproach;
+    const auto path = plan.snapshot.assess(router, peer.robot, peer.node, graph.arrival_nodes(*goal), true);
+    if (!path || !path->clear || path->route.edges.empty()) return NoApproach;
+    // Только в этой копии второй робот уже достиг своей конечной точки.
+    bases.back().nodes = lead->nodes;
+    bases.back().edges = lead->edges;
+    const auto own = std::ranges::find(bases, peer.robot, &ProtectedRoute::robot);
+    *own = {peer.robot, "preview", graph.map_id, graph.version, {peer.node}};
+    std::erase(parked, peer.node);
+    if (lead->nodes.back() != plan.departure.nodes.back())
+        exits.push_back({lead->nodes.back(), plan.departure.nodes.back(), false, idle.robot});
+    else parked.push_back(lead->nodes.back());
+
+    // Учитываем и заявки за пределами матрицы назначений.
+    for (auto* job : plan.waiting.subspan(2)) {
+        if (job->map_id != graph.map_id || job->priority < oldest.priority ||
+            job->steps.empty() || !comparable_move(*job)) continue;
+        const auto start = graph.find_node(job->steps.front().node_id);
+        if (start && std::ranges::contains(graph.arrival_nodes(*start), peer.node)) return CompetingJob;
+    }
+
+    ProtectedRoute next{peer.robot, "preview", graph.map_id, graph.version, path->route.nodes, path->route.edges};
+    const auto gate = FixedRouteGate{}.plan_extension(graph, state.occupants, bases, next,
+        [](auto) { return false; });
+    const bool clear = gate.granted && gate.released_nodes == next.nodes.size();
+    if (!clear && lead->nodes.back() == plan.departure.nodes.back() &&
+        std::ranges::contains(next.nodes, lead->nodes.back())) return NoApproach;
+    // Корпус, встречное ребро и чужая base до слияния не дают права на попутный подъезд.
+    if (!clear && (gate.block != GateResult::Block::Node || gate.blocking_robot != idle.robot ||
+        !gate.free_nodes || gate.free_nodes != before_merge(*lead, path->route))) return NoApproach;
+    if (!preview(peer, path->route, clear ? next.nodes.size() : gate.free_nodes)) return NoApproach;
+
+    // Время до завершения обеих заявок. Остаток пути второго робота
+    // входит в цену старшей ровно один раз. В обычной паре добавляем его здесь.
+    const auto a = onward(graph, router, oldest);
+    const auto b = onward(graph, router, local);
+    if (!a || !b) return Slower;
+    const auto normal = plan.normal.robot[1];
+    const double regular = std::max(plan.ordinary.seconds + a->total(),
+        plan.starts[normal].edge_seconds + plan.costs[normal][1]->seconds + b->total());
+    const double proposed = std::max(peer.edge_seconds + path->route.seconds + a->total(),
+        plan.departure.seconds + b->rest);
+    if (!std::isfinite(regular) || !std::isfinite(proposed) || proposed > regular + 0.001) return Slower;
+    return clear ? Clear : Following;
+}
+
+} // namespace assignment

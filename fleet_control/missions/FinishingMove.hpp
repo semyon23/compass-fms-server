@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <span>
 
 namespace assignment {
 
@@ -20,20 +21,26 @@ inline bool finishing_move(const Mission& m, const Graph& graph, const traffic::
         !state.driving() || !state.localized() || !state.has_pose() ||
         state.pose().map_id() != graph.map_id || !state.errors().empty()) return false;
     const auto step = static_cast<std::size_t>(*m.current_step);
-    if (step + 1 != m.steps.size() || base.nodes.empty()) return false;
+    if (step + 1 != m.steps.size() || !m.steps[step].actions.empty() ||
+        base.edges.size() + 1 != base.nodes.size() || base.reached >= base.edges.size()) return false;
     const auto goal = graph.find_node(m.steps[step].node_id);
     if (!goal || !std::ranges::contains(graph.arrival_nodes(*goal), base.nodes.back())) return false;
-    return m.steps[step].actions.empty() &&
-        base.nodes.size() >= 2 && base.reached == base.nodes.size() - 2 &&
-        base.edges.size() + 1 == base.nodes.size() && base.nodes.back() < graph.nodes.size() &&
-        base.nodes[base.reached] < graph.nodes.size() &&
-        base.edges.back() < graph.edges.size() &&
-        graph.edges[base.edges.back()].from == base.nodes[base.reached] &&
-        graph.edges[base.edges.back()].to == base.nodes.back() &&
-        graph.nodes[base.nodes[base.reached]].id == progress.last_node_id() &&
+    // Проверяем весь путь от последнего подтверждённого узла до финиша.
+    if (base.nodes[base.reached] >= graph.nodes.size()) return false;
+    for (auto i = base.reached; i < base.edges.size(); ++i) {
+        if (base.edges[i] >= graph.edges.size() || base.nodes[i + 1] >= graph.nodes.size()) return false;
+        const auto& edge = graph.edges[base.edges[i]];
+        if (edge.from != base.nodes[i] || edge.to != base.nodes[i + 1]) return false;
+    }
+    return graph.nodes[base.nodes[base.reached]].id == progress.last_node_id() &&
         progress.last_node_index() == base.reached && progress.total_nodes() == base.nodes.size() &&
         progress.released_nodes() == progress.total_nodes() && !progress.waiting_for_release() &&
         progress.update_rejected().empty() && progress.revision() == progress.confirmed_revision() &&
         recovery_assessment::matches_move(state, m.id, step, progress);
+}
+
+// После проверки finishing_move считаем и текущее ребро целиком.
+inline double remaining_seconds(const traffic::ProtectedRoute& base, const routing::Router& router) {
+    return router.path_seconds(std::span(base.edges).subspan(base.reached));
 }
 } // namespace assignment
