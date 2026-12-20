@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "missions/WorkPoint.hpp"
 #include "traffic/TransitYield.hpp"
@@ -49,6 +50,80 @@ TEST_CASE("The transit start window belongs to one confirmed base revision", "[t
     start.finish();
     start.confirm(1, ack + 800ms);
     CHECK_FALSE(start.deadline(1, ack + 801ms));
+}
+
+TEST_CASE("A free edge into a junction is not a usable approach", "[transit-yield][yield-window]") {
+    using namespace traffic;
+    // A → B → C → G. Робот в C может уйти в Q. В B есть боковая ветка к P.
+    auto graph = warehouse();
+    const bool approach = GENERATE(false, true);
+    CAPTURE(approach);
+    if (approach) {
+        // Без боковой ветки B становится точкой ожидания перед C.
+        std::erase_if(graph.edges, [](const auto& e) { return e.from == 4 || e.to == 4; });
+    }
+    routing::Router router(graph, 1);
+    const GrantWindow window(graph, 1);
+    const std::array fleet{TrafficOccupant{"job", "warehouse", "A", true, true, 0.5},
+                           TrafficOccupant{"idle", "warehouse", "C", true, false, 0.5}};
+    const std::array held{ProtectedRoute{"job", "m", "warehouse", 1, {0}, {}, 0}};
+    const ProtectedRoute path{"job", "m", "warehouse", 1, {0, 1, 2, 3}, {0, 1, 2}, 0};
+    const auto yes = [](auto) { return true; };
+    const auto gate = FixedRouteGate{}.plan_extension(graph, fleet, held, path, yes);
+    REQUIRE(gate.granted);
+    REQUIRE(gate.released_nodes == 2);
+    REQUIRE(gate.blocking_robot == "idle");
+    const auto issued = held.front().nodes.size();
+    CHECK_FALSE(TransitYield::should_check(gate, issued));
+
+    // Один и тот же свободный участок. Итог зависит от возможности остановки.
+    const auto end = window.junction_end(held.front().nodes, path.nodes,
+                                         gate.released_nodes - issued, true, yes);
+    REQUIRE(end.has_value());
+    REQUIRE(*end == (approach ? 1 : 0));
+    REQUIRE(TransitYield::should_check(gate, issued, *end) == !approach);
+    if (approach) return;
+
+    const std::array<std::string, 1> idle{"idle"};
+    const std::array<std::uint32_t, 1> goals{3};
+    const auto move = plan_transit_yield(graph, router, window,
+        {fleet, held, goals, {}}, path, idle, TransitYield::max_wait_seconds);
+    REQUIRE(move);
+    REQUIRE(move->moves.size() == 1);
+    CHECK(move->moves.front().robot == "idle");
+    CHECK(move->moves.front().route.nodes == std::vector<std::uint32_t>{2, 5});
+    // Пока нет State об освобождении C, реальный проезд остаётся закрытым.
+    CHECK_FALSE(FixedRouteGate{}.check(graph, fleet, held, path).granted);
+    auto cleared = fleet;
+    cleared[1].node = "Q";
+    CHECK(FixedRouteGate{}.check(graph, cleared, held, path).granted);
+
+    // Если Q нужна другой заявке, безопасного выезда нет.
+    const std::array<std::uint32_t, 2> busy{3, 5};
+    CHECK_FALSE(plan_transit_yield(graph, router, window,
+        {fleet, held, busy, {}}, path, idle, TransitYield::max_wait_seconds));
+}
+
+TEST_CASE("A transit yield is checked at most once per decision", "[transit-yield][yield-window]") {
+    using namespace traffic;
+    // Уже выдано три узла. Проверяем продление, а не только первый старт.
+    GateResult gate{.granted = true, .released_nodes = 4, .blocking_robot = "parked"};
+    CHECK_FALSE(TransitYield::should_check(gate, 3));
+    CHECK(TransitYield::should_check(gate, 3, 0));
+    CHECK_FALSE(TransitYield::should_check(gate, 3, 1));
+
+    SECTION("no physical blocker") { gate.blocking_robot.clear(); }
+    SECTION("wait already selected") { gate.wait.emplace(); }
+    SECTION("shorter free route") { gate.shorter_tail = true; }
+    SECTION("detour or denial is evaluated before the window") {
+        if (GENERATE(false, true)) gate.detour.emplace();
+        else gate.granted = false;
+        CHECK(TransitYield::should_check(gate, 3));
+        CHECK_FALSE(TransitYield::should_check(gate, 3, 0));
+        return;
+    }
+    CHECK_FALSE(TransitYield::should_check(gate, 3));
+    CHECK_FALSE(TransitYield::should_check(gate, 3, 0));
 }
 
 TEST_CASE("A transit yield opens the whole short route before committing the first move", "[transit-yield]") {

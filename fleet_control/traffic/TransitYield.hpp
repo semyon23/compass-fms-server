@@ -32,6 +32,16 @@ struct TransitYield {
     static constexpr double max_wait_seconds = 30;
     static constexpr double state_margin_seconds = 0.5;
 
+    // До расчёта границы сравниваем уступку с объездом или полным запретом.
+    // Для прямого пути ждём результата проверки места остановки.
+    static bool should_check(const GateResult& route, std::size_t issued_nodes,
+                             std::optional<std::size_t> window_edges = {}) {
+        if (route.wait || route.shorter_tail) return false;
+        const bool direct = route.granted && !route.detour && route.released_nodes > issued_nodes;
+        if (!window_edges) return !direct;
+        return direct && *window_edges == 0 && !route.blocking_robot.empty();
+    }
+
     std::vector<TransitMove> moves;
     double seconds = 0; // Время до освобождения с запасом на подтверждения.
 };

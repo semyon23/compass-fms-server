@@ -160,8 +160,7 @@ bool MissionRunner::try_transit_yield(const GrantCandidate& candidate, const Gra
     const traffic::GateResult& allowed, std::int64_t now, bool& searched) {
     const auto& waiting = *candidate.mission;
     const auto& current = traffic_routes_.at(waiting.robot_id);
-    if (!waiting.yield_from.empty() || allowed.wait || allowed.shorter_tail ||
-        (!allowed.detour && allowed.granted && allowed.released_nodes > current.nodes.size())) return false;
+    if (!waiting.yield_from.empty()) return false;
 
     const auto revision = candidate.plan->progress[candidate.step].revision();
     auto& wait = candidate.plan->transit_wait;
@@ -227,6 +226,8 @@ bool MissionRunner::try_transit_yield(const GrantCandidate& candidate, const Gra
         idle.push_back(robot.robot_id);
     }
     if (idle.empty()) return false;
+    // Не тратим единственный поиск за такт на робота, который занят другой миссией.
+    if (allowed.granted && !allowed.detour && !std::ranges::contains(idle, allowed.blocking_robot)) return false;
     searched = true;
     const auto protection = departure_protection(graph, active, {}, true);
     const auto proposal = traffic::plan_transit_yield(graph, *router, timed->grant_window,

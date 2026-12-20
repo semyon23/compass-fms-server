@@ -242,7 +242,9 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
             actual_record["wait"]["left_ms"] = expected_left;
     }
     REQUIRE(actual_record.dump() == frame.at("gate").dump());
-    if (frame.value("wait_for_transit_yield", false)) return actual;
+    // Для поздней уступки заново проверяем фактическую границу base.
+    const bool yielding = frame.value("wait_for_transit_yield", false);
+    if (yielding && !frame.contains("window_edges")) return actual;
     if (const auto turn = frame.find("opposing_turn"); turn != frame.end()) {
         // Очередь прервала расчёт до выбора окна. Выдачи на этом такте нет.
         REQUIRE(actual.detour);
@@ -379,6 +381,10 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         REQUIRE_FALSE(frame.value("hold_before_fork", false));
     }
     REQUIRE(result == frame.at("window_edges").get<std::size_t>());
+    if (yielding) {
+        REQUIRE(group == frame.end());
+        REQUIRE(TransitYield::should_check(actual, old, result));
+    }
     return actual;
 }
 } // namespace

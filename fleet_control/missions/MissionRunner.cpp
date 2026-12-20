@@ -3540,11 +3540,18 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         });
                     }
                 }
-                if (at_boundary && try_transit_yield(candidate, *graph, active, occupants, held, wanted, allowed,
-                                                     now, searched_transit_yield)) {
+                const auto wait_for_yield = [&](std::optional<std::size_t> edges = {}) {
+                    if (!at_boundary || !traffic::TransitYield::should_check(allowed, old_size, edges)) return false;
+                    // При нулевой выдаче проверяем владельца до обхода всего парка.
+                    if (edges && traffic_routes_.contains(allowed.blocking_robot)) return false;
+                    if (!try_transit_yield(candidate, *graph, active, occupants, held, wanted, allowed,
+                                           now, searched_transit_yield)) return false;
                     plan.base_wait.note("peer_state", allowed.blocking_robot);
                     traffic_wait_reason_[mission->id] = "waiting for confirmed transit clearance";
                     capture.observe([](json& f) { f["wait_for_transit_yield"] = true; });
+                    return true;
+                };
+                if (wait_for_yield()) {
                     capture.finish(*graph, wanted.nodes, opposing, mission->robot_id);
                     continue;
                 }
@@ -3905,6 +3912,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                             for (const auto& e : it->second.sequence) saved.push_back(e.key);
                     }
                 });
+                // Свободное ребро может вести на перекрёсток без выезда.
+                // Сохраняем очередь группы и запланированную проверку у развилки.
+                if (!group && !hold_for_review && wait_for_yield(grant_edges)) {
+                    capture.finish(*graph, next_nodes, opposing, mission->robot_id);
+                    continue;
+                }
                 // Встречная заявка появилась на прямом пути. Проверяем также
                 // свободный объезд, если ранее уже выбрали порядок выезда.
                 const bool check_order = detour && !allowed.wait && !timing.transit_clearance && !group &&
