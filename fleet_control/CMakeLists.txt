@@ -102,6 +102,7 @@ if(FMS_BUILD_TESTS)
             missions/RecoveryAssessment.cpp
             missions/ExecutionRecovery.cpp
             unit_tests/test_fixed_route_gate.cpp
+            unit_tests/test_branch_choice.cpp
             unit_tests/test_point_passage.cpp
             unit_tests/test_decision_replay.cpp
             unit_tests/test_group_passage.cpp

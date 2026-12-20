@@ -11,6 +11,7 @@
 #include "missions/DecisionCapture.hpp"
 #include "missions/ExitConfirmation.hpp"
 #include "missions/GroupTurnPause.hpp"
+#include "missions/BranchGuard.hpp"
 #include "env_config.hpp"
 #include "traffic/IntersectionRequests.hpp"
 #include "traffic/SideExit.hpp"
@@ -2767,6 +2768,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 bool reserved = false;
                 std::optional<std::uint32_t> approach_to;
                 std::optional<traffic::DepartureOrder> departure_order;
+                bool branch_change = false;
             };
             std::vector<PendingGrant> pending;
             std::vector<traffic::JunctionBid> bids;
@@ -2993,6 +2995,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             std::map<std::string_view, const traffic::TrafficOccupant*> inventory;
             for (const auto& occupant : occupants) inventory.emplace(occupant.robot, &occupant);
             bool searched_transit_yield = false;
+            const traffic::BranchGuard branches{turns, departure_orders, mission_stream_epoch_};
             for (std::size_t candidate_index = 0; candidate_index < ordered.size(); ++candidate_index) {
                 const auto& candidate = ordered[candidate_index];
                 auto* mission = candidate.mission;
@@ -3083,6 +3086,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                          {"base_request", progress.base_requested()},
                          {"allow_following_approach", allow_following_approach}, {"wanted", wanted}, {"held", held},
                          {"occupants", occupants}, {"can_wait", json::object()}, {"observations", json::object()}};
+                    // Отмечаем возврат только в кадре диагностики. Выданная base не меняется.
+                    if (const auto via = traffic::replay::confirmed_return_via(current))
+                        f["confirmed_return_via"] = graph->nodes.at(*via).id;
                 });
                 const auto can_wait = [&](std::uint32_t node) {
                     if (!passages) passages.emplace(traffic_passages(active));
@@ -3200,6 +3206,17 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         });
                     }
                 }
+                // Сравниваем ветки только перед ближайшей развилкой.
+                if (at_boundary && !plan.detour_review && old_size < wanted.nodes.size() &&
+                    timed->grant_window.is_junction(wanted.nodes[old_size]) &&
+                    branches.allows(*mission, step, wanted, plan.service_turn)) {
+                    timing.branch.emplace(candidate.rank.wait_ms, [&](std::uint32_t node) {
+                        const bool ok = stop_admitted(*mission, plan, step, node, false, false);
+                        capture.observe([&](json& f) { f["branch_stops"][std::to_string(node)] = ok; });
+                        return ok;
+                    });
+                    capture.observe([](json& f) { f["compare_branches"] = true; });
+                }
                 const auto same_direction = [&](std::span<const std::uint32_t> path, std::size_t i) {
                     if (!i || i + 1 >= path.size()) return false;
                     const bool ok = follow_stop(candidate, *graph, path[i - 1], path[i], path[i + 1]);
@@ -3306,6 +3323,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         recheck_clear_tail = false;
                         recheck_cyclic_approach = false;
                         timing.fork.reset();
+                        timing.branch.reset();
+                        capture.observe([](json& f) { f.erase("compare_branches"); });
                         allowed = check_route();
                         detour_group = choose_detour_group(allowed);
                     }
@@ -3720,9 +3739,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const bool check_loop = local_departure && plan.traffic_detours[step] &&
                     candidate.step_attempt == 1 && !at_boundary && !stage_first_base &&
                     !mission->transit_yield && !group && !detour && grant_edges >= 2;
-                // Не задерживаем независимый подъезд или согласованный проезд группы.
-                const bool hold_branch = allowed.review_at_fork && !at_boundary && !group && !detour &&
-                    grant_edges >= 2;
+                const bool hold_branch = allowed.hold_before_fork(grant_edges, group.has_value());
                 const bool hold_for_review = hold_branch || (check_loop && traffic::FixedRouteGate::review_departure_loop(
                     window, current, wanted, allowed, grant_edges, [&](auto i) {
                         return (i + 1 == next_nodes.size() || can_wait(next_nodes[i])) && can_stop(i);
@@ -3861,6 +3878,11 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 }
                 capture.finish(*graph, next_nodes, opposing, mission->robot_id);
                 if (hold_for_review) {
+                    if (hold_branch && timing.branch && candidate.rank.wait_ms < traffic::DetourTiming::max_exit_wait) {
+                        // Повторный State сохраняет исходный срок на этой границе.
+                        const auto left = traffic::DetourTiming::max_exit_wait - candidate.rank.wait_ms;
+                        watch_state(allowed.blocking_robot, tick + std::chrono::milliseconds(left));
+                    }
                     plan.base_wait.note("review");
                     continue;
                 }
@@ -4155,6 +4177,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                                    following_exit, grants_when_checked,
                                    group_exit && grant_edges > traffic::GrantWindow::intersection_lookahead});
                 pending.back().common_approach = common_approach;
+                pending.back().branch_change = allowed.branch_change;
                 if (agreed)
                     pending.back().departure_order = std::move(group->order);
                 // Для обычной пары сравниваем путь до цели, а выдаём только проверенную base.
@@ -4260,6 +4283,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     grants != proposal.grants_when_checked) continue;
                 if (extensions_.contains(mission.id) || confirmations.contains(mission.id) ||
                     postponed.contains(mission.id)) continue;
+                // Другой робот мог получить проезд после нашего расчёта.
+                // Участник новой очереди пересчитает поворот на следующем такте.
+                if (proposal.branch_change && branches.in_group(proposal.route)) {
+                    candidate.plan->base_wait.note("recheck");
+                    continue;
+                }
                 if (mission.transit_yield && traffic_routes_.at(mission.robot_id).edges.empty() &&
                     (grants != proposal.grants_when_checked || !transit_yield_current(mission))) continue;
                 const auto count = proposal.route.nodes.size();

@@ -38,6 +38,16 @@ namespace replay {
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
+// В пределах одного шага State подтвердил A → B → A.
+// Дальнейший путь и причину возврата здесь не оцениваем.
+inline std::optional<std::uint32_t> confirmed_return_via(const ProtectedRoute& base) {
+    const auto i = base.reached;
+    if (i < 2 || i >= base.nodes.size() || i > base.edges.size()) return std::nullopt;
+    if (base.nodes[i - 2] != base.nodes[i] || base.nodes[i - 1] == base.nodes[i])
+        return std::nullopt;
+    return base.nodes[i - 1];
+}
+
 inline json map_record(const Graph& graph, double speed) {
     auto nodes = json::array();
     auto edges = json::array();

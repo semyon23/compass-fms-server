@@ -125,11 +125,17 @@ namespace traffic {
         // Индекс первого занятого узла на исходном пути при свободном объезде.
         // Для конфликта на ребре или по габаритам такого вывода не делаем.
         std::optional<std::size_t> bypassed_node;
-        // На ходу это только повод не выдавать поворот. Нового разрешения нет.
+        // Сохраняем подход до развилки. Решение о повороте ещё не принято.
         bool review_at_fork = false;
         // Источник конфликта нужен только для диагностики остановки.
         enum class Block { Unknown, Node, Lane, Footprint, Passage, Step };
         Block block = Block::Unknown;
+        bool branch_change = false;  // Самостоятельный выбор поворота до выдачи base.
+
+        // Не задерживаем независимый подъезд или согласованный проезд группы.
+        bool hold_before_fork(std::size_t edges, bool grouped) const {
+            return review_at_fork && !grouped && !detour && edges >= 2;
+        }
     };
 
     // All possibly issued step bases from one verified mission/attempt.
@@ -210,6 +216,13 @@ namespace traffic {
             std::function<bool(std::uint32_t, bool)> stop_admitted;
         };
         std::optional<Fork> fork{};
+
+        // Только на подтверждённой границе. Время уже проведено в этой точке.
+        struct Branch {
+            std::uint64_t waited_ms;
+            std::function<bool(std::uint32_t)> stop;
+        };
+        std::optional<Branch> branch{};
     };
 
     // Один срок на границу base. Храним только решение подождать, без разрешения ехать.

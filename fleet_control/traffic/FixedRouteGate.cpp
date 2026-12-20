@@ -2,6 +2,7 @@
 #include "traffic/GroupDetour.hpp"
 #include "traffic/PointPassage.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -90,6 +91,83 @@ std::optional<Time> confirmed_exit_time(const ProtectedRoute& owner, const Resou
         window.remaining_time(edges.first(leave_after), progress ? *progress : ForecastProgress{0, 1.0});
     if (duration > time_left - DetourTiming::limits.release_margin) return std::nullopt;
     return duration + DetourTiming::limits.release_margin;
+}
+
+// Робот подтвердил P. До выдачи P → X → B можно выбрать другой выход из X.
+// release возвращает 0 для свободного ребра и nullopt для неизвестного срока.
+template<class Release>
+GateResult compare_branches(const Graph& graph, routing::Router& router, const GrantWindow& window,
+    const ProtectedRoute& wanted, const DetourTiming& timing, const FixedRouteGate::CanWait& can_wait,
+    BaseGuard& guard, RobotId robot, GateResult direct, Release release) {
+    const auto at = wanted.reached;
+    const auto nodes = std::span(wanted.nodes).subspan(at);
+    const auto edges = std::span(wanted.edges).subspan(at);
+    const auto blocked = direct.free_nodes - at;
+    if (blocked < 3 || blocked > GrantWindow::intersection_lookahead ||
+        window.is_junction(nodes[0]) || !window.is_junction(nodes[1]) ||
+        timing.ready_opposing(nodes)) return direct;
+
+    // Учитываем только эту развилку и текущий шаг. Из тупика можно
+    // стартовать, но возврат через X уже входит в выбранный манёвр.
+    const auto fork = nodes[1];
+    if (nodes[2] == nodes[0] ||
+        std::ranges::contains(std::span(wanted.nodes).first(at), fork) ||
+        std::ranges::contains(nodes.subspan(2), fork)) return direct;
+
+    // Учитываем время подъезда только до пригодной остановки перед занятым местом.
+    const auto safe = [&](auto node) { return can_wait(node) && timing.branch->stop(node); };
+    const auto approach = [&](auto path, auto lanes, std::size_t clear, Time leave) {
+        const auto stop = [&](auto i) { return !window.is_junction(path[i]) && safe(path[i]); };
+        const auto exit = window.junction_end(nodes.first(1), path, clear, false, stop).value_or(0);
+        if (exit < 2) return std::pair{std::size_t{0}, kForever};
+        // За первой разрешённой остановкой возможна новая очередь.
+        const auto drive = window.remaining_time(lanes.first(exit), {0, 1.0});
+        return std::pair{exit, std::max<Time>(0, leave - drive)};
+    };
+    const auto leave = release(edges[blocked - 1], nodes[blocked], {});
+    if (!leave) return direct;
+    const auto [exit, wait] = approach(nodes, edges, blocked - 1, *leave);
+    constexpr auto margin = DetourTiming::limits.release_margin;
+    if (!exit || wait <= margin) return direct;
+
+    // Ищем независимую ветку. Повторный въезд в base того же лидера
+    // за развилкой оставит нас в той же очереди.
+    auto other = router.route(nodes.front(), nodes.last(1), [&](auto edge, auto to) {
+        const auto from = graph.edges[edge].from;
+        if (from == nodes.front()) return edge == edges.front();
+        if (to == nodes.front() || (from == nodes[1] && to == nodes[2])) return false;
+        const auto until = release(edge, to, direct.blocking_robot);
+        return until && (from != nodes[1] || !*until);
+    }, 4'000);
+    if (!other || other->edges.size() < 3 || timing.ready_opposing(other->nodes)) return direct;
+
+    // Оценка выезда не освобождает ресурс. В base пойдёт только свободный выход.
+    auto clear = other->edges.size();
+    Time ready = 0;
+    for (std::size_t i = 0; i < other->edges.size(); ++i) {
+        const auto until = release(other->edges[i], other->nodes[i + 1], direct.blocking_robot);
+        if (!until) return direct;
+        if (!*until) continue;
+        clear = std::min(clear, i);
+        ready = std::max(ready, *until);
+    }
+    if (clear < 2 || clear >= GrantWindow::intersection_lookahead) return direct;
+    const auto [end, delay] = approach(std::span(other->nodes), std::span(other->edges), clear, ready);
+    if (!end) return direct;
+    // Если обе ветки надолго закрыты, оставляем развилку свободной.
+    // GrantWait отсчитывает один срок на позицию, включая повторные State.
+    constexpr auto limit = DetourTiming::max_exit_wait;
+    if (std::min(wait, delay) > limit && timing.branch->waited_ms < limit && safe(nodes[0])) {
+        direct.review_at_fork = true;
+        return direct;
+    }
+    if (other->seconds + (delay + margin) / 1000.0 >= router.path_seconds(edges) + wait / 1000.0 ||
+        guard.extend(robot, 1, std::span(other->nodes).first(end + 1), std::span(other->edges).first(end)))
+        return direct;
+    return {.granted = true,
+            .reason = std::format("branch via {} (wait {} vs {} ms)", graph.nodes[other->nodes[2]].id, delay, wait),
+            .released_nodes = at + 1 + end, .detour = std::move(other),
+            .shorter_tail = true, .branch_change = true};
 }
 
 // Встречный должен стоять на границе своей base. Проверяем каждое ребро
@@ -1518,7 +1596,45 @@ GateResult FixedRouteGate::check_impl(
             }
             GateResult result{i > old_size, std::move(reason), i, {}, {}, std::move(blocker), free_nodes};
             result.block = conflict;
-            return before_fork(std::move(result));
+            result = before_fork(std::move(result));
+            if (!detour_router || !timing || !timing->branch || !timing->observe || !timing->ready_opposing ||
+                !grant_window || timing->waiting || timing->transit_clearance || old.reached + 1 != old_size ||
+                !result.granted || result.detour || result.review_at_fork || geometry_blocked) return result;
+
+            // Снимаем состояние каждого владельца один раз за поиск.
+            struct Sample { const ProtectedRoute* route; DetourObservation state; };
+            std::map<RobotId, Sample> samples;
+            const auto release = [&](auto e, auto to, std::string_view avoid) -> std::optional<Time> {
+                if (free(e, to)) return 0;
+                const auto from = graph.edges[e].from;
+                auto owner = guard.owner(resources.node_resource(to));
+                const auto lane = guard.owner(resources.lane_resource(e));
+                // Габарит на общем узле может перекрывать и выход с него.
+                // Его освобождение проверяем по всей подтверждённой base.
+                if (!owner && !lane && geometry.edge_blocker(wanted.robot, e))
+                    owner = guard.owner(resources.node_resource(from));
+                if (!owner || *owner == robot || (lane && *lane != robot && *lane != *owner)) return {};
+                auto it = samples.find(*owner);
+                if (it == samples.end()) {
+                    const auto peer = std::ranges::find_if(issued, [&](auto p) { return ids.at(p->robot) == *owner; });
+                    if (peer == issued.end()) return {};
+                    it = samples.emplace(*owner, Sample{*peer, timing->observe(**peer)}).first;
+                }
+                const auto& base = *it->second.route;
+                if (base.robot == avoid) return {};
+                if (auto other = geometry.edge_blocker(wanted.robot, e); other && *other != base.robot) return {};
+                if (auto other = geometry.node_blocker(wanted.robot, to); other && *other != base.robot) return {};
+                const auto& state = it->second.state;
+                if (!state.moving_order || state.moving_order->map_version != base.version) return {};
+                const auto path = std::span(base.nodes).subspan(base.reached);
+                const auto clear = DepartureGeometry{graph, occupants}.clear_after(
+                    base.robot, path, wanted.robot, std::array{from, to});
+                if (!clear || !*clear || *clear > state.confirmed_exit_edges) return {};
+                return confirmed_exit_time(base, resources, e, path[*clear - 1], *grant_window, state.confirmed_exit_edges,
+                    DetourTiming::state_interval, false, state.fresh && state.progress ? &*state.progress : nullptr);
+            };
+            return compare_branches(graph, *detour_router, *grant_window, wanted, *timing,
+                                    *can_wait, guard, robot, std::move(result), release);
         }
         if (recheck_clear_tail && detour_router && old.reached + 1 == old_size && start != goal) {
             // Сравниваем только остаток от стыка. Выданные рёбра уже проехали.
