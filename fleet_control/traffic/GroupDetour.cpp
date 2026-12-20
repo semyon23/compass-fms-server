@@ -412,6 +412,20 @@ GroupTurn::Next GroupTurn::review(const Graph& graph, std::span<const TrafficOcc
     const auto front = std::ranges::find(bases, leader, &ProtectedRoute::robot);
     if (!active || now >= until || route.map != graph.map_id || route.version != graph.version ||
         !at_boundary(route) || (peer && !at_boundary(*peer))) return Next::Replan;
+    if (pair) {
+        // Пока ждём, у встречного и владельца могли измениться резервы.
+        if (!at_boundary(pair->b)) return Next::Replan;
+        // Новый заказ начинается в точке прибытия. Ждём выдачу и State
+        // в пределах прежнего срока. При движении пересчитываем очередь.
+        if (front != bases.end() && pair->starting(*front))
+            return motion.moving_order ? Next::Replan : Next::Hold;
+        // Продление за выездом допустимо. Его остаток проверит clear ниже.
+        if (front != bases.end() &&
+            (front->reached < pair->owner.reached ||
+             std::ranges::mismatch(pair->owner.nodes, front->nodes).in1 != pair->owner.nodes.end() ||
+             std::ranges::mismatch(pair->owner.edges, front->edges).in1 != pair->owner.edges.end()))
+            return Next::Replan;
+    }
     const FixedRouteGate gate;
     const auto clear = [&](const auto& robots, const auto& held) {
         return gate.check(graph, robots, held, route).granted &&
@@ -425,7 +439,8 @@ GroupTurn::Next GroupTurn::review(const Graph& graph, std::span<const TrafficOcc
             r->stationary && r->node == graph.nodes[exit_node].id;
     };
     if (front == bases.end())
-        return idle_at_exit() && clear(fleet, bases) ? Next::Grant : Next::Replan;
+        return !(pair && pair->review_only()) && idle_at_exit() && clear(fleet, bases)
+            ? Next::Grant : Next::Replan;
     if (front->key != key || front->map != route.map || front->version != route.version ||
         leave >= front->nodes.size() ||
         front->nodes[leave] != exit_node) return Next::Replan;
@@ -433,12 +448,24 @@ GroupTurn::Next GroupTurn::review(const Graph& graph, std::span<const TrafficOcc
     if (order && (order->sequence.empty() || !order->sequence.front().same_path(*front)))
         return Next::Replan;
 
+    if (pair && pair->review_only()) {
+        // State может уже показать остановку, пока в control ещё старый шаг.
+        // Это основание только подождать. Оно не разрешает встречный проезд.
+        const auto r = std::ranges::find(fleet, leader, &TrafficOccupant::robot);
+        if (leave == front->edges.size() && r != fleet.end() && r->map == route.map &&
+            r->node == graph.nodes[exit_node].id &&
+            (front->reached == leave || (front->reached + 1 == leave && r->stationary)))
+            return Next::Hold;
+        if (front->reached >= leave) return Next::Replan;
+    }
+
     // Выезд уже принят control. Только здесь проверяем настоящую выдачу.
     if (front->reached >= leave)
         return clear(fleet, bases) ? Next::Grant : Next::Replan;
-    // Последнее ребро остаётся в резерве до закрытия миссии. Только ждём.
-    if (terminal_exit && front->reached + 1 == leave && (idle_at_exit() ||
-        (motion.arrival && motion.arrival->order.map_version == route.version &&
+    // State о прибытии может прийти раньше обновления резерва. Это возможно
+    // и на промежуточном шаге. Пока ребро занято, разрешено только ждать.
+    if (front->reached + 1 == leave && (idle_at_exit() ||
+        ((terminal_exit || pair) && motion.arrival && motion.arrival->order.map_version == route.version &&
          motion.arrival->order.revision >= revision))) return Next::Hold;
     if (!motion.moving_order || motion.moving_order->map_version != route.version ||
         motion.moving_order->revision < revision) return Next::Replan;

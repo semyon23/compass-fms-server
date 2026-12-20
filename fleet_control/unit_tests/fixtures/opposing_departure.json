@@ -1,0 +1,742 @@
+{
+ "map": {
+  "edges": [
+   [
+    "A0_A",
+    1,
+    0,
+    3,
+    0,
+    1
+   ],
+   [
+    "A_A0",
+    0,
+    1,
+    3,
+    0,
+    1
+   ],
+   [
+    "A_X",
+    0,
+    10,
+    2,
+    0,
+    1
+   ],
+   [
+    "X_Y",
+    10,
+    11,
+    3,
+    0,
+    1
+   ],
+   [
+    "Y_X",
+    11,
+    10,
+    3,
+    0,
+    1
+   ],
+   [
+    "Y_G",
+    11,
+    6,
+    3,
+    0,
+    0.45
+   ],
+   [
+    "B0_B",
+    3,
+    2,
+    2.9999999999999964,
+    0,
+    1
+   ],
+   [
+    "B_Y",
+    2,
+    11,
+    2,
+    0,
+    1
+   ],
+   [
+    "X_H",
+    10,
+    7,
+    3.2015621187164243,
+    0,
+    1
+   ],
+   [
+    "O_X",
+    8,
+    10,
+    2.5,
+    0,
+    1
+   ],
+   [
+    "X_T",
+    10,
+    9,
+    4,
+    0,
+    1
+   ],
+   [
+    "A0_D",
+    1,
+    4,
+    11.180339887498949,
+    0,
+    1
+   ],
+   [
+    "D_E",
+    4,
+    5,
+    13,
+    0,
+    1
+   ],
+   [
+    "E_G",
+    5,
+    6,
+    7,
+    0,
+    1
+   ]
+  ],
+  "map": "test-opposing",
+  "nodes": [
+   [
+    "A",
+    22.223736810684205,
+    -17.7454177379608
+   ],
+   [
+    "A0",
+    19.223736810684205,
+    -17.7454177379608
+   ],
+   [
+    "B",
+    29.223736810684205,
+    -17.7454177379608
+   ],
+   [
+    "B0",
+    32.2237368106842,
+    -17.7454177379608
+   ],
+   [
+    "D",
+    14.223736810684205,
+    -27.7454177379608
+   ],
+   [
+    "E",
+    27.223736810684205,
+    -27.7454177379608
+   ],
+   [
+    "G",
+    27.223736810684205,
+    -20.7454177379608
+   ],
+   [
+    "H",
+    22.223736810684205,
+    -20.2454177379608
+   ],
+   [
+    "O",
+    24.223736810684205,
+    -20.2454177379608
+   ],
+   [
+    "T",
+    24.223736810684205,
+    -13.7454177379608
+   ],
+   [
+    "X",
+    24.223736810684205,
+    -17.7454177379608
+   ],
+   [
+    "Y",
+    27.223736810684205,
+    -17.7454177379608
+   ]
+  ],
+  "schema": 1,
+  "speed": 1,
+  "version": 1
+ },
+ "accepted": {
+  "allow_following_approach": false,
+  "at_ms": 1797780708447,
+  "attempt": 1,
+  "base_request": true,
+  "can_wait": {
+   "0": true
+  },
+  "compare_branches": true,
+  "confirm": false,
+  "held": [
+   {
+    "edges": [
+     0
+    ],
+    "key": "seven/0/s0",
+    "map": "test-opposing",
+    "nodes": [
+     1,
+     0
+    ],
+    "reached": 1,
+    "robot": "amr-01",
+    "terminal_parking": false,
+    "version": 1
+   },
+   {
+    "edges": [
+     6,
+     7,
+     4,
+     8
+    ],
+    "key": "nine/0/s0",
+    "map": "test-opposing",
+    "nodes": [
+     3,
+     2,
+     11,
+     10,
+     7
+    ],
+    "reached": 1,
+    "robot": "amr-02",
+    "terminal_parking": true,
+    "version": 1
+   }
+  ],
+  "mission": "seven",
+  "observations": {
+   "amr-02": {
+    "confirmed_exit_edges": 3,
+    "departure_state_ms": 1797780708444,
+    "fresh": false,
+    "progress": null
+   }
+  },
+  "occupants": [
+   {
+    "has_mission": true,
+    "map": "test-opposing",
+    "node": "A",
+    "pose": {
+     "order": "seven-s0",
+     "sequence": 2,
+     "x": 22.21785281583553,
+     "y": -17.7454177379608
+    },
+    "radius": 0.55,
+    "robot": "amr-01",
+    "stationary": false
+   },
+   {
+    "has_mission": true,
+    "map": "test-opposing",
+    "node": "B",
+    "pose": {
+     "order": "nine-s0",
+     "sequence": 2,
+     "x": 29.22967687576587,
+     "y": -17.74541773795411
+    },
+    "radius": 0.55,
+    "robot": "amr-02",
+    "stationary": false
+   },
+   {
+    "has_mission": false,
+    "map": "test-opposing",
+    "node": "T",
+    "pose": {
+     "order": "eight-s0",
+     "sequence": 4,
+     "x": 24.2237368106843,
+     "y": -13.751613239055173
+    },
+    "radius": 0.55,
+    "robot": "amr-03",
+    "stationary": true
+   }
+  ],
+  "opposing": [],
+  "prior_wait": null,
+  "rank": 1,
+  "ready_opposing": [
+   {
+    "path": [
+     0,
+     10,
+     11,
+     6
+    ],
+    "queued": false
+   }
+  ],
+  "recheck_clear_tail": false,
+  "recheck_departure": false,
+  "remaining": 0,
+  "revision": 1,
+  "router": true,
+  "stage_first_base": false,
+  "stage_junction": true,
+  "step": 0,
+  "wait_ms": 8764,
+  "wanted": {
+   "edges": [
+    0,
+    2,
+    3,
+    5
+   ],
+   "key": "seven/0/s0",
+   "map": "test-opposing",
+   "nodes": [
+    1,
+    0,
+    10,
+    11,
+    6
+   ],
+   "reached": 1,
+   "robot": "amr-01",
+   "terminal_parking": false,
+   "version": 1
+  }
+ },
+ "moving": {
+  "allow_following_approach": false,
+  "at_ms": 1797780708646,
+  "attempt": 1,
+  "base_request": true,
+  "can_wait": {},
+  "compare_branches": true,
+  "confirm": false,
+  "held": [
+   {
+    "edges": [
+     0
+    ],
+    "key": "seven/0/s0",
+    "map": "test-opposing",
+    "nodes": [
+     1,
+     0
+    ],
+    "reached": 1,
+    "robot": "amr-01",
+    "terminal_parking": false,
+    "version": 1
+   },
+   {
+    "edges": [
+     6,
+     7,
+     4,
+     8
+    ],
+    "key": "nine/0/s0",
+    "map": "test-opposing",
+    "nodes": [
+     3,
+     2,
+     11,
+     10,
+     7
+    ],
+    "reached": 1,
+    "robot": "amr-02",
+    "terminal_parking": true,
+    "version": 1
+   }
+  ],
+  "mission": "seven",
+  "observations": {
+   "amr-02": {
+    "confirmed_exit_edges": 3,
+    "fresh": true,
+    "moving_order": {
+     "map_version": 1,
+     "revision": 2
+    },
+    "progress": {
+     "confirmed_edges": 3,
+     "incoming_remaining": 1,
+     "observed_at": 1998,
+     "remaining_fraction": 1
+    }
+   }
+  },
+  "occupants": [
+   {
+    "has_mission": true,
+    "map": "test-opposing",
+    "node": "A",
+    "pose": {
+     "order": "seven-s0",
+     "sequence": 2,
+     "x": 22.21785281583553,
+     "y": -17.7454177379608
+    },
+    "radius": 0.55,
+    "robot": "amr-01",
+    "stationary": false
+   },
+   {
+    "has_mission": true,
+    "map": "test-opposing",
+    "node": "B",
+    "pose": {
+     "order": "nine-s0",
+     "sequence": 2,
+     "x": 29.22468361909071,
+     "y": -17.745417737959706
+    },
+    "radius": 0.55,
+    "robot": "amr-02",
+    "stationary": false
+   },
+   {
+    "has_mission": false,
+    "map": "test-opposing",
+    "node": "T",
+    "pose": {
+     "order": "eight-s0",
+     "sequence": 4,
+     "x": 24.2237368106843,
+     "y": -13.751613239055173
+    },
+    "radius": 0.55,
+    "robot": "amr-03",
+    "stationary": true
+   }
+  ],
+  "opposing": [],
+  "prior_wait": {
+   "base": "nine/0/s0",
+   "blocker": "amr-02",
+   "confirmed_exit": true,
+   "continuation_left_ms": 22315,
+   "left_ms": 9802,
+   "reached": 1,
+   "reason": "node X is reserved by robot amr-02 (wait for next State before reversing, direct 11.67s, detour 34.18s)",
+   "review": {
+    "left_ms": 802,
+    "state_at_ms": 1797780708444
+   },
+   "route": "seven/0/s0",
+   "timed_path": [
+    0,
+    10,
+    11,
+    6
+   ]
+  },
+  "rank": 1,
+  "ready_opposing": [
+   {
+    "path": [
+     0,
+     10,
+     11,
+     6
+    ],
+    "queued": false
+   },
+   {
+    "path": [
+     0,
+     10,
+     11,
+     6
+    ],
+    "queued": false
+   }
+  ],
+  "recheck_clear_tail": false,
+  "recheck_departure": false,
+  "remaining": 0,
+  "revision": 1,
+  "router": true,
+  "stage_first_base": false,
+  "stage_junction": true,
+  "step": 0,
+  "wait_ms": 8963,
+  "wanted": {
+   "edges": [
+    0,
+    2,
+    3,
+    5
+   ],
+   "key": "seven/0/s0",
+   "map": "test-opposing",
+   "nodes": [
+    1,
+    0,
+    10,
+    11,
+    6
+   ],
+   "reached": 1,
+   "robot": "amr-01",
+   "terminal_parking": false,
+   "version": 1
+  }
+ },
+ "repeated": {
+  "allow_following_approach": false,
+  "at_ms": 1797780709861,
+  "attempt": 1,
+  "base_request": true,
+  "can_wait": {},
+  "clears_future": false,
+  "compare_branches": true,
+  "confirm": false,
+  "gate": {
+   "blocker": "",
+   "detour": {
+    "edges": [
+     1,
+     11,
+     12,
+     13
+    ],
+    "nodes": [
+     0,
+     1,
+     4,
+     5,
+     6
+    ],
+    "seconds": 34.180339887498945
+   },
+   "granted": true,
+   "nodes": 6,
+   "reason": "node X is reserved by robot amr-02 (free detour 34.18s)",
+   "wait": null
+  },
+  "held": [
+   {
+    "edges": [
+     0
+    ],
+    "key": "seven/0/s0",
+    "map": "test-opposing",
+    "nodes": [
+     1,
+     0
+    ],
+    "reached": 1,
+    "robot": "amr-01",
+    "terminal_parking": false,
+    "version": 1
+   },
+   {
+    "edges": [
+     6,
+     7,
+     4,
+     8
+    ],
+    "key": "nine/0/s0",
+    "map": "test-opposing",
+    "nodes": [
+     3,
+     2,
+     11,
+     10,
+     7
+    ],
+    "reached": 1,
+    "robot": "amr-02",
+    "terminal_parking": true,
+    "version": 1
+   }
+  ],
+  "issued_order": [],
+  "mission": "seven",
+  "observations": {
+   "amr-02": {
+    "confirmed_exit_edges": 3,
+    "fresh": true,
+    "moving_order": {
+     "map_version": 1,
+     "revision": 2
+    },
+    "progress": {
+     "confirmed_edges": 3,
+     "incoming_remaining": 1,
+     "observed_at": 783,
+     "remaining_fraction": 1
+    }
+   }
+  },
+  "occupants": [
+   {
+    "has_mission": true,
+    "map": "test-opposing",
+    "node": "A",
+    "pose": {
+     "order": "seven-s0",
+     "sequence": 2,
+     "x": 22.21785281583553,
+     "y": -17.7454177379608
+    },
+    "radius": 0.55,
+    "robot": "amr-01",
+    "stationary": false
+   },
+   {
+    "has_mission": true,
+    "map": "test-opposing",
+    "node": "B",
+    "pose": {
+     "order": "nine-s0",
+     "sequence": 2,
+     "x": 29.22468361909071,
+     "y": -17.745417737959706
+    },
+    "radius": 0.55,
+    "robot": "amr-02",
+    "stationary": false
+   },
+   {
+    "has_mission": false,
+    "map": "test-opposing",
+    "node": "T",
+    "pose": {
+     "order": "eight-s0",
+     "sequence": 4,
+     "x": 24.2237368106843,
+     "y": -13.751613239055173
+    },
+    "radius": 0.55,
+    "robot": "amr-03",
+    "stationary": true
+   }
+  ],
+  "opposing": [],
+  "parking": {
+   "4": true
+  },
+  "prior_wait": {
+   "base": "nine/0/s0",
+   "blocker": "amr-02",
+   "confirmed_exit": true,
+   "continuation_left_ms": 21100,
+   "left_ms": 8587,
+   "reached": 1,
+   "reason": "node X is reserved by robot amr-02 (wait for confirmed exit, direct 11.67s, release ~8.70s, detour 34.18s)",
+   "review": {
+    "left_ms": -202,
+    "state_at_ms": 1797780708444
+   },
+   "route": "seven/0/s0"
+  },
+  "rank": 1,
+  "ready_opposing": [
+   {
+    "path": [
+     0,
+     10,
+     11,
+     6
+    ],
+    "queued": false
+   }
+  ],
+  "recheck_clear_tail": false,
+  "recheck_departure": false,
+  "remaining": 0,
+  "revision": 1,
+  "router": true,
+  "stage_first_base": false,
+  "stage_junction": true,
+  "step": 0,
+  "wait_ms": 10178,
+  "wanted": {
+   "edges": [
+    0,
+    2,
+    3,
+    5
+   ],
+   "key": "seven/0/s0",
+   "map": "test-opposing",
+   "nodes": [
+    1,
+    0,
+    10,
+    11,
+    6
+   ],
+   "reached": 1,
+   "robot": "amr-01",
+   "terminal_parking": false,
+   "version": 1
+  },
+  "window_edges": 4
+ },
+ "states": [
+  {
+   "ms": 2696,
+   "node": "Y",
+   "seq": 4,
+   "driving": true,
+   "x": 27.581419591794607,
+   "y": -17.745417737973312,
+   "theta": 3.1415926535649943
+  },
+  {
+   "ms": 5796,
+   "node": "X",
+   "seq": 6,
+   "driving": true,
+   "x": 24.540261234399328,
+   "y": -17.745417737961116,
+   "theta": -3.0415926535908095
+  },
+  {
+   "ms": 10497,
+   "node": "X",
+   "seq": 6,
+   "driving": false,
+   "x": 22.2275233244981,
+   "y": -20.240285598002526,
+   "theta": -2.2073060010259544
+  },
+  {
+   "ms": 10602,
+   "node": "H",
+   "seq": 8,
+   "driving": false,
+   "x": 22.2275233244981,
+   "y": -20.240285598002526,
+   "theta": -2.2073060010259544
+  }
+ ]
+}

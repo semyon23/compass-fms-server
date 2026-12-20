@@ -84,6 +84,25 @@ struct GroupTurn {
     struct Progress { std::size_t reached; Clock::time_point limit; };
     std::optional<Progress> progress;
     std::optional<DepartureOrder> order;
+
+    // Для двух встречных сохраняем полные намерения. route и peer содержат
+    // только участки до выезда. Смена цели за выездом меняет цену объезда.
+    struct Pair {
+        ProtectedRoute a, b, owner;
+        // Если оба порядка закрывают выезд, ждём конкретный следующий шаг.
+        std::string departure_key;
+        bool review_only() const { return !departure_key.empty(); }
+        bool starting(const ProtectedRoute& base) const {
+            return review_only() && base.robot == owner.robot && base.key == departure_key &&
+                base.map == owner.map && base.version == owner.version && !base.reached &&
+                !base.nodes.empty() && !owner.nodes.empty() && base.nodes.front() == owner.nodes.back();
+        }
+        bool matches(const ProtectedRoute& self, std::span<const ReadyPassage> ready) const {
+            // С ростом времени ожидания ранг меняется. Маршрут остаётся прежним.
+            return ready.size() == 1 && ready.front().path == b && self == a;
+        }
+    };
+    std::optional<Pair> pair;
 };
 
 // Цена трёх вариантов до одной и той же цели и выхода всей встречной очереди.

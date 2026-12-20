@@ -1,6 +1,8 @@
 #include "traffic/RouteEvaluation.hpp"
 #include "traffic/GroupPassage.hpp"
+#include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace traffic {
@@ -13,6 +15,30 @@ struct Passage {
 };
 
 Time add(Time a, Time b) { return a + std::min(b, kForever - a); }
+
+// Каждый вариант получает собственный снимок. Фактические base не меняем.
+struct Projection {
+    const RouteScene& scene;
+    std::map<std::string, ProtectedRoute> held{scene.held};
+    std::vector<TrafficOccupant> fleet{scene.fleet.begin(), scene.fleet.end()};
+
+    auto issue(const ProtectedRoute& next) const {
+        return joint_base_issue(scene.graph, scene.router, fleet, held,
+                                std::span(&next, 1), scene.exits);
+    }
+
+    // Удаляем только пройденную часть. Корпус и остаток base остаются.
+    void advance(const ProtectedRoute& route, std::size_t at) {
+        auto& base = held.at(route.robot);
+        base = route;
+        base.nodes.erase(base.nodes.begin(), base.nodes.begin() + at);
+        base.edges.erase(base.edges.begin(), base.edges.begin() + at);
+        base.reached = 0;
+        auto& r = *std::ranges::find(fleet, base.robot, &TrafficOccupant::robot);
+        r.node = scene.graph.nodes[base.nodes.front()].id;
+        r.pose.reset();
+    }
+};
 
 std::optional<RouteScore> evaluate(const RouteScene& s, std::span<const RouteMember> order,
     std::size_t subject, const routing::Route* change) {
@@ -123,10 +149,317 @@ std::optional<RouteScore> evaluate(const RouteScene& s, std::span<const RouteMem
 }
 } // namespace
 
+std::optional<OpposingOrders> preview_opposing_orders(const RouteScene& s,
+    const ProtectedRoute& a, const ProtectedRoute& b, const std::string& owner,
+    const DetourTiming& timing) {
+    if (!s.can_stop || !timing.observe || a.robot == b.robot ||
+        owner == a.robot || owner == b.robot || !s.held.contains(owner)) return {};
+
+    // Проверяем исходный снимок до обращения к индексам карты.
+    std::unordered_map<std::string_view, std::size_t> index;
+    for (const auto& r : s.fleet)
+        if (r.robot.empty() || !index.emplace(r.robot, index.size()).second) return {};
+    if (joint_base_issue(s.graph, s.router, s.fleet, s.held, {}, s.exits)) return {};
+    const auto& moving = s.held.at(owner);
+    if (moving.map != s.graph.map_id || moving.reached >= moving.edges.size()) return {};
+    std::vector<ProtectedRoute> issued;
+    for (const auto& [id, base] : s.held) issued.push_back(base);
+    if (!FixedRouteGate{}.check(s.graph, s.fleet, issued, moving).granted ||
+        s.fleet[index.at(owner)].stationary) return {};
+    const auto state = timing.observe(moving);
+    if (!state.moving_order || state.moving_order->map_version != moving.version ||
+        !state.confirmed_exit_edges || state.confirmed_exit_edges > moving.edges.size() - moving.reached)
+        return {};
+
+    // Оба участника уже у границы base. Прошлые заезды на те же узлы
+    // не входят во встречный участок.
+    std::array plans{a, b};
+    for (const auto& plan : plans) {
+        const auto it = s.held.find(plan.robot);
+        if (it == s.held.end()) return {};
+        const auto& base = it->second;
+        if (base.map != s.graph.map_id || plan.map != base.map || plan.version != base.version ||
+            plan.key != base.key || base.terminal_parking || plan.reached != base.reached ||
+            base.reached != base.edges.size() || plan.edges.size() <= base.reached ||
+            plan.nodes.size() != plan.edges.size() + 1 ||
+            !std::equal(base.nodes.begin(), base.nodes.end(), plan.nodes.begin()) ||
+            !std::equal(base.edges.begin(), base.edges.end(), plan.edges.begin())) return {};
+        for (auto k = plan.reached; k < plan.edges.size(); ++k) {
+            if (plan.edges[k] >= s.graph.edges.size()) return {};
+            const auto& edge = s.graph.edges[plan.edges[k]];
+            if (edge.from != plan.nodes[k] || edge.to != plan.nodes[k+1] ||
+                edge.max_speed.value_or(1) <= 0) return {};
+        }
+        if (s.fleet[index.at(plan.robot)].node != s.graph.nodes[base.nodes.back()].id ||
+            !s.can_stop(plan, plan.reached, {})) return {};
+    }
+
+    const std::array tails{Path(a.nodes).subspan(a.reached), Path(b.nodes).subspan(b.reached)};
+    const DepartureGeometry geometry{s.graph, s.fleet};
+    OpposingOrders out;
+    out.revision = state.moving_order->revision;
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+        auto& plan = plans[i];
+        const auto shared = opposing_edges_for(tails[i], tails[1-i]);
+        const auto exit = s.window.shared_exit(tails[i], tails[i].size() - 1, shared,
+            [&](auto k) { return s.can_stop(plan, plan.reached + k, {}); });
+        if (!exit) return {};
+        // Учитываем последний конфликт корпуса с обоими путями, включая выезды.
+        const auto clear = geometry.clear_after(owner, Path(moving.nodes).subspan(moving.reached),
+                                               plan.robot, tails[i].first(exit + 1));
+        if (!clear || !*clear || *clear > state.confirmed_exit_edges) return {};
+        out.clear_at = std::max(out.clear_at, moving.reached + *clear);
+        const auto end = plan.reached + exit;
+        out.exit_at[i] = end;
+        plan.terminal_parking = plan.terminal_parking && end == plan.edges.size();
+        plan.nodes.resize(end + 1);
+        plan.edges.resize(end);
+    }
+
+    // Оба порядка начинаются с одного снимка. Меняем только копии.
+    const auto check_order = [&](const auto& first, const auto& second) {
+        Projection trial{s};
+        trial.advance(moving, out.clear_at);
+        if (auto why = trial.issue(first)) return why;
+        trial.advance(first, first.edges.size());
+        return trial.issue(second);
+    };
+    out.blocked = {check_order(plans[0], plans[1]), check_order(plans[1], plans[0])};
+    return out;
+}
+
 bool RouteScore::pays_off(const RouteScore& direct) const {
     // Медленный сосед может скрыть цену длинного объезда в общем времени.
     const auto extra = drive + penalty - (direct.drive + direct.penalty);
     return extra <= 0 || extra < std::max(direct.wait - wait, direct.finish - finish);
+}
+
+namespace {
+// Длительность считаем по графу. Штрафы карты в прогноз освобождения не входят.
+struct TailCost {
+    Time drive{}, penalty{};
+    double metres{};
+};
+
+std::optional<TailCost> tail_cost(const RouteScene& s, Path nodes, Path edges) {
+    if (edges.empty() || nodes.size() != edges.size() + 1) return {};
+    TailCost out;
+    double penalty = 0;
+    for (std::size_t k = 0; k < edges.size(); ++k) {
+        if (edges[k] >= s.graph.edges.size()) return {};
+        const auto& edge = s.graph.edges[edges[k]];
+        if (edge.from != nodes[k] || edge.to != nodes[k+1] ||
+            edge.max_speed.value_or(1) <= 0 || edge.cost < 0) return {};
+        out.metres += edge.length;
+        penalty += edge.cost;
+    }
+    if (!std::isfinite(out.metres) || !std::isfinite(penalty) || penalty * 1000 >= kForever) return {};
+    out.penalty = static_cast<Time>(std::ceil(penalty * 1000));
+    out.drive = s.window.remaining_time(edges, {0, 1.});
+    if (add(out.drive, out.penalty) == kForever) return {};
+    return out;
+}
+
+ProtectedRoute through(ProtectedRoute path, std::size_t end) {
+    path.terminal_parking = path.terminal_parking && end == path.edges.size();
+    path.edges.resize(end);
+    path.nodes.resize(end + 1);
+    return path;
+}
+
+// На объезде a может ехать сразу. Если пути опять сходятся, b проходит
+// общий участок первым. Проверяем место ожидания и оба выезда на копии.
+std::optional<Time> detour_wait(const RouteScene& s, const ProtectedRoute& a,
+    const ProtectedRoute& b, const ProtectedRoute& owner, const OpposingOrders& orders,
+    const routing::Route& via, Time release) {
+    const auto peer = through(b, orders.exit_at[1]);
+    const auto path = Path(peer.nodes).subspan(b.reached);
+    const auto edges = Path(peer.edges).subspan(b.reached);
+    const DepartureGeometry geometry{s.graph, s.fleet};
+    auto stop = via.edges.size();
+    std::size_t clear = 0;
+    for (std::size_t k = 0; k < via.edges.size(); ++k) {
+        const auto until = geometry.clear_after(b.robot, path, a.robot, Path(via.nodes).subspan(k, 2));
+        if (!until) return {}; // b останется на пути объезда.
+        if (*until) {
+            stop = std::min(stop, k);
+            clear = std::max(clear, *until);
+        }
+    }
+    auto alt = s.held.at(a.robot);
+    alt.nodes.insert(alt.nodes.end(), via.nodes.begin() + 1, via.nodes.end());
+    alt.edges.insert(alt.edges.end(), via.edges.begin(), via.edges.end());
+    alt.terminal_parking = a.terminal_parking;
+    if (!s.can_stop(alt, alt.edges.size(), a.robot) ||
+        !s.can_stop(b, orders.exit_at[1], a.robot)) return {};
+    const auto original = Path(a.edges).subspan(a.reached);
+    const auto fork = std::ranges::mismatch(original, via.edges).in1 - original.begin();
+    while (stop && stop < via.edges.size() && (s.window.is_junction(via.nodes[stop]) ||
+           !s.can_stop(alt, a.reached + stop, a.robot))) --stop;
+    if (stop <= static_cast<std::size_t>(fork)) return {}; // Доступен только прежний путь.
+
+    Projection trial{s};
+    auto approach = through(alt, a.reached + stop);
+    if (trial.issue(approach)) return {};
+    trial.held.at(a.robot) = std::move(approach);
+    trial.advance(owner, orders.clear_at);
+    if (trial.issue(peer)) return {};
+    if (!clear) return Time{0};
+    trial.advance(peer, orders.exit_at[1]);
+    if (trial.issue(alt)) return {};
+
+    // Время подъезда перекрывается с движением остальных участников.
+    const auto ready = add(release, add(s.window.remaining_time(edges.first(clear), {0, 1.}), passage_margin));
+    const auto arrival = s.window.remaining_time(Path(via.edges).first(stop), {0, 1.});
+    if (ready == kForever) return {};
+    return std::max<Time>(0, ready - arrival);
+}
+} // namespace
+
+OpposingChoice compare_opposing_routes(const RouteScene& s, const ReadyPassage& a,
+    const ReadyPassage& b, const std::string& owner, const DetourTiming& timing,
+    const routing::Route& via) {
+    using Pick = OpposingChoice::Pick;
+    OpposingChoice out;
+    out.orders = preview_opposing_orders(s, a.path, b.path, owner, timing);
+    const auto& orders = out.orders;
+    if (!orders) return out;
+    const auto& moving = s.held.at(owner);
+    const auto leaving = Path(moving.edges).subspan(moving.reached, orders->clear_at - moving.reached);
+    out.release = add(s.window.remaining_time(leaving, {0, 1.}), DetourTiming::limits.release_margin);
+    const auto cost = [&](const ProtectedRoute& r) {
+        return tail_cost(s, Path(r.nodes).subspan(r.reached), Path(r.edges).subspan(r.reached));
+    };
+    const auto direct = cost(a.path), other = cost(b.path);
+    if (!direct || !other || out.release == kForever) return out;
+
+    // Сравниваем остатки до тех же двух целей. Путь b одинаков во всех вариантах.
+    const auto score = [&](TailCost route, std::array<Time, 2> wait) -> std::optional<RouteScore> {
+        RouteScore r;
+        r.drive = route.drive;
+        r.penalty = route.penalty;
+        r.waits.assign(wait.begin(), wait.end());
+        r.wait = add(wait[0], wait[1]);
+        r.finish = std::max(add(route.drive, wait[0]), add(other->drive, wait[1]));
+        if (r.wait == kForever || add(r.finish, r.penalty) == kForever) return {};
+        r.usable = true;
+        return r;
+    };
+    const auto segment = [&](const ProtectedRoute& r, auto i) {
+        const auto n = orders->exit_at[i] - r.reached;
+        return StoppedPassage{.nodes = Path(r.nodes).subspan(r.reached, n + 1), .ready = true,
+            .edges = Path(r.edges).subspan(r.reached, n), .robot = r.robot};
+    };
+    const std::array paths{segment(a.path, 0), segment(b.path, 1)};
+    const DepartureGeometry geometry{s.graph, s.fleet};
+    for (std::size_t i = 0; i < 2; ++i) {
+        if (!orders->can_lead(i)) continue;
+        const auto& peer = paths[1-i];
+        const auto clear = departure_release(s.window, geometry, paths[i], peer.robot, peer.nodes);
+        std::array waits{out.release, out.release};
+        waits[1-i] = add(out.release, clear);
+        out.first[i] = score(*direct, waits);
+    }
+    const std::array group{
+        PassageTiming{0, 0, a.rank, out.first[0].has_value()},
+        PassageTiming{0, 0, b.rank, out.first[1].has_value()}};
+    auto first = rank_passage_orders(group, [&](auto sequence) {
+        const auto& r = *out.first[sequence.front()];
+        return PassageScore{r.finish, r.wait};
+    });
+    // При полном равенстве результат не зависит от порядка обхода роботов.
+    if (out.first[0] && out.first[1] && a.rank == b.rank && b.path.key < a.path.key &&
+        out.first[0]->finish == out.first[1]->finish && out.first[0]->wait == out.first[1]->wait)
+        first = 1;
+    if (first) out.selected = *first == 0 ? Pick::AFirst : Pick::BFirst;
+
+    const auto around = tail_cost(s, via.nodes, via.edges);
+    if (!around || via.nodes.front() != a.path.nodes[a.path.reached] ||
+        via.nodes.back() != a.path.nodes.back()) return out;
+    // Возврат по уже пройденным рёбрам входит в цену. Петлю внутри нового пути исключаем.
+    std::unordered_set<std::uint32_t> seen;
+    for (auto v : via.nodes) if (!seen.insert(v).second) return out;
+    out.extra_metres = around->metres - direct->metres;
+    const auto wait = detour_wait(s, a.path, b.path, moving, *orders, via, out.release);
+    if (!wait) return out;
+    out.detour = score(*around, {*wait, out.release});
+    if (!out.detour) return out;
+    // При близких результатах сохраняем текущий путь. Длинный объезд
+    // должен окупиться даже тогда, когда финиш группы определяет сосед.
+    const auto total = [](const RouteScore& r) { return GroupTurn::Cost{r.finish + r.penalty, r.wait}; };
+    if (!first || (out.detour->pays_off(*out.first[*first]) &&
+                   total(*out.detour).beats(total(*out.first[*first]))))
+        out.selected = Pick::Detour;
+    return out;
+}
+
+std::optional<GroupTurn> opposing_turn(const RouteScene& s, const ReadyPassage& a,
+    const ReadyPassage& b, const GateResult& gate, const DetourTiming& timing,
+    const DetourWait* peer_wait) {
+    using Pick = OpposingChoice::Pick;
+    using std::chrono::milliseconds;
+    if (!gate.granted || !gate.detour || gate.wait || gate.shorter_tail || timing.transit_clearance ||
+        !gate.bypassed_node || *gate.bypassed_node <= a.path.reached ||
+        *gate.bypassed_node >= a.path.nodes.size()) return {};
+
+    // Учитываем время, которое оба робота уже провели на своих границах.
+    // Действующий срок можно сократить, но нельзя начать отсчёт заново.
+    const auto waited = std::max(a.rank.wait_ms, b.rank.wait_ms);
+    if (waited >= static_cast<std::uint64_t>(GroupTurn::max_wait)) return {};
+    auto until = timing.tick + milliseconds(std::min(DetourTiming::max_exit_wait,
+        GroupTurn::max_wait - static_cast<Time>(waited)));
+    const auto limit = [&](const DetourWait* wait, const ProtectedRoute& path) {
+        if (!wait || wait->route_key != path.key) return;
+        until = std::min(until, wait->until);
+        if (wait->continuation_deadline) until = std::min(until, *wait->continuation_deadline);
+    };
+    limit(timing.waiting, a.path);
+    limit(peer_wait, b.path);
+    if (until <= timing.tick) return {};
+
+    // На свободном объезде blocker может быть пустым. Ищем владельца
+    // первого занятого узла только в непройденной части реальных base.
+    const auto node = a.path.nodes[*gate.bypassed_node];
+    const ProtectedRoute* front = nullptr;
+    for (const auto& [id, base] : s.held) {
+        if (id == a.path.robot || base.map != a.path.map || base.reached >= base.nodes.size() ||
+            !std::ranges::contains(Path(base.nodes).subspan(base.reached), node)) continue;
+        if (front) return {};
+        front = &base;
+    }
+    if (!front || front->robot == b.path.robot ||
+        (!gate.blocking_robot.empty() && gate.blocking_robot != front->robot)) return {};
+
+    const auto choice = compare_opposing_routes(s, a, b, front->robot, timing, *gate.detour);
+    if (!choice.orders || choice.selected == Pick::Detour) return {};
+    const auto& orders = *choice.orders;
+    const bool review = choice.selected == Pick::Recheck;
+    // Отказ из-за неполных данных не означает, что надо держать очередь.
+    if (review && !std::ranges::all_of(orders.blocked, [&](const auto& why) {
+            return why == JointBaseIssue{JointBaseIssue::NoExit, front->robot};
+        })) return {};
+
+    GroupTurn turn;
+    turn.route = through(a.path, orders.exit_at[0]);
+    if (choice.selected == Pick::BFirst) turn.peer = through(b.path, orders.exit_at[1]);
+    const auto tail = [](const auto& p) { return Path(p.nodes).subspan(p.reached); };
+    turn.shared = opposing_edges_for(tail(turn.first()), tail(turn.peer ? a.path : b.path));
+    turn.leader = front->robot;
+    turn.key = front->key;
+    turn.leave = orders.clear_at;
+    turn.exit_node = front->nodes[turn.leave];
+    turn.terminal_exit = front->terminal_parking && turn.leave == front->edges.size();
+    turn.revision = orders.revision;
+    turn.until = until;
+    turn.yielding = turn.participants = {b.path.key};
+    std::string departure;
+    if (review) {
+        const auto exit = std::ranges::find(s.exits, front->key, &RequiredDeparture::arrival_key);
+        if (exit == s.exits.end() || exit->next.robot != front->robot || exit->next.key.empty()) return {};
+        departure = exit->next.key;
+    }
+    turn.pair.emplace(a.path, b.path, *front, std::move(departure));
+    return turn;
 }
 
 RouteChoice compare_routes(const RouteScene& s, std::span<const RouteMember> order,

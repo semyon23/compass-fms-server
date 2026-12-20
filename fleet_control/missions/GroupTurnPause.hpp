@@ -77,9 +77,25 @@ struct GroupTurnPause {
         for (auto& [id, turn] : turns) {
             if (!turn.active) continue;
             const bool finishing = turn.terminal_exit && same_exit(turn);
+            // Закрытие посторонней миссии не должно выпустить встречного
+            // через recovery в обход выбранной пары.
+            const auto still_waiting = [&](const ProtectedRoute& path) {
+                const auto it = bases.find(path.robot);
+                return it != bases.end() && it->second.key == path.key &&
+                    it->second.version == path.version && it->second.map == path.map &&
+                    it->second.reached == path.reached && it->second.edges.size() == path.reached &&
+                    !closing.contains(path.key) && healthy(path.robot);
+            };
+            const auto keep_pair = [&] {
+                const auto leader = bases.find(turn.leader);
+                if (!finishing && (leader == bases.end() || closing.contains(leader->second.key) ||
+                    (leader->second.key != turn.key && !turn.pair->starting(leader->second)))) return false;
+                return still_waiting(turn.pair->a) && still_waiting(turn.pair->b);
+            };
+            const bool keep = turn.pair ? keep_pair() : finishing || same_order(turn);
             // Чужой финал не меняет срок и не завершает миссию лидера.
             turn.active = normal && epoch == turn.epoch && now < turn.until &&
-                (finishing || same_order(turn)) && healthy(turn.leader) && healthy(turn.route.robot) &&
+                keep && healthy(turn.leader) && healthy(turn.route.robot) &&
                 (!turn.peer || healthy(turn.peer->robot));
             if (!turn.active) continue;
             turn.closing_leader = finishing;

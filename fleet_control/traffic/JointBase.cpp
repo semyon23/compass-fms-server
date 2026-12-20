@@ -58,7 +58,13 @@ std::optional<JointBaseIssue> joint_base_issue(
         const auto it = projected.find(next.robot);
         if (!valid(next) || next.nodes.size() < 2 || next.reached != 0 ||
             it == projected.end() || it->second.map != graph.map_id ||
-            it->second.key != exit.arrival_key || it->second.nodes.back() != next.nodes.front())
+            it->second.nodes.back() != next.nodes.front())
+            return Issue{Issue::Invalid, next.robot};
+        // Между шагами ключ меняется. Защита действует и для нового
+        // заказа в той же точке, пока ему не выдали первое ребро.
+        const auto& base = it->second;
+        const bool at_start = base.key == next.key && base.edges.empty() && !base.terminal_parking;
+        if (base.key != exit.arrival_key && !at_start)
             return Issue{Issue::Invalid, next.robot};
         const auto access = exit.limits.window.single_access(next.nodes.front());
         // Если выезд идёт до промежуточной остановки, проверяем и путь дальше.

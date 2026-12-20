@@ -1224,12 +1224,16 @@ GateResult FixedRouteGate::check_impl(
                             next.review = DetourStateReview{*state.boundary_state_ms, review_until, true};
                             return wait_here(next);
                         };
+                        // Проверка старта относится к одной попытке выезда того же робота.
+                        const bool departure_review = exit_wait && same_route && blocker == wait->blocker &&
+                            wait->continuation_deadline && !wait->queue && wait->review &&
+                            !wait->review->awaiting_extension && !wait->review->awaiting_arrival;
                         // Разворот уже сравнили с ожиданием. Пересматриваем срок только
                         // по новому факту у ближайшего узла, пока старый срок ещё действует.
                         const auto exit_progress = [&](const ProtectedRoute& owner, const DetourObservation& state)
                                 -> std::optional<GateResult> {
                             using std::chrono::milliseconds;
-                            if (!exit_wait || wait->queue || !wait->continuation_deadline || wait->blocker_order ||
+                            if (!exit_wait || wait->queue || !wait->continuation_deadline ||
                                 !same_route || !node_blocked || lane_blocked || free_nodes != old_size ||
                                 !reverses_at_boundary(*detour) || !(saving(*detour) > DetourTiming::max_exit_wait))
                                 return std::nullopt;
@@ -1244,9 +1248,13 @@ GateResult FixedRouteGate::check_impl(
                                 if (wait->review && (!wait->review->awaiting_extension ||
                                     wait->review->awaiting_arrival || timing->tick >= wait->review->until))
                                     return std::nullopt;
-                            } else if (wait->review || !moving || owner.reached <= wait->blocker_reached ||
-                                       owner.nodes[owner.reached] != node || !state.progress) {
-                                return std::nullopt;
+                            } else {
+                                if (!moving || owner.reached <= wait->blocker_reached ||
+                                    owner.nodes[owner.reached] != node || !state.progress) return std::nullopt;
+                                // После старта принимаем прогресс только по сохранённой команде.
+                                if ((wait->review || wait->blocker_order) &&
+                                    !(departure_review && exit_order && state.moving_order == exit_order))
+                                    return std::nullopt;
                             }
                             const auto limit = std::min(*wait->continuation_deadline, timing->tick +
                                 milliseconds(static_cast<Time>(std::min<double>(saving(*detour), max_expensive_wait))));
@@ -1473,12 +1481,18 @@ GateResult FixedRouteGate::check_impl(
                             // Смена узла или ревизии соседа не даёт нового срока.
                             const auto deadline = keep_deadline ? wait->until : clearance ? clearance->until :
                                 timing->tick + std::chrono::milliseconds(static_cast<Time>(budget_ms));
+                            // Даже короткий выезд занимает несколько тактов. Запоминаем
+                            // команду при первом подтверждении движения в окне старта.
+                            const bool confirmed_start = departure_review && !exit_order && same_base &&
+                                timing->tick < wait->review->until && state.fresh && state.moving_order &&
+                                state.moving_order->map_version == graph.version && reverses_at_boundary(*detour) &&
+                                saved_ms > DetourTiming::max_exit_wait && waiting_leaves_exit(owner, confirmed);
                             if (review) review->until = timing->tick;
                             return wait_here({.route_key = old.key, .blocker = blocker, .blocker_key = owner.key,
                                 .blocker_reached = owner.reached, .until = wait ? std::min(deadline, wait->until) : deadline,
                                 .reason = std::move(comparison),
                                 .blocker_order = followed_exit ? exit_order :
-                                    (long_reverse_wait || extended ? state.moving_order : std::nullopt),
+                                    (long_reverse_wait || extended || confirmed_start ? state.moving_order : std::nullopt),
                                 .confirmed_exit = true, .review = review,
                                 .continuation_deadline = continuation_deadline(*detour, owner),
                                 .queue = std::move(queue), .parallel_exit = orders.has_value()});

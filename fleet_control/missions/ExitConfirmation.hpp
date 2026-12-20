@@ -20,7 +20,27 @@ struct ExitConfirmation {
     std::uint64_t epoch;
     Clock::time_point until;
     std::size_t extended_from = 0; // Ненулевое только при продлении уже ожидаемого выезда.
-    bool queued_exit = false; // Выезд участника очереди. Исходный срок хранится в DetourWait.
+    bool queued_exit = false; // После State заново проверяем очередь и цену объезда.
+
+    // Встречный получил проезд первым. Не отправляем второго в объезд
+    // между установкой резерва и первым State на эту конкретную команду.
+    static std::optional<ExitConfirmation> opposing(const GroupTurn& turn, Clock::time_point now,
+        std::uint32_t revision, const ProtectedRoute& issued, const ExtensionCommand& command,
+        std::size_t step, std::uint32_t attempt) {
+        if (!turn.pair || !turn.peer || turn.pair->review_only() || now >= turn.until) return {};
+        const auto& first = *turn.peer;
+        const auto& req = command.request();
+        if (issued.robot != first.robot || issued.key != first.key || issued.map != first.map ||
+            issued.version != first.version || issued.reached != first.reached ||
+            issued.nodes != first.nodes || issued.edges != first.edges || command.requires_scope() ||
+            command.state() == ExtensionCommand::State::Blocked || req.has_replace_tail() ||
+            !req.revision() || req.released_nodes() != issued.nodes.size() ||
+            req.move_node_id() != "s" + std::to_string(step)) return {};
+        const auto limit = now + std::chrono::milliseconds(DetourTiming::max_state_review);
+        return ExitConfirmation{turn.route.key, issued.key, req.mission_id(), issued.robot, revision,
+            req.revision(), attempt, issued.version, step, issued.nodes.size(), turn.epoch,
+            std::min(limit, turn.until), 0, true};
+    }
 
     // Учитываем только принятую control команду, которая дописала узлы
     // после прежней base. Один новый номер в State этого не доказывает.

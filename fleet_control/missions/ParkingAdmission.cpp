@@ -96,7 +96,7 @@ bool MissionRunner::with_joint_exits(const Graph& graph, const std::string& robo
     // Учитываем и команду, которая ещё ждёт записи в журнал.
     const auto active = missions_.active();
     std::set<std::string_view> waiting;
-    std::vector<const Mission*> arrivals;
+    std::vector<std::pair<const Mission*, std::size_t>> arrivals;
     for (const auto* m : active) {
         if (m->map_id != graph.map_id || (m->state != "RUNNING" && m->state != "PAUSED" &&
             m->state != "ASSIGNED") || is_next(m->id)) continue;
@@ -108,10 +108,16 @@ bool MissionRunner::with_joint_exits(const Graph& graph, const std::string& robo
             r->second.key != std::format("{}/{}/s{}", m->id, journal_attempt(m->id), step)) continue;
         const auto ext = extensions_.find(m->id);
         const auto* req = ext == extensions_.end() ? nullptr : &ext->second.request();
-        if (!reaches_step_end(p->second, step, r->second, req))
+        if (!reaches_step_end(p->second, step, r->second, req)) {
             waiting.insert(p->second.routes[step].back());
-        else if (m->robot_id != robot && next_moving_step(p->second, step) < p->second.routes.size())
-            arrivals.push_back(m);
+            // Новый шаг начался с одного узла. Сохраняем выезд из общей
+            // точки и для обычной выдачи, и для повторной проверки после БД.
+            if (m->robot_id != robot && step && r->second.edges.empty() &&
+                !p->second.routes[step - 1].empty() &&
+                p->second.routes[step - 1].back() == p->second.routes[step].front())
+                arrivals.emplace_back(m, step - 1);
+        } else if (m->robot_id != robot && next_moving_step(p->second, step) < p->second.routes.size())
+            arrivals.emplace_back(m, step);
     }
     if (guards.empty() && (waiting.empty() || arrivals.empty())) return true;
     auto* router = maps_.router(graph.map_id);
@@ -123,12 +129,12 @@ bool MissionRunner::with_joint_exits(const Graph& graph, const std::string& robo
     std::deque<DepartureProtection> storage;
     std::optional<traffic::TrafficPassages> passages;
     std::vector<traffic::RequiredDeparture> exits;
-    for (const auto* m : arrivals) {
+    for (const auto& [m, step] : arrivals) {
         const auto& plan = plans_.at(m->id);
-        const auto step = static_cast<std::size_t>(m->current_step.value_or(0));
-        // Между записью и отправкой защищаем именно выбранные въезды.
+        // Ключ въезда остаётся прежним при переходе на следующий шаг.
         if (guards.empty() ? !waiting.contains(plan.routes[step].back())
-                           : !std::ranges::contains(guards, traffic_routes_.at(m->robot_id).key)) continue;
+                           : !std::ranges::contains(guards,
+                               std::format("{}/{}/s{}", m->id, journal_attempt(m->id), step))) continue;
         if (plan.traffic_version != graph.version) return false;
         auto exit = required_departure(graph, *m, plan, step, active, parked, storage.emplace_back(), passages);
         if (!exit) return false;
