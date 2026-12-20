@@ -3602,9 +3602,11 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
 
                 // Сосед подтвердил путь через Y. До X свободно ровно одно ребро.
                 // Участок X → Y остаётся в horizon до следующей проверки.
-                if (at_boundary && progress.waiting_for_release() && !stage_first_base && !entry_group &&
+                if (at_boundary && progress.waiting_for_release() && !entry_group &&
                     !wait_for_step_confirmation && !mission->transit_yield && mission->yield_from.empty() &&
                     allowed.free_nodes == old_size + 1 && !allowed.detour && !allowed.wait &&
+                    // При выезде со старта сохраняем порядок встречного проезда.
+                    (!stage_first_base || !at_opposing_entry(opposing, *mission, unreleased)) &&
                     ready_to_cross(*mission, plan, step, *graph, current)) {
                     if (!passages) passages.emplace(traffic_passages(active));
                     const auto& window = timed->grant_window;

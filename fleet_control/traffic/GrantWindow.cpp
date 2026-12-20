@@ -85,6 +85,25 @@ bool GrantWindow::access_before_junction(std::uint32_t from, std::uint32_t stop,
     return entered && side;
 }
 
+bool GrantWindow::exit_from_spur(std::uint32_t from, std::uint32_t stop,
+    std::uint32_t crossing, const std::function<bool(std::uint32_t)>& vacant) const {
+    // P — тупик, X — развилка, Y — единственное продолжение за X в коридоре.
+    if (single_access(from) != stop || !is_junction(stop) ||
+        is_junction(crossing) || !inside_corridor(crossing)) return false;
+    const auto& out = outgoing_.at(stop);
+    if (!std::ranges::binary_search(out, crossing)) return false;
+    for (const auto& [node, duration] : incoming_time_.at(stop))
+        if (!std::ranges::binary_search(out, node)) return false; // Односторонний въезд.
+    for (auto side : out) {
+        if (side == from || side == crossing) continue;
+        // Даже после остановки в X нужен свободный путь от каждой боковой точки.
+        if (!vacant(side) || !std::ranges::any_of(outgoing_.at(side), [&](auto next) {
+                return next != side && next != stop && next != crossing && vacant(next);
+            })) return false;
+    }
+    return true;
+}
+
 std::optional<std::size_t> GrantWindow::approach_end(std::span<const std::uint32_t> path) const {
     for (std::size_t i = 1; i < path.size(); ++i) {
         if (!junctions_.at(path[i])) continue;

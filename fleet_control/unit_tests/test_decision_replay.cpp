@@ -10520,3 +10520,116 @@ TEST_CASE("A confirmed pass changes the next safe order at both recorded entranc
     // Прогноз не меняет ни одного актуального разрешения.
     for (const auto& base : issued) CHECK(held.at(base.robot) == base);
 }
+
+TEST_CASE("A robot may leave a dead end behind a confirmed moving leader",
+          "[safe-approach][junction-approach][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(graph, speed);
+    routing::Router router(graph, speed);
+    const auto frames = json::parse(std::ifstream(dir / "v10_safe_approach.json"));
+    REQUIRE(frames.size() == 9);
+    for (const auto& f : frames) {
+        const auto fn = f.at("fn").get<int>();
+        CAPTURE(fn, f.at("mission"));
+        const auto gate = replay_frame(graph, router, planner, f);
+        const auto wanted = f.at("wanted").get<ProtectedRoute>();
+        const auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+        auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+        std::map<std::string, ProtectedRoute> bases;
+        TrafficPassages claims;
+        for (const auto& r : held) {
+            bases.emplace(r.robot, r);
+            for (auto v : std::span(r.nodes).subspan(r.reached))
+                claims.add(r.map, graph.nodes[v].id, r.robot, TrafficPassages::Part::Retained);
+            if (f.contains("horizons"))
+                for (const auto& id : f.at("horizons").at(r.robot))
+                    claims.add(r.map, id.get_ref<const std::string&>(), r.robot, TrafficPassages::Part::UnreleasedTail);
+        }
+        const auto& base = bases.at(wanted.robot);
+        const auto n = base.nodes.size();
+        const auto x = wanted.nodes.at(n), y = wanted.nodes.at(n + 1);
+        DetourObservation state;
+        const DetourTiming timing{planner, [&](const auto&) { return state; }, {}};
+        const auto approach = [&](bool admitted = true) {
+            return junction_approach(graph, planner.grant_window, claims, fleet, held,
+                wanted, gate, timing, [&](auto node) { return admitted && node == x; });
+        };
+        if (fn != 381) {
+            // №3 и №10 оставляют встречным выезд. №2 и №7 ждут чужую base.
+            if (fn == 435 || fn == 548 || fn == 1419) {
+                REQUIRE(f.at("opposing").at(0).at("to") == graph.nodes[x].id);
+                REQUIRE(f.at("opposing").at(0).at("from") == graph.nodes[y].id);
+            } else if (fn == 405) {
+                CHECK(f.at("window_edges") == 2); // Обычное продление уже длиннее.
+            } else {
+                // Выбранный объезд может не содержать счётчика для прямого пути.
+                auto direct = base;
+                direct.nodes.push_back(x);
+                direct.edges.push_back(wanted.edges.at(n - 1));
+                CHECK_FALSE(FixedRouteGate{}.check(graph, fleet, held, direct).granted);
+            }
+            CHECK_FALSE(approach());
+            continue;
+        }
+
+        // Кадр 381 не содержал наблюдения. Берём последний State №6 до решения.
+        const auto& s = f.at("lead_state");
+        const auto& lead = bases.at(gate.blocking_robot);
+        REQUIRE(lead.key == "#6/0/s1");
+        REQUIRE(s.at("orderId") == "#6-s1");
+        REQUIRE(s.at("lastNodeId") == graph.nodes.at(lead.nodes.at(lead.reached)).id);
+        REQUIRE(s.at("lastNodeSequenceId") == 2 * lead.reached);
+        const auto age = f.at("at_ms").get<Time>() - s.at("at_ms").get<Time>();
+        REQUIRE(age == 134);
+        state.fresh = age <= DetourTiming::limits.max_sample_age;
+        if (s.at("driving").get<bool>() && !s.at("paused").get<bool>())
+            state.moving_order = DetourOrder{graph.version, s.at("orderUpdateId").get<std::uint32_t>()};
+        for (const auto& edge : s.at("edgeStates")) {
+            if (!edge.at("released").get<bool>()) break;
+            const auto i = lead.reached + state.confirmed_exit_edges;
+            REQUIRE(edge.at("sequenceId") == 2 * i + 1);
+            REQUIRE(edge.at("edgeId") == graph.edges.at(lead.edges.at(i)).id);
+            ++state.confirmed_exit_edges;
+        }
+        REQUIRE(state.confirmed_exit_edges == 2);
+        REQUIRE(f.at("window_edges") == 0);
+        auto next = approach();
+        REQUIRE(next);
+        CHECK(next->nodes == std::vector{graph.node_index.at("n063"), graph.node_index.at("n023")});
+        CHECK(planner.grant_window.stage_before_group(base.nodes, next->nodes, 1, 1, [&](auto i) {
+            return junction_access_clear(graph, planner.grant_window, claims, fleet,
+                std::views::values(bases), base, next->nodes[i], y);
+        }) == 1);
+        CHECK_FALSE(joint_base_issue(graph, router, fleet, bases, std::span(&*next, 1), {}));
+        // Следующая точка n080 остаётся за №6.
+        next->nodes.push_back(y);
+        next->edges.push_back(wanted.edges.at(n));
+        CHECK_FALSE(FixedRouteGate{}.check(graph, fleet, held, *next).granted);
+
+        const auto moving = state;
+        state.fresh = false;
+        CHECK_FALSE(approach());
+        state = moving;
+        state.moving_order.reset();
+        CHECK_FALSE(approach());
+        state = moving;
+        --state.confirmed_exit_edges;
+        CHECK_FALSE(approach());
+        state = moving;
+        CHECK_FALSE(approach(false));
+        // Новая заявка или робот на боковом подъезде запрещает остановку.
+        fleet.push_back({"parked", graph.map_id, "n024", true, false, 0.55});
+        CHECK_FALSE(approach());
+        fleet.pop_back();
+        const auto initial = claims;
+        for (auto node : {"n023", "n080", "n030", "n078"}) {
+            CAPTURE(node);
+            claims = initial;
+            claims.add(graph.map_id, node, "third", TrafficPassages::Part::UnreleasedTail);
+            CHECK_FALSE(approach());
+        }
+    }
+}

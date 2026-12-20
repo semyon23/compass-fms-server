@@ -60,6 +60,24 @@ std::vector<TrafficOccupant> occupants() {
 
 } // namespace
 
+TEST_CASE("Leaving a spur must preserve the side exit", "[safe-approach]") {
+    // P → X → Y → Z. К X примыкает S. Из S можно уехать в T.
+    Graph g;
+    g.nodes = {{"P"}, {"X"}, {"Y"}, {"Z"}, {"S"}, {"T"}, {"U"}};
+    g.edges = {{"PX", 0, 1, 1}, {"XP", 1, 0, 1}, {"XY", 1, 2, 1}, {"YX", 2, 1, 1},
+               {"YZ", 2, 3, 1}, {"ZY", 3, 2, 1}, {"XS", 1, 4, 1}, {"SX", 4, 1, 1},
+               {"ST", 4, 5, 1}};
+    const auto allowed = [&] {
+        return GrantWindow(g, 1.0).exit_from_spur(0, 1, 2, [](auto) { return true; });
+    };
+    CHECK(allowed());
+    SECTION("S has no other exit") { g.edges.pop_back(); }
+    SECTION("U can enter from a one-way road") { g.edges.push_back({"UX", 6, 1, 1}); }
+    SECTION("P is a through road") { g.edges.push_back({"PU", 0, 6, 1}); }
+    SECTION("Y is another junction") { g.edges.push_back({"UY", 6, 2, 1}); }
+    CHECK_FALSE(allowed());
+}
+
 TEST_CASE("A clear shortcut can replace an older detour before departure", "[departure-route]") {
     Graph g;
     g.map_id = "test";

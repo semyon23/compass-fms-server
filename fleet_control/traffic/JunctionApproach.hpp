@@ -32,7 +32,7 @@ inline bool junction_access_clear(
         if (peer.map != base.map || peer.version != graph.version || peer.reached >= peer.nodes.size() ||
             peer.nodes.back() >= graph.nodes.size() || window.at_entry(peer.nodes.back(), crossing)) return false;
     }
-    return window.access_before_junction(from, stop, crossing, [&](auto side) {
+    const auto vacant = [&](auto side) {
         const auto& name = graph.nodes[side].id;
         return claims.can_wait(base.map, name, base.robot) &&
             std::ranges::none_of(fleet, [&](const auto& o) { return o.map == base.map && o.node == name; }) &&
@@ -40,7 +40,23 @@ inline bool junction_access_clear(
                 return r.map == base.map && r.reached < r.nodes.size() &&
                     std::ranges::contains(std::span(r.nodes).subspan(r.reached), side);
             });
+    };
+    if (!base.edges.empty()) return window.access_before_junction(from, stop, crossing, vacant);
+
+    // На старте шага проверяем и чужие horizon. В X никто не должен ехать.
+    // В Y допускаем только робота, который уже прошёл X и продолжает выезд.
+    if (!claims.can_wait(base.map, id, base.robot)) return false;
+    const auto peers = claims.other_owners(base.map, graph.nodes[crossing].id, base.robot);
+    if (!peers) return false;
+    const auto leader = std::ranges::find_if(held, [&](const auto& r) {
+        return r.map == base.map && r.version == base.version && r.robot != base.robot &&
+            r.reached > 0 && r.reached < r.edges.size() && r.edges.size() + 1 == r.nodes.size() &&
+            r.nodes[r.reached - 1] == stop && r.nodes[r.reached] == crossing;
     });
+    if (leader == std::ranges::end(held)) return false;
+    for (auto robot : *peers)
+        if (!robot.empty() && robot != (*leader).robot) return false;
+    return window.exit_from_spur(from, stop, crossing, vacant);
 }
 
 // P → X → Y → Z. В base добавляем только X. Резерв соседа на Y сохраняем.
@@ -76,6 +92,17 @@ inline std::optional<ProtectedRoute> junction_approach(
     const auto confirmed = tail.first(state.confirmed_exit_edges + 1);
     const auto at = std::ranges::find(confirmed, crossing);
     if (at == confirmed.end() || at + 1 == confirmed.end()) return {};
+
+    if (base->edges.empty()) {
+        // Разрешаем только P → X. Лидер уже прошёл X → Y, подтвердил Y → Z
+        // и, если Z — перекрёсток, подтвердил также выезд из Z.
+        if (!gate.granted || gate.block != GateResult::Block::Node || gate.released_nodes != n + 1 ||
+            !lead->reached || at != confirmed.begin() || !state.fresh ||
+            lead->edges[lead->reached - 1] != wanted.edges[n] ||
+            lead->edges[lead->reached] != wanted.edges[n + 1] ||
+            std::ranges::contains(tail, stop) || std::ranges::count(tail, crossing) != 1 ||
+            (window.is_junction(at[1]) && confirmed.size() < 3)) return {};
+    }
 
     if (at[1] == wanted.nodes[n + 2]) {
         // Общий выезд Y → Z. Сохраняем прежнее требование к свежести State.

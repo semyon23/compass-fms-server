@@ -62,6 +62,9 @@ public:
     // свободные тупики с единственным въездом и выездом через X.
     bool access_before_junction(std::uint32_t from, std::uint32_t stop, std::uint32_t crossing,
         const std::function<bool(std::uint32_t)>& vacant) const;
+    // Из тупика можно занять X вслед за лидером только при свободных боковых выездах.
+    bool exit_from_spur(std::uint32_t from, std::uint32_t stop, std::uint32_t crossing,
+        const std::function<bool(std::uint32_t)>& vacant) const;
     bool at_entry(std::uint32_t node, std::uint32_t crossing) const;
 
     // issued начинается в последнем подтверждённом узле, path — в конце base.
