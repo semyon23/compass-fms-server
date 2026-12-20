@@ -25,6 +25,16 @@ public:
     AlternativeRequest request(const Graph&, const routing::Router&, const Bases&) const;
     std::optional<Grant> select(const RouteScene&, const AlternativeBatch::Result&, const Entries&) const;
 
+    struct Exit {
+        routing::Route path;
+        std::size_t count;
+        GrantWindow::PassageEdges shared;
+    };
+    // У лидера уже есть проверенный прямой выезд. Менять можно только horizon.
+    static std::optional<Exit> earlier_exit(const AlternativeRequest&, const GrantWindow&,
+        std::span<const TrafficOccupant>, const DepartureOrder&, std::size_t& budget,
+        const std::function<bool(const routing::Route&, std::size_t)>& admitted);
+
 private:
     struct Member {
         Approach approach;
