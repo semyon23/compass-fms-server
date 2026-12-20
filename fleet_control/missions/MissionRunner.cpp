@@ -2642,7 +2642,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
 
                 // Смена причины блокировки у того же узла сохраняет начало ожидания.
                 // Наблюдаем даже в ожидании ACK, пока робот ещё не проехал дальше.
-                plan.grant_wait.observe(position, waiting, tick);
+                plan.grant_wait.observe(position, waiting, tick, mission_stream_epoch_);
+                // Сначала обновляем историю всех заявок. Порядок обхода в этом
+                // такте не должен влиять на выбор первого робота.
+                if (waiting) plan.grant_wait.confirm_passage(traffic_routes_);
                 plan.grant_block.observe(position, waiting);
                 // Сначала собираем подтверждения всех роботов, затем выбираем выдачу.
                 observe_point_arrival(*mission, plan, step);
@@ -3087,7 +3090,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const auto wait = detour_waits_.find(it->second->mission->id);
                 std::optional<Turn> turn;
                 if (!with_scene(graph, timing.planner.grant_window, path.robot, [&](const auto& scene) {
-                    turn = traffic::opposing_turn(scene, {path, c.rank}, peer, gate, timing,
+                    turn = traffic::opposing_turn(scene, {path, c.rank,
+                        c.plan->grant_wait.credit(c.mission->priority)}, peer, gate, timing,
                         wait == detour_waits_.end() ? nullptr : &wait->second);
                     return turn.has_value();
                 })) return {};
@@ -3182,6 +3186,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     f = {{"mission", mission->id}, {"step", step}, {"attempt", candidate.step_attempt},
                          {"revision", progress.revision()}, {"at_ms", now}, {"remaining", remaining},
                          {"rank", candidate.rank.score}, {"wait_ms", candidate.rank.wait_ms},
+                         {"passed_robots", plan.grant_wait.credit(mission->priority).passed},
                          {"base_request", progress.base_requested()},
                          {"allow_following_approach", allow_following_approach}, {"wanted", wanted}, {"held", held},
                          {"occupants", occupants}, {"can_wait", json::object()}, {"observations", json::object()}};
@@ -3388,6 +3393,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const auto kept = stable_boundary ? continuity.repeat(wanted, timing, evidence) : std::nullopt;
                 // Не используем value_or(check_route()) — он выполнит поиск даже при совпадении.
                 auto allowed = kept ? *kept : check_route();
+                // Отказ из-за дальнего резерва не даёт места в очереди.
+                if (at_boundary && progress.waiting_for_release() && !allowed.granted &&
+                    !allowed.blocking_robot.empty()) {
+                    const auto it = traffic_routes_.find(allowed.blocking_robot);
+                    if (it != traffic_routes_.end() && healthy(it->first))
+                        plan.grant_wait.observe_blocker(wanted, it->second);
+                }
                 if (kept) capture.observe([](json& f) { f["wait_reused"] = true; });
                 else if (stable_boundary && allowed.wait)
                     continuity.remember(wanted, allowed, held, occupants, evidence);

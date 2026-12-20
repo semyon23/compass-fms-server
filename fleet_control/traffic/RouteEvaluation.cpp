@@ -360,9 +360,13 @@ OpposingChoice compare_opposing_routes(const RouteScene& s, const ReadyPassage& 
         waits[1-i] = add(out.release, clear);
         out.first[i] = score(*direct, waits);
     }
-    const std::array group{
-        PassageTiming{0, 0, a.rank, out.first[0].has_value()},
-        PassageTiming{0, 0, b.rank, out.first[1].has_value()}};
+    std::array group{
+        PassageTiming{0, 0, a.rank, out.first[0].has_value(), a.credit},
+        PassageTiming{0, 0, b.rank, out.first[1].has_value(), b.credit}};
+    if (out.first[0] && out.first[1]) {
+        for (std::size_t i = 0; i < 2; ++i)
+            group[i].saved_wait = out.first[1-i]->waits[i] - out.first[i]->waits[i];
+    }
     auto first = rank_passage_orders(group, [&](auto sequence) {
         const auto& r = *out.first[sequence.front()];
         return PassageScore{r.finish, r.wait};

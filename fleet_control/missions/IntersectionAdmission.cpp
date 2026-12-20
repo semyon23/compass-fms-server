@@ -151,7 +151,8 @@ bool MissionRunner::has_ready_opposing(const Graph& graph, const Mission& missio
                 if (!group) return true;
                 // Один встречный робот может входить в оба пути и занимать несколько рёбер.
                 if (std::ranges::none_of(*group, [&](const auto& p) { return p.path.robot == base.robot; }))
-                    group->push_back({requested_path(graph, peer, base), peer.rank});
+                    group->push_back({requested_path(graph, peer, base), peer.rank,
+                                      peer.plan->grant_wait.credit(other.priority)});
             }
         }
     }
@@ -416,6 +417,17 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         if (to_entry >= traffic::kForever - approach) return std::nullopt;
         timings.push_back({approach + to_entry, window.remaining_time(edges.subspan(shared), {0, 1.0}),
                            entry.rank, can_go_first});
+        if (at_stop) {
+            auto& credit = timings.back().credit.emplace(entry.plan->grant_wait.credit(mission.priority));
+            // Сосед, которого уже пропустили, вернётся по встречному
+            // ребру на следующем шаге. Его будущий путь не является base.
+            if (credit.passed) credit.returning = std::ranges::any_of(group, [&](const Member& other) {
+                const auto& c = other.candidate;
+                return c.step != static_cast<std::size_t>(*c.mission->current_step) &&
+                    traffic::returning_at_entry(entry.plan->grant_wait, c.mission->robot_id,
+                                                member.nodes, other.nodes);
+            });
+        }
     }
 
     // Проверяем выход на том же снимке резервов, на котором считали очередь.

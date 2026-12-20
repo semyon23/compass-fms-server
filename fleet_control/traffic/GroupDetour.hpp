@@ -8,6 +8,7 @@ namespace traffic {
 struct ReadyPassage {
     ProtectedRoute path;
     GrantRank rank;
+    std::optional<PassageCredit> credit{};
 };
 
 // Прогноз очереди становится подсказкой только после выдачи лидеру.

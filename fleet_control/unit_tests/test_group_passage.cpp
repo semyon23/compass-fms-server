@@ -365,3 +365,82 @@ TEST_CASE("A detour and the current route compete for the same passage", "[alter
         CHECK(first->edges == branch.edges.size());
     }
 }
+
+TEST_CASE("Only confirmed crossings count once at a waiting boundary",
+          "[passage-priority][grant-priority]") {
+    const ProtectedRoute path{"me","job","map",1,{0,1,2},{0,1}};
+    std::map<std::string, ProtectedRoute> held{{"A", {"A","a","map",1,{9,1,3},{7,8}}}};
+    auto& a = held.at("A");
+    GrantWait wait;
+    wait.observe({0,1,0}, true, {}, 1);
+    // В резерве есть узел 1. Робот ещё не доехал до него.
+    wait.observe_blocker(path, a);
+    a.reached = 1;
+    wait.confirm_passage(held);
+    CHECK_FALSE(wait.passed("A"));
+    for (int i = 0; i < 10; ++i) {
+        wait.observe_blocker(path, a);
+        wait.confirm_passage(held);
+    }
+    CHECK(wait.credit(1).passed == 0);
+    SECTION("advancement, duplicate reports and another robot") {
+        a.reached = 2;
+        wait.confirm_passage(held);
+        REQUIRE(wait.passed("A"));
+        // Другой заказ того же робота не даёт второй голос.
+        auto& next = held["A"] = {"A","again","map",1,{1,4},{8}};
+        wait.observe_blocker(path, next);
+        next.reached = 1;
+        wait.confirm_passage(held);
+        CHECK(wait.credit(1).passed == 1);
+        held["B"] = {"B","b","map",1,{1,4},{8}};
+        wait.observe_blocker(path, held.at("B"));
+        held.at("B").reached = 1;
+        wait.confirm_passage(held);
+        CHECK(wait.credit(1).passed == 2);
+        // ACK на той же границе сохраняет историю. Смена узла очищает её.
+        wait.observe({0,1,0}, false, {}, 1);
+        CHECK(wait.credit(1).passed == 2);
+        wait.observe({0,1,1}, true, {}, 1);
+        CHECK(wait.credit(1).passed == 0);
+    }
+    SECTION("another stream, step, attempt or order cannot prove departure") {
+        auto check = [&](auto pos, auto epoch) {
+            auto copy = wait;
+            copy.observe(pos, true, {}, epoch);
+            copy.confirm_passage(held);
+            CHECK_FALSE(copy.passed("A"));
+        };
+        a.reached = 2;
+        check(GrantWait::Position{0,1,0}, 2);
+        check(GrantWait::Position{1,1,0}, 1);
+        check(GrantWait::Position{0,2,0}, 1);
+        a.key = "replacement";
+        check(GrantWait::Position{0,1,0}, 1);
+    }
+}
+
+TEST_CASE("Repeated yielding can only reorder feasible equal-priority departures",
+          "[passage-priority][group-passage]") {
+    std::array bids{
+        PassageTiming{0,0,{1,0},true,PassageCredit{1,0}},
+        PassageTiming{0,0,{1,3000},true,PassageCredit{1,1}}};
+    std::array<PassageScore,2> cost{{{10000,5000},{12500,5000}}};
+    std::vector<std::size_t> order;
+    const auto pick = [&] {
+        return rank_passage_orders(bids, [&](auto seq) { return cost[seq.front()]; }, &order);
+    };
+    REQUIRE(pick() == 1);
+    CHECK(order == std::vector<std::size_t>{1,0});
+    SECTION("no confirmed passage") { bids[1].credit->passed = 0; CHECK(pick() == 0); }
+    SECTION("exit blocked") { bids[1].can_go_first = false; CHECK(pick() == 0); }
+    SECTION("second departure impossible") { cost[1] = {kForever,kForever}; CHECK(pick() == 0); }
+    SECTION("higher priority") { bids[0].credit->priority = 2; CHECK(pick() == 0); }
+    SECTION("higher effective rank") { bids[0].rank.score = 2; CHECK(pick() == 0); }
+    SECTION("a forecast is not a waiting robot") { bids[1].credit.reset(); CHECK(pick() == 0); }
+    SECTION("large group loss") { cost[1].first = 20000; CHECK(pick() == 0); }
+    SECTION("the other entrance faces a second pass") {
+        bids[0].credit = PassageCredit{1,1,true};
+        CHECK(pick() == 0);
+    }
+}

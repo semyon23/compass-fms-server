@@ -281,6 +281,34 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         actual = {.granted = true, .released_nodes = old + count, .detour = std::move(route)};
     }
 
+    if (const auto turn = frame.find("service_turn"); turn != frame.end()) {
+        // После отказа на прямом пути MissionRunner ещё может выехать
+        // через сохранённую развилку. Повторяем этот этап перед выбором окна.
+        REQUIRE_FALSE(actual.granted);
+        REQUIRE(frame.at("stage_first_base").get<bool>());
+        REQUIRE(old == 1);
+        const auto edges = turn->at("edges").get<std::vector<std::uint32_t>>();
+        const auto fork = planner.grant_window.single_access(wanted.nodes.front()) ? 1U : 0U;
+        REQUIRE(edges.size() > fork);
+        const ServiceTurn saved{wanted.key, edges[fork]};
+        std::vector<std::uint32_t> parked;
+        for (const auto& route : held)
+            if (route.terminal_parking) parked.push_back(route.nodes.back());
+        for (const auto& robot : occupants)
+            if (robot.map == graph.map_id && robot.stationary && !robot.has_mission)
+                parked.push_back(graph.node_index.at(robot.node));
+        // Старый кадр содержит проверенные места остановки, но не чужие
+        // будущие цели. Не разрешаем остановку без записи в can_wait.
+        const ServiceDepartureLimits limits{planner.grant_window, parked, {}, [&](auto node) {
+            return frame.at("can_wait").contains(std::to_string(node)) && can_wait(node);
+        }};
+        const auto via = service_turn(graph, router, wanted, occupants, held, limits, &saved);
+        REQUIRE(via);
+        REQUIRE(via->route.edges == edges);
+        REQUIRE(via->released_edges == turn->at("released").get<std::size_t>());
+        actual = {.granted = true, .released_nodes = old + via->released_edges, .detour = via->route};
+    }
+
     const bool has_window = actual.granted && actual.released_nodes > old;
     REQUIRE(has_window == frame.contains("window_edges"));
     if (!has_window) return actual;
@@ -10315,4 +10343,180 @@ TEST_CASE("An independent branch saves time and the order is stable on a tie",
     CHECK_FALSE(direct.detour);
     CHECK(direct.selected == Pick::AFirst);
     CHECK(compare_opposing_routes(scene, b, a, "c", timing, {}).selected == Pick::BFirst);
+}
+
+TEST_CASE("A confirmed pass changes the next safe order at both recorded entrances",
+          "[passage-priority][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_detour_fork.json")).at("map");
+    const auto data = json::parse(std::ifstream(dir / "v10_passage_priority.json"));
+    const auto name = GENERATE(std::string("n005"), std::string("n006"));
+    const auto& pair = data.at(name);
+    const auto& f = pair.at("first");
+    const auto& peer = pair.at("second");
+    CAPTURE(name, f.at("n"), peer.at("n"));
+    REQUIRE(f.at("at_ms") == peer.at("at_ms"));
+    REQUIRE(f.at("held") == peer.at("held"));
+    REQUIRE(f.at("occupants") == peer.at("occupants"));
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    routing::Router router(graph, speed);
+    const TimedDetourPlanner planner(graph, speed);
+    const auto& window = planner.grant_window;
+    const auto a = f.at("wanted").get<ProtectedRoute>();
+    const auto b = peer.at("wanted").get<ProtectedRoute>();
+    const auto issued = f.at("held").get<std::vector<ProtectedRoute>>();
+    const auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    std::map<std::string, ProtectedRoute> held;
+    TrafficPassages passages;
+    // У n067 выезд нужен №11, у n059 — №10. На обе точки уже есть другая заявка.
+    const auto future = pair.at("future").get<ProtectedRoute>();
+    std::vector<std::uint32_t> parked, goals;
+    std::vector<ParkingContinuation> paths;
+    for (const auto& id : pair.at("goals")) {
+        const auto nodes = graph.arrival_nodes(graph.node_index.at(id.get<std::string>()));
+        goals.insert(goals.end(), nodes.begin(), nodes.end());
+    }
+    for (const auto& base : issued) {
+        const auto& robot = held.emplace(base.robot, base).first->first;
+        for (auto v : std::span(base.nodes).subspan(base.reached))
+            passages.add(graph.map_id, graph.nodes.at(v).id, robot, TrafficPassages::Part::Retained);
+        const auto tail = pair.at("tails").at(robot).get<std::vector<unsigned>>();
+        for (auto v : tail)
+            passages.add(graph.map_id, graph.nodes.at(v).id, robot, TrafficPassages::Part::UnreleasedTail);
+        if (base.terminal_parking) parked.push_back(base.nodes.back());
+        if (robot != future.robot && !tail.empty())
+            paths.push_back({base.nodes.back(), tail.back(), false, robot});
+    }
+    const auto& arrival = held.at(future.robot);
+    REQUIRE(arrival.nodes.back() == future.nodes.front());
+    const std::array exits{RequiredDeparture{arrival.key, future, true,
+        {window, parked, paths, [&](auto node) {
+            return !std::ranges::contains(goals, node) &&
+                passages.can_wait(graph.map_id, graph.nodes.at(node).id, future.robot);
+        }}}};
+    REQUIRE_FALSE(joint_base_issue(graph, router, fleet, held, {}, exits));
+    // Берём сведения о проезде из предыдущих State. Один только
+    // факт наличия чужой base в итоговом кадре не даёт приоритета.
+    std::map<std::string, GrantWait> waits;
+    for (const auto& row : pair.at("history")) {
+        const auto path = row.at("wanted").get<ProtectedRoute>();
+        const auto front = row.at("base").get<ProtectedRoute>();
+        REQUIRE(row.at("at_ms") < f.at("at_ms"));
+        REQUIRE(row.at("blocker") == front.robot);
+        REQUIRE(row.at("state").at("node") == graph.nodes.at(front.nodes.at(front.reached)).id);
+        auto& wait = waits[path.robot];
+        wait.observe({0,1,static_cast<std::uint32_t>(path.reached)}, true, {});
+        wait.confirm_passage(std::map<std::string,ProtectedRoute>{{front.robot,front}});
+        wait.observe_blocker(path, front);
+    }
+    for (auto& [id, wait] : waits) wait.confirm_passage(held);
+    const auto rank = [](const json& frame) {
+        return GrantRank{frame.at("rank").get<unsigned>(), frame.at("wait_ms").get<unsigned>()};
+    };
+    const auto gate = replay_frame(graph, router, planner, f);
+    replay_frame(graph, router, planner, peer);
+    if (name == "n006") {
+        // Кадры 958 и 959. №7 ещё на общем участке. Сравнение
+        // очередей не даёт №4 права ехать до подтверждения выезда №7.
+        const auto& owner = held.at("amr-03");
+        REQUIRE(waits[b.robot].passed(owner.robot));
+        REQUIRE_FALSE(waits[a.robot].passed(owner.robot));
+        const auto motion = read_motion(f, owner);
+        const DetourTiming timing{planner, [&](const auto&) { return motion; }, {}};
+        const RouteScene scene{graph, router, window, fleet, held, exits,
+            [&](const auto& plan, auto at, auto replaced) {
+                return at == plan.edges.size() ||
+                    passages.can_wait(graph.map_id, graph.nodes.at(plan.nodes.at(at)).id, plan.robot, replaced);
+            }};
+        ReadyPassage two{a, rank(f), waits[a.robot].credit(1)};
+        ReadyPassage four{b, rank(peer), waits[b.robot].credit(1)};
+        REQUIRE(gate.detour);
+        REQUIRE(f.at("opposing_turn").at("first") == a.key);
+        const auto choice = compare_opposing_routes(scene, two, four, owner.robot, timing, *gate.detour);
+        REQUIRE(choice.orders);
+        REQUIRE(choice.first[0]);
+        REQUIRE(choice.first[1]);
+        CHECK(choice.selected == OpposingChoice::Pick::BFirst);
+        CHECK(choice.first[0]->finish == 48436);
+        CHECK(choice.first[1]->finish == 55252);
+        CHECK(choice.first[0]->waits[1] - choice.first[1]->waits[1] == 16230);
+        const auto turn = opposing_turn(scene, two, four, gate, timing);
+        REQUIRE(turn);
+        CHECK(turn->first().key == b.key);
+        CHECK(turn->leave == f.at("opposing_turn").at("leave").get<std::size_t>());
+        CHECK(turn->leave > owner.reached);
+        CHECK_FALSE(FixedRouteGate{}.check(graph, fleet, issued, b).granted);
+        // Без подтверждённого пропуска сохраняем исходный выбор.
+        four.credit->passed = 0;
+        const auto old = opposing_turn(scene, two, four, gate, timing);
+        REQUIRE(old);
+        CHECK(old->first().key == a.key);
+    } else {
+        // Кадры 259 и 260. №11 уже проехала. Её обратный путь
+        // участвует в прогнозе, но выдать ей следующий шаг ещё нельзя.
+        REQUIRE(f.at("group_stop").at("lead_robot") == b.robot);
+        const std::array plans{a, b, future};
+        std::array<PassageTiming,3> bids{};
+        std::array<StoppedPassage,3> group{};
+        for (std::size_t i = 0; i < plans.size(); ++i) {
+            const auto& plan = plans[i];
+            auto& m = group[i];
+            m.nodes = std::span(plan.nodes).subspan(plan.reached);
+            m.nodes = m.nodes.first(std::min(m.nodes.size(), GrantWindow::intersection_lookahead + 1));
+            m.edges = std::span(plan.edges).subspan(plan.reached, m.nodes.size() - 1);
+            m.ends_step = m.edges.size() + plan.reached == plan.edges.size();
+            m.ready = i < 2;
+            m.robot = plan.robot;
+            m.rank = i == 0 ? rank(f) : i == 1 ? rank(peer) : GrantRank{1,0};
+        }
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            auto& m = group[i];
+            m.first_common = m.nodes.size();
+            for (const auto& other : group) if (other.robot != m.robot) {
+                m.shared |= opposing_edges_for(m.nodes, other.nodes);
+                const auto first = std::ranges::find_first_of(m.nodes, other.nodes);
+                m.first_common = std::min(m.first_common, static_cast<std::size_t>(first - m.nodes.begin()));
+            }
+            bids[i] = {window.remaining_time(m.edges.first(m.first_common), {0,1.0}),
+                       window.remaining_time(m.edges.subspan(m.first_common), {0,1.0}), m.rank,
+                       m.ends_step && FixedRouteGate{}.check(graph, fleet, issued, plans[i]).granted};
+            if (!m.ready) continue;
+            const auto& wait = waits.at(plans[i].robot);
+            bids[i].credit = wait.credit(1);
+            bids[i].credit->returning = returning_at_entry(wait, future.robot, m.nodes, group[2].nodes);
+            REQUIRE(bids[i].credit->returning);
+            CHECK(bids[i].credit->passed == 1);
+        }
+        const auto stop = [&](std::size_t i, std::size_t end) {
+            auto prefix = plans[i];
+            prefix.edges.resize(prefix.reached + end);
+            prefix.nodes.resize(prefix.edges.size() + 1);
+            return (prefix.nodes.size() == plans[i].nodes.size() ||
+                    passages.can_wait(graph.map_id, graph.nodes.at(prefix.nodes.back()).id, prefix.robot)) &&
+                !joint_base_issue(graph, router, fleet, held, std::span(&prefix, 1), exits);
+        };
+        const auto pick = [&] {
+            return plan_opposing_passage(window, bids, group, stop, {}, DepartureGeometry{graph, fleet});
+        };
+        REQUIRE(stop(0,group[0].edges.size()));
+        const auto first = pick();
+        REQUIRE(first);
+        CHECK(first->member == 0);
+        CHECK(graph.nodes.at(group[0].nodes[first->edges]).id == "n068");
+        // До подтверждения выезда и при запрете конечной остановки №6
+        // действуют прежние проверки. №7 может безопасно выйти в n078.
+        bids[0].credit->passed = bids[1].credit->passed = 0;
+        const auto previous = pick();
+        REQUIRE(previous);
+        CHECK(previous->member == 1);
+        CHECK(graph.nodes.at(group[1].nodes[previous->edges]).id == "n078");
+        bids[0].credit->passed = 1;
+        bids[0].can_go_first = false;
+        const auto blocked = pick();
+        REQUIRE(blocked);
+        CHECK(blocked->member == 1);
+    }
+    // Прогноз не меняет ни одного актуального разрешения.
+    for (const auto& base : issued) CHECK(held.at(base.robot) == base);
 }

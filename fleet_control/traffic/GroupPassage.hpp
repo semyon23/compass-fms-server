@@ -25,6 +25,8 @@ struct PassageTiming {
     Time crossing; // От входа до границы, на которой можно остановиться.
     GrantRank rank;
     bool can_go_first; // Проверка выданных резервов и выезда на текущем снимке.
+    std::optional<PassageCredit> credit{}; // Только у остановившегося участника.
+    Time saved_wait = 0; // Для встречной пары известна задержка при обратном порядке.
 };
 
 inline constexpr std::size_t max_passage_group = 6;
@@ -82,6 +84,30 @@ inline std::optional<std::size_t> rank_passage_orders(
         if (!competitive(best[i]) || best[i].second - least_wait > close_result) continue;
         if (!first || group[i].rank > group[*first].rank ||
             (group[i].rank == group[*first].rank && best[i] < best[*first])) first = i;
+    }
+    // Сравниваем с исходным победителем. Последовательные замены не
+    // должны накапливать потери времени. Невозможные очереди исключены.
+    if (first && group[*first].credit) {
+        const auto lead = *first;
+        const auto& base = group[lead];
+        const auto seniority = [](const PassageTiming& p) {
+            return std::tuple{p.credit->passed, p.credit->returning, p.rank.wait_ms};
+        };
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            const auto& p = group[i];
+            if (!p.credit || !p.credit->passed || best[i].first >= kForever ||
+                p.rank.score != base.rank.score || p.credit->priority != base.credit->priority ||
+                p.rank.wait_ms <= base.rank.wait_ms || seniority(p) <= seniority(group[*first])) continue;
+            // Цена смены порядка ограничена разницей уже накопленного ожидания.
+            // Для пары учитываем и расчётную экономию ожидания,
+            // если суммарный простой при этом не растёт.
+            const auto age = static_cast<Time>(std::min<std::uint64_t>(
+                p.rank.wait_ms - base.rank.wait_ms, kForever));
+            const auto extra = best[i].first - best[lead].first;
+            if (best[i].second - best[lead].second > age ||
+                (extra > age && (best[i].second > best[lead].second || extra > p.saved_wait))) continue;
+            first = i;
+        }
     }
     if (first && selected) {
         const auto& winner = sequences[*first];
@@ -186,6 +212,15 @@ inline GrantWindow::PassageEdges opposing_edges_for(
 inline GrantWindow::PassageEdges opposing_passage_edges(
     std::span<const std::string> path, std::span<const std::string> peer) {
     return opposing_edges_for(path, peer);
+}
+
+// Прогноз возврата важен только на том же въезде и для уже пропущенного робота.
+inline bool returning_at_entry(const GrantWait& wait, const std::string& robot,
+                               std::span<const std::uint32_t> path,
+                               std::span<const std::uint32_t> next_step) {
+    if (!wait.passed(robot)) return false;
+    const auto near = path.first(std::min(path.size(), opposing_entry_edges + 1));
+    return opposing_edges_for(near, next_step).any();
 }
 
 struct PassageExit {
