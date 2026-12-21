@@ -3175,8 +3175,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     !actions.empty() && can_replan_actions(actions);
                 // Сначала обычный state с подтверждением order в стартовой точке.
                 if (recheck_departure && !at_boundary) continue;
+                // На старте тоже может остаться объезд, выбранный при назначении.
+                // Меняем только horizon после подтверждения остановки и освобождения.
                 bool recheck_clear_tail = recheck_departure ||
-                    (at_boundary && !stage_first_base && plan.traffic_detours[step]);
+                    (at_boundary && (!stage_first_base || step == 0) && plan.traffic_detours[step]);
                 // Только у выезда после первого шага на месте есть временная точка.
                 const bool local_departure = step == 1 && plan.routes.front().size() == 1 &&
                     work_point::move_only(*mission);
@@ -4387,6 +4389,25 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const auto& b = *exit.candidate;
                 auto* router = maps_.router(a.map_id);
                 if (!router || a.priority != b.mission->priority) return false;
+                // Объезд из AddMission уже записан в плане и выглядит как продление.
+                const auto& start = *turn.candidate;
+                if (!turn.detour && start.step == 0 && start.plan->traffic_detours[0] &&
+                    traffic_routes_.at(a.robot_id).edges.empty() && healthy(a.robot_id) &&
+                    healthy(b.mission->robot_id) && !b.mission->transit_yield) {
+                    const auto* graph = maps_.find(a.map_id);
+                    const auto* planner = maps_.timed_detour(a.map_id);
+                    const auto node = turn.direct->nodes.front();
+                    if (!passages) passages.emplace(traffic_passages(active));
+                    if (graph && planner && at_tail_boundary(a, *start.plan, 0, *graph) &&
+                        confirmed_boundary(*b.mission, *b.plan, b.step, *graph) &&
+                        passages->can_wait(a.map_id, graph->nodes[node].id, a.robot_id) &&
+                        stop_admitted(a, *start.plan, 0, node, false, false) &&
+                        traffic::prefer_start_after_exit(*graph, *router, planner->grant_window, occupants,
+                            held, *turn.direct, exit.route, start.rank, b.rank)) {
+                        spdlog::info("[traffic] prefer exit of {} before first base of {}", b.mission->id, a.id);
+                        return true;
+                    }
+                }
                 // Оба едут прямо. Уже принятые резервы этот выбор не меняет.
                 if (!turn.detour) return exit.direct && traffic::prefer_merge(*router,
                     {*turn.direct, turn.route.edges.size(), bids[first]},

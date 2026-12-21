@@ -10633,3 +10633,165 @@ TEST_CASE("A robot may leave a dead end behind a confirmed moving leader",
         }
     }
 }
+
+TEST_CASE("A waiting departure can open the short route for a newly assigned mission",
+          "[entry-order][group-passage][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_entry_order.json";
+    const auto data = json::parse(std::ifstream(file));
+    const auto g = read_map(data.at("map"));
+    const auto speed = data.at("map").at("speed").get<double>();
+    const TimedDetourPlanner planner(g, speed);
+    const auto& window = planner.grant_window;
+    routing::Router router(g, speed);
+    const FixedRouteGate gate;
+    const auto& a = data.at("waiting");
+    const auto& b = data.at("assigned");
+    const auto& sample = data.at("approaching");
+
+    // B2. В 2651 проезд №7 свободен, но выдача нулевая. В том же такте
+    // №11 готова выехать по длинному пути. В 2721 №7 уже пропускают.
+    for (const auto* frame : {&a, &b, &data.at("later")})
+        REQUIRE(replay_frame(g, router, planner, *frame).granted);
+    REQUIRE(a.at("at_ms") == b.at("at_ms"));
+    REQUIRE(a.at("held") == b.at("held"));
+    REQUIRE(a.at("window_edges") == 0);
+    REQUIRE(b.at("window_edges") == 2);
+    REQUIRE(data.at("later").at("window_edges") == 4);
+    auto held = a.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = a.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto seven = a.at("wanted").get<ProtectedRoute>();
+    const auto eleven = b.at("wanted").get<ProtectedRoute>();
+    const auto peer = std::ranges::find(held, sample.at("robot").get<std::string>(), &ProtectedRoute::robot);
+    REQUIRE(peer != held.end());
+    const auto nine = *peer;
+    const auto path = std::span(seven.nodes).subspan(seven.reached);
+    const auto edges = std::span(seven.edges).subspan(seven.reached);
+    std::vector<std::uint32_t> next;
+    for (const auto& node : sample.at("next")) next.push_back(g.node_index.at(node.get<std::string>()));
+    REQUIRE(nine.nodes.back() == next.front());
+    REQUIRE(sample.at("driving").get<bool>());
+    REQUIRE(sample.at("sequence") == nine.reached * 2);
+    const auto& pose = sample.at("pose");
+    const auto age = a.at("at_ms").get<Time>() - sample.at("at_ms").get<Time>();
+    REQUIRE(age > DetourTiming::limits.max_sample_age);
+    constexpr auto interval = DetourTiming::state_interval;
+    auto motion = planner.forecast.progress_at(g, nine.edges, nine.reached, {interval - age,
+        pose.at("x").get<double>(), pose.at("y").get<double>(), pose.at("theta").get<double>()}, 0.5);
+    REQUIRE(motion);
+    motion->confirmed_edges = sample.at("released").size();
+    const auto observed = [&] {
+        return OpposingApproachWindow::observed(window, 0, std::span(nine.edges).subspan(nine.reached),
+                                                 *motion, interval, nine.nodes.back());
+    };
+    auto forecast = observed();
+    REQUIRE(forecast);
+    forecast->edges = edges;
+    const auto mask = opposing_edges_for<std::uint32_t>(path, next);
+    const GrantRank older{a.at("rank").get<std::uint64_t>(), a.at("wait_ms").get<std::uint64_t>()};
+    const GrantRank fresh{b.at("rank").get<std::uint64_t>(), b.at("wait_ms").get<std::uint64_t>()};
+    const std::array stopped{StoppedPassage{path, older, mask, true},
+        StoppedPassage{next, {1, 0}, opposing_edges_for<std::uint32_t>(next, path), false}};
+    const auto choose = [&] {
+        return plan_opposing_passage(window, {}, stopped, [&](auto member, auto end) {
+            REQUIRE(member == 0);
+            return end == edges.size() && !std::ranges::contains(next, path[end]) &&
+                gate.check(g, fleet, held, seven).granted;
+        }, forecast);
+    };
+    const auto prefer = [&](GrantRank start, GrantRank waiting) {
+        return prefer_start_after_exit(g, router, window, fleet, held, eleven, seven, start, waiting);
+    };
+    const auto id = [&](const char* name) { return g.node_index.at(name); };
+    auto& owner = *std::ranges::find(held, seven.robot, &ProtectedRoute::robot);
+    auto& start = *std::ranges::find(held, eleven.robot, &ProtectedRoute::robot);
+    auto via = eleven;
+    via.nodes.resize(3);
+    via.edges.resize(2);
+
+    SECTION("the next step starts far away, compare both orders independent of input order") {
+        // Пока №7 стоит, новый поиск на тех же резервах не открывает короткий путь.
+        auto reconsider = b;
+        reconsider["recheck_clear_tail"] = true;
+        const auto initial = replay_frame(g, router, planner, reconsider, false);
+        REQUIRE(initial.granted);
+        REQUIRE_FALSE(initial.detour);
+        REQUIRE(initial.released_nodes == eleven.nodes.size());
+        // Без расстояния от первой цели №9 до места встречи выезд не проходит.
+        REQUIRE_FALSE(window.clears_before_arrival(edges, *forecast->peer_at_base_end));
+        const auto first = choose();
+        REQUIRE(first);
+        REQUIRE(first->edges == 4);
+        REQUIRE(first->shared == mask);
+        REQUIRE(window.junction_end(path.first(1), path, edges.size(), true,
+            [](auto i) { return i == 4; }, mask) == 4);
+        const auto reverse = GENERATE(false, true);
+        std::array bids{junction_bid(window, g.map_id, {via.nodes, via.edges, 0}, fresh, true),
+                        junction_bid(window, g.map_id, {path, edges, 0}, older, true, true)};
+        if (reverse) std::ranges::reverse(bids);
+        const auto new_job = reverse ? 1U : 0U;
+        REQUIRE(junction_order(bids).front() == new_job);
+        const auto before = held;
+        const auto order = junction_order(bids, [&](auto i, auto j) {
+            return i == new_job && prefer(bids[i].rank, bids[j].rank);
+        });
+        CHECK(order.front() != new_job);
+        CHECK(held == before);
+        CHECK_FALSE(prefer({2, 0}, older));
+        CHECK_FALSE(prefer(older, fresh));
+    }
+    SECTION("a near approach, stale State or unconfirmed base gives no extra time") {
+        forecast->next_start = path[2];
+        CHECK_FALSE(choose());
+        forecast->peer_at_base_end = 0;
+        CHECK_FALSE(choose());
+        --motion->confirmed_edges;
+        CHECK_FALSE(observed());
+        ++motion->confirmed_edges;
+        motion->observed_at = -1;
+        CHECK_FALSE(observed());
+    }
+    SECTION("an occupied exit prevents the swap") {
+        fleet.push_back({"parked", g.map_id, "n064", true, false, 0.55});
+        CHECK_FALSE(choose());
+        CHECK_FALSE(prefer(fresh, older));
+    }
+    SECTION("the issued entrance is immutable") {
+        start = via;
+        CHECK_FALSE(choose());
+        CHECK_FALSE(prefer(fresh, older));
+    }
+    SECTION("a third robot still blocks the short route after departure") {
+        fleet.push_back({"parked", g.map_id, "n012", true, false, 0.55});
+        CHECK_FALSE(prefer(fresh, older));
+    }
+    SECTION("only confirmed clearance permits a shorter first base") {
+        REQUIRE(choose());
+        REQUIRE(prefer(fresh, older));
+        const auto review = [&](bool recheck) {
+            return gate.plan_extension(g, fleet, held, eleven, [](auto) { return true; },
+                &router, nullptr, false, &window, true, {}, recheck, true);
+        };
+        owner = seven;
+        REQUIRE_FALSE(gate.check(g, fleet, held, via).granted);
+        REQUIRE_FALSE(review(true).granted);
+        // Обновление резерва без нового State ещё не открывает проезд.
+        owner.reached += 2;
+        REQUIRE_FALSE(gate.check(g, fleet, held, via).granted);
+        REQUIRE_FALSE(review(true).granted);
+        auto& robot = *std::ranges::find(fleet, seven.robot, &TrafficOccupant::robot);
+        const auto& at = g.nodes[owner.nodes[owner.reached]];
+        REQUIRE(at.id == "n086");
+        robot.node = at.id;
+        robot.pose->x = at.x;
+        robot.pose->y = at.y;
+        robot.pose->sequence = 2 * owner.reached;
+        REQUIRE_FALSE(review(false).detour);
+        const auto choice = review(true);
+        REQUIRE(choice.granted);
+        REQUIRE(choice.shorter_tail);
+        REQUIRE(choice.detour);
+        CHECK(choice.detour->nodes == std::vector{id("n065"), id("n019"), id("n085"), id("n012"), id("n066")});
+        CHECK(choice.detour->seconds < 13.);
+        CHECK(router.path_seconds(eleven.edges) > 51.);
+    }
+}

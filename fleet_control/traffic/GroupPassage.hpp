@@ -233,6 +233,19 @@ struct OpposingApproachWindow {
     std::size_t waiting;
     std::span<const std::uint32_t> edges;
     std::optional<Time> peer_at_base_end;
+    // У будущего шага конец текущей base может быть далеко от места встречи.
+    std::optional<std::uint32_t> next_start{};
+
+    static std::optional<OpposingApproachWindow> observed(const GrantWindow& window,
+        std::size_t waiting, std::span<const std::uint32_t> remaining,
+        const ForecastProgress& motion, Time now, std::optional<std::uint32_t> next_start) {
+        auto arrival = window.confirmed_approach_time(remaining, motion, now);
+        if (!arrival) return {};
+        // Для поиска от следующего шага удаляем округление рёбер вверх.
+        if (next_start) *arrival -= static_cast<Time>(remaining.size() + 1);
+        if (*arrival <= 0) return {};
+        return OpposingApproachWindow{waiting, {}, arrival, next_start};
+    }
 };
 
 // Первые места занимают проверенные выезды. Остальные нужны только для прогноза.
@@ -481,14 +494,22 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
     if (selected) selected->clear();
     if (approach) {
         const auto& waiting = stopped[approach->waiting];
-        if (!waiting.ready || !approach->peer_at_base_end ||
+        if (!waiting.ready || !approach->peer_at_base_end || *approach->peer_at_base_end <= 0 ||
+            *approach->peer_at_base_end >= kForever ||
             approach->edges.size() + 1 != waiting.nodes.size()) return std::nullopt;
 
         // Берём только проезд с проверенной остановкой за общей дорогой.
         // Встречный получает свой проезд после подтверждённого освобождения.
         const auto exit = window.shared_exit(waiting.nodes, approach->edges.size(), waiting.shared, [&](auto end) {
-            return window.clears_before_arrival(approach->edges.first(end), *approach->peer_at_base_end) &&
-                can_stop(approach->waiting, end);
+            const auto edges = approach->edges.first(end);
+            if (!approach->next_start)
+                return window.clears_before_arrival(edges, *approach->peer_at_base_end) &&
+                    can_stop(approach->waiting, end);
+            // Считаем самый ранний подход по любой дороге, даже если сосед
+            // сменит маршрут. Проверка выхода и всех резервов остаётся обязательной.
+            const GrantWindow::PeerApproach peer{*approach->next_start, *approach->peer_at_base_end};
+            return can_stop(approach->waiting, end) &&
+                window.clears_before_peers(waiting.nodes.first(end + 1), edges, std::span(&peer, 1));
         });
         if (!exit) return std::nullopt;
         return PassageExit{approach->waiting, exit, waiting.shared};

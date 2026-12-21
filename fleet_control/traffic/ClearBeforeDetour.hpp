@@ -55,6 +55,45 @@ inline bool clear_after_exit(const Graph& graph, std::span<const TrafficOccupant
     return gate.check(graph, fleet, after, direct).granted;
 }
 
+// При назначении свободным был только объезд. Проверяем, поможет ли
+// выезд второго робота вернуть короткий путь до первого разрешения.
+inline bool prefer_start_after_exit(const Graph& graph, routing::Router& router,
+    const GrantWindow& window, std::span<const TrafficOccupant> fleet,
+    std::span<const ProtectedRoute> held, const ProtectedRoute& assigned,
+    const ProtectedRoute& exit, GrantRank start_rank, GrantRank exit_rank) {
+    if (assigned.reached || assigned.nodes.size() != assigned.edges.size() + 1 ||
+        assigned.edges.empty() || exit.nodes.size() != exit.edges.size() + 1 ||
+        exit.reached >= exit.edges.size() || assigned.map != graph.map_id ||
+        exit.map != graph.map_id || assigned.version != graph.version || exit.version != graph.version ||
+        start_rank.score != exit_rank.score || exit_rank.wait_ms <= start_rank.wait_ms) return false;
+
+    // У обоих вариантов один въезд. После выдачи лидеру его резерв сам
+    // закроет въезд до State. Не ставим таймер и не удерживаем другой путь.
+    const auto leaving = std::span(exit.nodes).subspan(exit.reached);
+    if (assigned.nodes[1] != leaving[1] || !window.is_junction(leaving[1])) return false;
+    const auto start = std::ranges::find(held, assigned.robot, &ProtectedRoute::robot);
+    if (start == held.end() || start->key != assigned.key || start->nodes.size() != 1 ||
+        start->nodes.front() != assigned.nodes.front()) return false;
+    constexpr std::size_t max_expansions = 4'000;
+    auto short_path = router.route(assigned.nodes.front(), std::span(assigned.nodes).last(1), {}, max_expansions);
+    if (!short_path || short_path->nodes.size() < 3 || short_path->nodes[1] != leaving[1] ||
+        !std::ranges::contains(std::span(short_path->nodes).subspan(2), leaving.front())) return false;
+
+    // Считаем до освобождения последнего конфликта с учётом габаритов.
+    // Выигрыш должен покрыть всю паузу с запасом даже для уступающего.
+    const StoppedPassage leader{.nodes = leaving, .rank = exit_rank, .ready = true,
+        .edges = std::span(exit.edges).subspan(exit.reached), .robot = exit.robot};
+    const auto delay = departure_release(window, {graph, fleet}, leader, assigned.robot, short_path->nodes);
+    const auto saving = (router.path_seconds(assigned.edges) - short_path->seconds) * 1'000;
+    if (!delay || delay > DetourTiming::max_exit_wait || !std::isfinite(saving) || saving <= delay) return false;
+
+    // Только прогноз на копии. Третий робот и его base остаются на карте.
+    auto direct = *start;
+    direct.nodes = std::move(short_path->nodes);
+    direct.edges = std::move(short_path->edges);
+    return clear_after_exit(graph, fleet, held, direct, exit);
+}
+
 // Сравниваем только два проверенных предложения на одном снимке.
 // Первый робот собирается объезжать, второй может освободить прямой путь.
 inline std::optional<Time> clear_before_detour(const Graph& graph, const routing::Router& router,

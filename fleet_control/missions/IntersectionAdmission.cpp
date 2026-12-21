@@ -216,8 +216,8 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         }
     }
     if (group.size() < 2) return std::nullopt;
-    // У стоящей пары действует обычная очередь. Если один ещё едет,
-    // проезд возможен только в доказанном остатке его подтверждённой base.
+    // У стоящей пары действует обычная очередь. Для подъезжающего
+    // различаем текущий проезд и встречу на следующем шаге.
     const bool approaching_pair = group.size() == 2 && !detour &&
         std::ranges::any_of(group, [&](const Member& member) {
             const auto& c = member.candidate;
@@ -240,13 +240,17 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         const auto& own = traffic_routes_.at(candidate.mission->robot_id);
         if (own.reached != own.edges.size() || !candidate.plan->progress[candidate.step].waiting_for_release())
             return std::nullopt;
-        const auto& peer = traffic_routes_.at(group[1 - waiting].candidate.mission->robot_id);
-        const auto motion = detour_observation(graph, peer, planner.forecast, now).progress;
+        const auto& other = group[1 - waiting].candidate;
+        const auto& peer = traffic_routes_.at(other.mission->robot_id);
+        const bool future = other.step != static_cast<std::size_t>(*other.mission->current_step);
+        // Учитываем возраст State в оценке подхода. Прогноз SIPP не меняем.
+        const auto age_limit = future ? traffic::DetourTiming::state_interval : traffic::DetourTiming::now;
+        const auto motion = detour_observation(graph, peer, planner.forecast, now, age_limit).progress;
         if (!motion) return std::nullopt;
-        const auto arrival = window.confirmed_approach_time(std::span(peer.edges).subspan(peer.reached),
-                                                             *motion, traffic::DetourTiming::now);
-        if (!arrival || *arrival == 0) return std::nullopt;
-        approach_window = traffic::OpposingApproachWindow{waiting, {}, arrival};
+        approach_window = traffic::OpposingApproachWindow::observed(window, waiting,
+            std::span(peer.edges).subspan(peer.reached), *motion, age_limit,
+            future ? std::optional{peer.nodes.back()} : std::nullopt);
+        if (!approach_window) return std::nullopt;
     }
     std::vector<std::uint32_t> parked;
     for (const auto& occupant : occupants) {
@@ -303,6 +307,15 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         const auto* robot = traffic_availability_->live_status(mission.robot_id, mission_stream_instance_);
         if (!robot || robot->paused() || robot->safety().emergency_stop() != fms::v1::EMERGENCY_STOP_NONE ||
             robot->safety().field_violation()) return std::nullopt;
+
+        if (approach_window && approach_window->next_start) {
+            const auto sample = google::protobuf::util::TimeUtil::TimestampToMilliseconds(robot->last_state_at());
+            if (sample <= 0 || sample > now || now - sample > state_interval ||
+                std::ranges::any_of(robot->errors(), [](const auto& error) {
+                    return error.level() == fms::v1::ERROR_LEVEL_CRITICAL ||
+                           error.level() == fms::v1::ERROR_LEVEL_FATAL;
+                })) return std::nullopt;
+        }
 
         traffic::GrantWindow::PassageEdges opposing_edges;
         if (detour && entry.mission != candidate.mission)
