@@ -537,10 +537,12 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
                                                             std::move(*approach)};
             }
         }
-        // Менять можно только ещё не выданные пути изолированной пары.
-        if (!detour || group.size() != 2 || !passage->shared.any() || candidate.mission->transit_yield)
-            return result;
-        const auto& c = group[1 - passage->member].candidate;
+        // Сначала проверяем обе очереди. До длинной выдачи проверяем
+        // независимый выезд единственного встречного на этом участке.
+        if (!detour || result.merge || candidate.mission->transit_yield) return result;
+        const auto opponent = traffic::joint_opponent(stopped, *passage);
+        if (!opponent) return result;
+        const auto& c = group[*opponent].candidate;
         const auto& m = *c.mission;
         const auto& far = traffic_routes_.at(candidate.mission->robot_id);
         const auto& near = traffic_routes_.at(m.robot_id);

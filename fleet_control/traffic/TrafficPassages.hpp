@@ -56,6 +56,10 @@ public:
         // к одному попутному невыданному проезду. Любое отличие снимает признак.
         if (claims.owners.front().robot.empty()) claims.common_tail = direction;
         if (part != Part::UnreleasedTail || direction != claims.common_tail) claims.common_tail = {};
+        // Даже после заполнения списка владельцев учитываем резерв,
+        // конечную точку, разворот и неизвестное направление.
+        if (part == Part::Retained || direction.from.empty() || direction.to.empty() ||
+            direction.from == direction.to) claims.transit_only = false;
         // Учитываем всю очередь до ограничения списка владельцев.
         // За перекрёстком попутные роботы могут свернуть в разные стороны.
         if (part == Part::Retained) {
@@ -94,6 +98,12 @@ public:
             return owner.robot.empty() || owner.robot == robot ||
                 (owner.robot == replaced_tail_of && !owner.retained);
         });
+    }
+
+    // Все заявки относятся к проезду по horizon. Это не разрешение на въезд.
+    bool transit_only(std::string_view map, std::string_view node) const {
+        const auto it = claims_.find({map, node});
+        return it != claims_.end() && it->second.transit_only;
     }
 
     bool can_wait_following(std::string_view map, std::string_view node, std::string_view robot,
@@ -147,6 +157,7 @@ private:
         std::string_view held_by, entry;
         bool mixed_entry = false;
         bool has_third_robot = false;
+        bool transit_only = true;
     };
 
     using Key = std::pair<std::string_view, std::string_view>;

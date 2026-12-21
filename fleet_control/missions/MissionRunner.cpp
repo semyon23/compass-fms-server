@@ -1622,6 +1622,16 @@ bool MissionRunner::queue_extension(
     };
     auto guards = traffic::admit_joint_grant(decision.kind, fit_exits, check_window);
     if (!guards) return false;
+    // Проверяем только добавляемые рёбра после окончательного выбора границы.
+    // Ранее выданная base и восстановление остаются без изменений.
+    if (!scope && !joint_cycle_.empty()) {
+        const auto tail = std::span(reserved.nodes).subspan(base.nodes.size() - 1);
+        if (const auto* peer = joint_cycle_.blocker({*graph, traffic_availability_->traffic_occupants()},
+                                                    mission->robot_id, tail)) {
+            plan->second.base_wait.note("peer_state", *peer);
+            return false;
+        }
+    }
     const bool finishes_step = reaches_step_end(plan->second, step, reserved, &request);
     // Перед записью повторно проверяем очередь и выезд на текущих резервах.
     const auto check = rolling_junction && decision.kind == traffic::GrantKind::Extension &&
@@ -2506,6 +2516,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
         for (const auto& entry : detour_state_deadlines_) wake_at = std::min(wake_at, entry.second);
         traffic_timer_.expires_at(wake_at);
 
+        // Защита действует только внутри расчёта. После пробуждения заново
+        // проверяем State, версию маршрута, резервы и возможность остановки.
+        joint_cycle_.clear();
         co_await traffic_timer_.async_wait(
             asio::as_tuple(asio::use_awaitable));
 
@@ -3981,9 +3994,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     const auto& [c, paths, ready] = *group->joint;
                     const auto& m = *c.mission;
                     const auto& base = traffic_routes_.at(m.robot_id);
+                    const auto approach = std::span(detour->nodes).first(paths.approach + 1);
                     const bool eligible = !extensions_.contains(m.id) && !confirmations.contains(m.id) &&
-                                          !postponed.contains(m.id);
+                        !postponed.contains(m.id) &&
+                        !joint_cycle_.blocker({*graph, occupants}, mission->robot_id, approach);
                     if (eligible && !ready && deferred[mission->id].defer_once(here)) {
+                        joint_cycle_.hold(current, approach);
                         postponed.insert(m.id);
                         postponed.insert(mission->id);
                         plan.base_wait.note("peer_state", m.robot_id);
@@ -3995,6 +4011,9 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         c.rank.wait_ms, c.step_attempt, c.plan->grant_block.sample());
                     if (eligible && ready && queue_detour(m, *c.plan, c.step, *graph, base,
                                                           paths.side, paths.exit_edges, decision)) {
+                        // При отказе бокового выезда подъезд остаётся свободным.
+                        joint_cycle_.hold(current, approach);
+                        postponed.insert(mission->id);
                         update_held(c);
                         passages.reset();
                         detour_waits_.erase(m.id);

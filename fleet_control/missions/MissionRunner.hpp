@@ -473,6 +473,7 @@ private:
     std::map<std::string, traffic::ProtectedRoute> traffic_routes_;
     std::map<std::string, std::string> traffic_wait_reason_;
     std::map<std::string, traffic::DetourWait> detour_waits_;
+    traffic::JointCycle joint_cycle_;
     std::set<std::string> group_holds_; // Запрет вторичной выдачи в этом проходе.
     std::map<std::string, std::chrono::steady_clock::time_point> detour_state_deadlines_;
     std::map<std::string, Mission> drop_documents_;
