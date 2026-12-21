@@ -314,7 +314,229 @@ std::optional<Time> detour_wait(const RouteScene& s, const ProtectedRoute& a,
     if (ready == kForever) return {};
     return std::max<Time>(0, ready - arrival);
 }
+std::optional<PassageSnapshot> checked_passages(
+    const RouteScene& s, std::span<const PassageRoute> routes) {
+    if (routes.size() < 2 || !s.can_stop) return {};
+    auto snapshot = linked_passages(s.graph, routes);
+    if (!snapshot) return {};
+
+    // Не смешиваем планы и резервы из разных проходов планировщика.
+    for (const auto& r : routes) {
+        const auto it = s.held.find(r.base.robot);
+        if (it == s.held.end() || it->second != r.base) return {};
+    }
+    for (const auto& [id, base] : s.held)
+        if (base.map == s.graph.map_id && !snapshot->contains(id)) return {};
+    return snapshot;
+}
+
+LinkedChoice compare_pair(const RouteScene& s, std::span<const PassageRoute> routes,
+                          const PassageSnapshot& snapshot) {
+    using Pick = LinkedChoice::Pick;
+    LinkedChoice out;
+
+    std::array<ProtectedRoute, 2> exit, approach;
+    DepartureSchedule schedule;
+    const DepartureGeometry geometry{s.graph, s.fleet};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& base = routes[i].base;
+        const auto& plan = routes[i].plan;
+        const auto& peer = routes[1-i].base.robot;
+        const auto& view = snapshot.at(base.robot);
+        const auto robot = std::ranges::find(s.fleet, base.robot, &TrafficOccupant::robot);
+        if (base.terminal_parking || base.reached != base.edges.size() || view.sections.empty() ||
+            robot == s.fleet.end() || robot->map != base.map ||
+            robot->node != s.graph.nodes[base.nodes.back()].id) return {};
+
+        // Сравниваем только общий въезд этой пары. Уже выданный въезд не меняем.
+        const auto& section = view.sections.front();
+        if (section.first <= base.reached) return {};
+        std::size_t last = 0;
+        for (const auto& c : section.contacts) {
+            if (c.peer != peer) continue;
+            if (c.peer_held || (!last && c.at != section.first)) return {};
+            last = c.at;
+        }
+        if (!last) return {};
+
+        // Обоим вариантам нужны одни и те же конечные точки для сравнения.
+        const auto stop = [&](std::size_t k) {
+            return (k == plan.edges.size() || !s.window.is_junction(plan.nodes[k])) &&
+                   s.can_stop(plan, k, {});
+        };
+        auto end = last + 1;
+        while (end < plan.nodes.size() && !stop(end)) ++end;
+        if (end == plan.nodes.size()) return {};
+        exit[i] = through(plan, end);
+        const auto path = Path(plan.nodes).subspan(base.reached);
+        const auto count = s.window.stage_before_group(path.first(1), path,
+            view.approach_edges, view.approach_edges,
+            [&](auto k) { return stop(base.reached + k); });
+        approach[i] = through(plan, base.reached + count);
+        schedule.drive[i] = s.window.remaining_time(Path(exit[i].edges).subspan(base.reached), {0, 1.});
+
+        // Чужой горизонт не закрывает проезд. Без времени освобождения
+        // следующего участка не переносим туда очередь ради местного выигрыша.
+        for (const auto& part : view.sections)
+            for (const auto& c : part.contacts)
+                if (c.peer != peer && c.at >= last) out.downstream.insert(c.peer);
+        for (const auto& next : view.future)
+            if (next.edge >= last) out.downstream.insert(next.peer);
+    }
+
+    // Два подъезда проверяем вместе. У каждого должен быть свой новый участок.
+    const auto length = [](const ProtectedRoute& p) { return p.edges.size() - p.reached; };
+    const bool both = length(approach[0]) && length(approach[1]) &&
+        !joint_base_issue(s.graph, s.router, s.fleet, s.held, approach, s.exits);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto j = 1-i;
+        const auto& a = exit[i];
+        const auto& b = exit[j];
+        Projection trial{s};
+        if (trial.issue(a)) continue;
+        const auto nodes = Path(a.nodes).subspan(a.reached);
+        const auto edges = Path(a.edges).subspan(a.reached);
+        const auto clear = geometry.clear_after(a.robot, nodes, b.robot, Path(b.nodes).subspan(b.reached));
+        if (!clear || !*clear) continue;
+        schedule.release[i][j] = add(s.window.remaining_time(edges.first(*clear), {0, 1.}), passage_margin);
+
+        // Перемещаем лидера только на копии. Новая позиция остаётся занятой.
+        auto& direct = out.options[i];
+        direct.edges[i] = length(a);
+        trial.advance(a, a.edges.size());
+        if (trial.issue(b)) continue;
+        const std::array order{i, j};
+        const auto [finish, wait] = schedule(order);
+        if (finish == kForever || wait == kForever) continue;
+        direct.cost = LinkedOrder::Cost{finish, wait};
+
+        if (!both) continue;
+        // Выезд лидера должен оставаться доступным, пока сосед подъезжает.
+        const std::array staged{a, approach[j]};
+        if (joint_base_issue(s.graph, s.router, s.fleet, s.held, staged, s.exits)) continue;
+        auto parallel = schedule;
+        parallel.approach[i][j] = s.window.remaining_time(
+            Path(approach[j].edges).subspan(b.reached), {0, 1.});
+        const auto [end, idle] = parallel(order);
+        auto& together = out.options[Pick::Approach];
+        if (!together.cost || PassageScore{end, idle} < PassageScore{together.cost->finish, together.cost->wait}) {
+            together.edges = {length(approach[0]), length(approach[1])};
+            together.cost = LinkedOrder::Cost{end, idle};
+        }
+    }
+
+    // Единственный свободный выезд не должен ждать прогноза для занятого.
+    const bool a = out.options[0].edges[0], b = out.options[1].edges[1];
+    if (!a || !b || !out.downstream.empty()) {
+        out.selected = a ? Pick::Original : b ? Pick::Reverse : Pick::Recheck;
+        return out;
+    }
+    // Сначала время выхода пары, затем суммарное ожидание. При близких
+    // результатах оставляем исходный порядок. Не складываем допуски.
+    Time best = kForever, least = kForever;
+    for (const auto& v : out.options)
+        if (v.cost) best = std::min(best, v.cost->finish);
+    for (const auto& v : out.options)
+        if (v.cost && v.cost->finish - best <= passage_tie)
+            least = std::min(least, v.cost->wait);
+    for (auto pick : {Pick::Original, Pick::Reverse, Pick::Approach}) {
+        const auto& v = out.options[pick];
+        if (v.cost && v.cost->finish - best <= passage_tie && v.cost->wait - least <= passage_tie) {
+            out.selected = pick;
+            break;
+        }
+    }
+    return out;
+}
+
 } // namespace
+
+LinkedChoice compare_linked_orders(const RouteScene& s, std::span<const PassageRoute> routes) {
+    const auto snapshot = checked_passages(s, routes);
+    return snapshot ? compare_pair(s, routes.first(2), *snapshot) : LinkedChoice{};
+}
+
+bool LinkedTurn::fits(const ProtectedRoute& offer) const {
+    return offer.robot == limit.robot && offer.key == limit.key && offer.map == limit.map &&
+        offer.version == limit.version && offer.reached == limit.reached &&
+        offer.reached < offer.nodes.size() && offer.nodes.size() == offer.edges.size() + 1 &&
+        offer.nodes.size() >= limit.nodes.size() && offer.edges.size() >= limit.edges.size() &&
+        std::equal(limit.nodes.begin(), limit.nodes.end(), offer.nodes.begin()) &&
+        std::equal(limit.edges.begin(), limit.edges.end(), offer.edges.begin());
+}
+
+LinkedTurns linked_turns(const RouteScene& s, std::span<const PassageRoute> routes,
+                         std::span<const LinkedReady> ready) {
+    LinkedTurns turns;
+    if (ready.size() < 2) return turns;
+    const auto snapshot = checked_passages(s, routes);
+    if (!snapshot) return turns;
+    std::map<std::string_view, const PassageRoute*> paths;
+    for (const auto& r : routes) paths.emplace(r.base.robot, &r);
+
+    // У обоих один ближайший вход и одно направление. Третья заявка на
+    // этот вход оставляет решение обычной групповой очереди.
+    std::map<std::string_view, std::size_t> index;
+    for (std::size_t i = 0; i < ready.size(); ++i)
+        if (!paths.contains(ready[i].robot) || !index.emplace(ready[i].robot, i).second) return {};
+    const auto partner = [&](const PassageRoute& route) -> std::string_view {
+        const auto& sections = snapshot->at(route.base.robot).sections;
+        if (sections.empty()) return {};
+        const auto& first = sections.front();
+        std::string_view peer;
+        for (const auto& contact : first.contacts) {
+            if (contact.at != first.first) break;
+            if (!contact.following || contact.opposing || contact.peer_held || !peer.empty()) return {};
+            peer = contact.peer;
+        }
+        return peer;
+    };
+    for (std::size_t i = 0; i < ready.size(); ++i) {
+        const auto& a = *paths.at(ready[i].robot);
+        const auto found = index.find(partner(a));
+        if (found == index.end() || found->second <= i) continue;
+        const auto& other = ready[found->second];
+        if (other.priority != ready[i].priority || other.score != ready[i].score) continue;
+        const auto& b = *paths.at(other.robot);
+        if (partner(b) != a.base.robot) continue;
+        const auto entry = [&](const auto& p) {
+            return p.plan.nodes[snapshot->at(p.base.robot).sections.front().first];
+        };
+        if (entry(a) != entry(b)) continue;
+        const std::array pair{a, b};
+        const auto choice = compare_pair(s, pair, *snapshot);
+        if (choice.selected == LinkedChoice::Recheck) continue;
+        const auto& edges = choice.options[choice.selected].edges;
+        for (std::size_t k = 0; k < pair.size(); ++k) {
+            const auto& r = pair[k];
+            turns.emplace(r.base.robot, LinkedTurn{pair[1-k].base.robot, entry(a),
+                through(r.plan, r.base.reached + edges[k]), choice.selected == LinkedChoice::Approach});
+        }
+    }
+    return turns;
+}
+
+std::optional<bool> linked_preference(const LinkedTurns& turns, const ProtectedRoute& first,
+                                      const ProtectedRoute& other) {
+    const auto a = turns.find(first.robot), b = turns.find(other.robot);
+    if (a == turns.end() || b == turns.end() || a->second.peer != other.robot ||
+        b->second.peer != first.robot || a->second.approach || b->second.approach ||
+        !a->second.fits(first) || !b->second.fits(other)) return {};
+    // Укороченный подъезд никому не уступает въезд, до которого он не доходит.
+    const auto enters = [&](const auto& route) {
+        return std::ranges::contains(Path(route.nodes).subspan(route.reached + 1), a->second.entry);
+    };
+    if (!enters(first) || !enters(other)) return {};
+    return b->second.moves();
+}
+
+bool linked_approach_after(const LinkedTurns& turns, const ProtectedRoute& issued,
+                           const ProtectedRoute& next) {
+    const auto a = turns.find(issued.robot), b = turns.find(next.robot);
+    return a != turns.end() && b != turns.end() && a->second.approach && b->second.approach &&
+        a->second.peer == next.robot && b->second.peer == issued.robot &&
+        a->second.limit == issued && b->second.limit == next;
+}
 
 OpposingChoice compare_opposing_routes(const RouteScene& s, const ReadyPassage& a,
     const ReadyPassage& b, const std::string& owner, const DetourTiming& timing,

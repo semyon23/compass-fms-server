@@ -1,0 +1,1249 @@
+{
+  "map": "map-sh47ao",
+  "version": 10,
+  "frames": {
+    "768": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n053",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 8,
+            "x": 19.482825170842244,
+            "y": -3.481843211157715
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n076",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 14,
+            "x": 12.879859945104188,
+            "y": -9.152127848249801
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n083",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-1-s1",
+            "sequence": 18,
+            "x": 43.69025724361873,
+            "y": -25.001529775905336
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n078",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-3-s1",
+            "sequence": 20,
+            "x": 36.860720895529845,
+            "y": -3.3668838103470797
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n068",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 0,
+            "x": 29.095054490500182,
+            "y": -1.1115100711316184
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n075",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s0",
+            "sequence": 18,
+            "x": 13.011492920127402,
+            "y": -14.926300761442722
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [
+        {
+          "robot": "amr-06",
+          "edge": "n043_n006"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n075_n043"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n042_n075"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n019_n042"
+        }
+      ],
+      "at_ms": 1797861205168,
+      "requested": "amr-05",
+      "blocker": "amr-01",
+      "window": null,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": false,
+          "reached": 4,
+          "base_nodes": 7,
+          "published_nodes": 7,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": false,
+          "reached": 7,
+          "base_nodes": 11,
+          "published_nodes": 11,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-1/0/s1",
+          "parked": false,
+          "reached": 9,
+          "base_nodes": 10,
+          "published_nodes": 10,
+          "nodes": ["n057", "n051", "n069", "n070", "n008", "n040", "n071", "n009", "n048", "n083", "n049", "n082", "n081", "n062"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-3/0/s1",
+          "parked": false,
+          "reached": 10,
+          "base_nodes": 11,
+          "published_nodes": 11,
+          "nodes": ["n060", "n009", "n048", "n083", "n049", "n082", "n081", "n080", "n023", "n024", "n078", "n031", "n021", "n053", "n067"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s0",
+          "parked": false,
+          "reached": 9,
+          "base_nodes": 13,
+          "published_nodes": 13,
+          "nodes": ["n083", "n049", "n046", "n072", "n047", "n007", "n018", "n006", "n043", "n075", "n042", "n019", "n065"]
+        }
+      ]
+    },
+    "855": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n054",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 12,
+            "x": 23.33473418952907,
+            "y": -5.675963745127364
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n001",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 18,
+            "x": 4.4517234384299975,
+            "y": -9.083942428326148
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n049",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-1-s1",
+            "sequence": 20,
+            "x": 43.68977428186624,
+            "y": -21.358630122477365
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n078",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-3-s1",
+            "sequence": 20,
+            "x": 36.860720895529845,
+            "y": -3.3668838103470797
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n068",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 0,
+            "x": 29.095054490500182,
+            "y": -1.1115100711316184
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n019",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s0",
+            "sequence": 22,
+            "x": 4.627652512168047,
+            "y": -15.061093417564008
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [
+        {
+          "robot": "amr-06",
+          "edge": "n043_n006"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n075_n043"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n042_n075"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n019_n042"
+        }
+      ],
+      "at_ms": 1797861211322,
+      "requested": "amr-05",
+      "blocker": "amr-01",
+      "window": null,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": false,
+          "reached": 6,
+          "base_nodes": 9,
+          "published_nodes": 9,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": false,
+          "reached": 9,
+          "base_nodes": 11,
+          "published_nodes": 11,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-1/0/s1",
+          "parked": true,
+          "reached": 10,
+          "base_nodes": 14,
+          "published_nodes": 14,
+          "nodes": ["n057", "n051", "n069", "n070", "n008", "n040", "n071", "n009", "n048", "n083", "n049", "n082", "n081", "n062"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-3/0/s1",
+          "parked": false,
+          "reached": 10,
+          "base_nodes": 11,
+          "published_nodes": 11,
+          "nodes": ["n060", "n009", "n048", "n083", "n049", "n082", "n081", "n080", "n023", "n024", "n078", "n031", "n021", "n053", "n067"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s0",
+          "parked": false,
+          "reached": 11,
+          "base_nodes": 13,
+          "published_nodes": 13,
+          "nodes": ["n083", "n049", "n046", "n072", "n047", "n007", "n018", "n006", "n043", "n075", "n042", "n019", "n065"]
+        }
+      ]
+    },
+    "856": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n054",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 12,
+            "x": 23.33473418952907,
+            "y": -5.675963745127364
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n001",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 18,
+            "x": 4.4517234384299975,
+            "y": -9.083942428326148
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n049",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-1-s1",
+            "sequence": 20,
+            "x": 43.68977428186624,
+            "y": -21.358630122477365
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n078",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-3-s1",
+            "sequence": 20,
+            "x": 36.860720895529845,
+            "y": -3.3668838103470797
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n068",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 0,
+            "x": 29.095054490500182,
+            "y": -1.1115100711316184
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n019",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s0",
+            "sequence": 22,
+            "x": 4.627652512168047,
+            "y": -15.061093417564008
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [],
+      "at_ms": 1797861211322,
+      "requested": "amr-04",
+      "blocker": "",
+      "window": 4,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": false,
+          "reached": 6,
+          "base_nodes": 9,
+          "published_nodes": 9,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": false,
+          "reached": 9,
+          "base_nodes": 11,
+          "published_nodes": 11,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-1/0/s1",
+          "parked": true,
+          "reached": 10,
+          "base_nodes": 14,
+          "published_nodes": 14,
+          "nodes": ["n057", "n051", "n069", "n070", "n008", "n040", "n071", "n009", "n048", "n083", "n049", "n082", "n081", "n062"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-3/0/s1",
+          "parked": false,
+          "reached": 10,
+          "base_nodes": 11,
+          "published_nodes": 11,
+          "nodes": ["n060", "n009", "n048", "n083", "n049", "n082", "n081", "n080", "n023", "n024", "n078", "n031", "n021", "n053", "n067"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s0",
+          "parked": false,
+          "reached": 11,
+          "base_nodes": 13,
+          "published_nodes": 13,
+          "nodes": ["n083", "n049", "n046", "n072", "n047", "n007", "n018", "n006", "n043", "n075", "n042", "n019", "n065"]
+        }
+      ]
+    },
+    "865": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n054",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 12,
+            "x": 23.33473418952907,
+            "y": -5.675963745127364
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n001",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 18,
+            "x": 4.4517234384299975,
+            "y": -9.083942428326148
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n049",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-1-s1",
+            "sequence": 20,
+            "x": 43.68977428186624,
+            "y": -21.358630122477365
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n078",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-3-s1",
+            "sequence": 20,
+            "x": 36.860720895529845,
+            "y": -3.3668838103470797
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n068",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 0,
+            "x": 29.095054490500182,
+            "y": -1.1115100711316184
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n019",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s0",
+            "sequence": 22,
+            "x": 4.627652512168047,
+            "y": -15.061093417564008
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [
+        {
+          "robot": "amr-06",
+          "edge": "n043_n006"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n075_n043"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n042_n075"
+        },
+        {
+          "robot": "amr-06",
+          "edge": "n019_n042"
+        }
+      ],
+      "at_ms": 1797861211529,
+      "requested": "amr-05",
+      "blocker": "amr-04",
+      "window": null,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": false,
+          "reached": 6,
+          "base_nodes": 9,
+          "published_nodes": 9,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": false,
+          "reached": 9,
+          "base_nodes": 11,
+          "published_nodes": 11,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-1/0/s1",
+          "parked": true,
+          "reached": 10,
+          "base_nodes": 14,
+          "published_nodes": 14,
+          "nodes": ["n057", "n051", "n069", "n070", "n008", "n040", "n071", "n009", "n048", "n083", "n049", "n082", "n081", "n062"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-3/0/s1",
+          "parked": true,
+          "reached": 10,
+          "base_nodes": 15,
+          "published_nodes": 15,
+          "nodes": ["n060", "n009", "n048", "n083", "n049", "n082", "n081", "n080", "n023", "n024", "n078", "n031", "n021", "n053", "n067"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s0",
+          "parked": false,
+          "reached": 11,
+          "base_nodes": 13,
+          "published_nodes": 13,
+          "nodes": ["n083", "n049", "n046", "n072", "n047", "n007", "n018", "n006", "n043", "n075", "n042", "n019", "n065"]
+        }
+      ]
+    },
+    "909": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n005",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 14,
+            "x": 23.36155011369082,
+            "y": -8.946445039740276
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n086",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 20,
+            "x": 4.2763895654362996,
+            "y": -11.798699711248073
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n082",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-1-s1",
+            "sequence": 22,
+            "x": 43.799805667310125,
+            "y": -17.965635048138946
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n078",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-3-s1",
+            "sequence": 20,
+            "x": 36.85572238474117,
+            "y": -3.3670058345067306
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n068",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 0,
+            "x": 29.095054490500182,
+            "y": -1.1115100711316184
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n065",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s1",
+            "sequence": 0,
+            "x": 0.9105528810612372,
+            "y": -15.112542244098949
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [],
+      "at_ms": 1797861214802,
+      "requested": "amr-05",
+      "blocker": "amr-04",
+      "window": null,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": false,
+          "reached": 7,
+          "base_nodes": 9,
+          "published_nodes": 9,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": false,
+          "reached": 10,
+          "base_nodes": 13,
+          "published_nodes": 13,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-1/0/s1",
+          "parked": true,
+          "reached": 11,
+          "base_nodes": 14,
+          "published_nodes": 14,
+          "nodes": ["n057", "n051", "n069", "n070", "n008", "n040", "n071", "n009", "n048", "n083", "n049", "n082", "n081", "n062"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-3/0/s1",
+          "parked": true,
+          "reached": 10,
+          "base_nodes": 15,
+          "published_nodes": 15,
+          "nodes": ["n060", "n009", "n048", "n083", "n049", "n082", "n081", "n080", "n023", "n024", "n078", "n031", "n021", "n053", "n067"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n065", "n019", "n042", "n075", "n043", "n006", "n018", "n007", "n050", "n008", "n040", "n059"]
+        }
+      ]
+    },
+    "1036": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n077",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 18,
+            "x": 32.12454445725628,
+            "y": -9.308464493853824
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n012",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 26,
+            "x": 4.076085782698115,
+            "y": -21.04509064778628
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n062",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-7-s1",
+            "sequence": 0,
+            "x": 47.395381798757995,
+            "y": -14.70710408997704
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n021",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-3-s1",
+            "sequence": 24,
+            "x": 23.73953513963154,
+            "y": -3.310216340574547
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n068",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 0,
+            "x": 29.095054490500182,
+            "y": -1.1115100711316184
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n065",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s1",
+            "sequence": 0,
+            "x": 0.9105528810612372,
+            "y": -15.112542244098949
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [],
+      "at_ms": 1797861225766,
+      "requested": "amr-05",
+      "blocker": "amr-04",
+      "window": 0,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": false,
+          "reached": 9,
+          "base_nodes": 13,
+          "published_nodes": 13,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": false,
+          "reached": 13,
+          "base_nodes": 17,
+          "published_nodes": 17,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-7/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 4,
+          "published_nodes": 4,
+          "nodes": ["n062", "n081", "n045", "n044", "n006", "n055", "n005", "n004", "n076", "n056", "n001", "n064"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-3/0/s1",
+          "parked": true,
+          "reached": 12,
+          "base_nodes": 15,
+          "published_nodes": 15,
+          "nodes": ["n060", "n009", "n048", "n083", "n049", "n082", "n081", "n080", "n023", "n024", "n078", "n031", "n021", "n053", "n067"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 7,
+          "published_nodes": 7,
+          "nodes": ["n065", "n019", "n042", "n075", "n043", "n006", "n018", "n007", "n050", "n008", "n040", "n059"]
+        }
+      ]
+    },
+    "1057": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n077",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 18,
+            "x": 32.12454445725628,
+            "y": -9.308464493853824
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n041",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 28,
+            "x": 6.866672785552697,
+            "y": -21.306814649372956
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n062",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-7-s1",
+            "sequence": 0,
+            "x": 47.395381798757995,
+            "y": -14.70710408997704
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n053",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-3-s1",
+            "sequence": 26,
+            "x": 20.024788394214152,
+            "y": -3.4774315155982687
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n068",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 0,
+            "x": 29.095054490500182,
+            "y": -1.1115100711316184
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n019",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s1",
+            "sequence": 2,
+            "x": 3.9594008596584054,
+            "y": -15.028391521934113
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [],
+      "at_ms": 1797861229598,
+      "requested": "amr-05",
+      "blocker": "amr-06",
+      "window": 3,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": false,
+          "reached": 9,
+          "base_nodes": 13,
+          "published_nodes": 13,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": false,
+          "reached": 14,
+          "base_nodes": 17,
+          "published_nodes": 17,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-7/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 4,
+          "published_nodes": 4,
+          "nodes": ["n062", "n081", "n045", "n044", "n006", "n055", "n005", "n004", "n076", "n056", "n001", "n064"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-3/0/s1",
+          "parked": true,
+          "reached": 13,
+          "base_nodes": 15,
+          "published_nodes": 15,
+          "nodes": ["n060", "n009", "n048", "n083", "n049", "n082", "n081", "n080", "n023", "n024", "n078", "n031", "n021", "n053", "n067"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 0,
+          "base_nodes": 1,
+          "published_nodes": 1,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s1",
+          "parked": false,
+          "reached": 1,
+          "base_nodes": 7,
+          "published_nodes": 7,
+          "nodes": ["n065", "n019", "n042", "n075", "n043", "n006", "n018", "n007", "n050", "n008", "n040", "n059"]
+        }
+      ]
+    },
+    "1245": {
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n049",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-4-s1",
+            "sequence": 30,
+            "x": 43.6990690726426,
+            "y": -20.747077334249262
+          },
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n050",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-2-s1",
+            "sequence": 36,
+            "x": 23.261537702330557,
+            "y": -24.69243252906976
+          },
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n044",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-7-s1",
+            "sequence": 6,
+            "x": 27.198546909718665,
+            "y": -14.807764218350703
+          },
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n079",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-9-s1",
+            "sequence": 4,
+            "x": 11.35187360151701,
+            "y": -3.3173167637000343
+          },
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n054",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-5-s1",
+            "sequence": 6,
+            "x": 23.235065670045277,
+            "y": -5.999484289237696
+          },
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "map-sh47ao",
+          "node": "n018",
+          "pose": {
+            "order": "gpu-v10-fork17c-B-20261221-165156-6-s1",
+            "sequence": 12,
+            "x": 23.244965267017477,
+            "y": -18.079069423495785
+          },
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        }
+      ],
+      "future": [],
+      "at_ms": 1797861251597,
+      "requested": "amr-03",
+      "blocker": "amr-05",
+      "window": null,
+      "routes": [
+        {
+          "robot": "amr-01",
+          "key": "gpu-v10-fork17c-B-20261221-165156-4/0/s1",
+          "parked": true,
+          "reached": 15,
+          "base_nodes": 17,
+          "published_nodes": 17,
+          "nodes": ["n064", "n001", "n052", "n079", "n053", "n021", "n054", "n005", "n029", "n077", "n030", "n023", "n080", "n081", "n082", "n049", "n061"]
+        },
+        {
+          "robot": "amr-02",
+          "key": "gpu-v10-fork17c-B-20261221-165156-2/0/s1",
+          "parked": true,
+          "reached": 18,
+          "base_nodes": 22,
+          "published_nodes": 22,
+          "nodes": ["n063", "n023", "n030", "n077", "n029", "n005", "n004", "n076", "n056", "n001", "n086", "n019", "n085", "n012", "n041", "n074", "n027", "n007", "n050", "n008", "n070", "n058"]
+        },
+        {
+          "robot": "amr-03",
+          "key": "gpu-v10-fork17c-B-20261221-165156-7/0/s1",
+          "parked": false,
+          "reached": 3,
+          "base_nodes": 4,
+          "published_nodes": 4,
+          "nodes": ["n062", "n081", "n045", "n044", "n006", "n055", "n005", "n004", "n076", "n056", "n001", "n064"]
+        },
+        {
+          "robot": "amr-04",
+          "key": "gpu-v10-fork17c-B-20261221-165156-9/0/s1",
+          "parked": false,
+          "reached": 2,
+          "base_nodes": 6,
+          "published_nodes": 6,
+          "nodes": ["n067", "n053", "n079", "n052", "n001", "n086", "n019", "n085", "n012", "n084", "n017", "n051", "n057"]
+        },
+        {
+          "robot": "amr-05",
+          "key": "gpu-v10-fork17c-B-20261221-165156-5/0/s1",
+          "parked": false,
+          "reached": 3,
+          "base_nodes": 8,
+          "published_nodes": 4,
+          "nodes": ["n068", "n031", "n021", "n054", "n005", "n055", "n006", "n043", "n075", "n042", "n019", "n085", "n012", "n066"]
+        },
+        {
+          "robot": "amr-06",
+          "key": "gpu-v10-fork17c-B-20261221-165156-6/0/s1",
+          "parked": false,
+          "reached": 6,
+          "base_nodes": 7,
+          "published_nodes": 7,
+          "nodes": ["n065", "n019", "n042", "n075", "n043", "n006", "n018", "n007", "n050", "n008", "n040", "n059"]
+        }
+      ]
+    }
+  }
+}

@@ -2,8 +2,10 @@
 
 #include "traffic/JointBase.hpp"
 #include "traffic/GroupDetour.hpp"
+#include "traffic/LinkedPassages.hpp"
 #include "traffic/RouteAlternatives.hpp"
 #include <array>
+#include <set>
 
 namespace traffic {
 
@@ -24,6 +26,55 @@ struct RouteScene {
     // Для соседей заменяем только старый невыданный хвост этого робота.
     std::function<bool(const ProtectedRoute&, std::size_t, std::string_view)> can_stop;
 };
+
+struct LinkedOrder {
+    // Новые рёбра, допустимые сейчас. Нули означают, что вариант закрыт.
+    std::array<std::size_t, 2> edges{};
+    struct Cost {
+        Time finish, wait; // До выхода обоих за общий участок, мс.
+    };
+    std::optional<Cost> cost; // Нет оценки, если не доказан второй выезд.
+};
+
+struct LinkedChoice {
+    enum Pick { Original, Reverse, Approach, Recheck };
+    Pick selected = Recheck;
+    std::array<LinkedOrder, 3> options{};
+    std::set<std::string> downstream; // Участники следующего конфликта без известного срока.
+};
+
+// Первые два маршрута — готовая пара одного приоритета в штатном порядке.
+// Остальные описывают соседей. Результат не заменяет проверку перед выдачей.
+[[nodiscard]] LinkedChoice compare_linked_orders(
+    const RouteScene& scene, std::span<const PassageRoute> routes);
+
+// Только подтверждённые остановки в штатном порядке MissionRunner.
+struct LinkedReady {
+    std::string_view robot;
+    std::uint32_t priority;
+    std::uint64_t score; // Уже включает преимущество за ожидание.
+};
+
+struct LinkedTurn {
+    std::string peer;
+    std::uint32_t entry;
+    ProtectedRoute limit; // Выезд, отдельный подъезд или исходная base уступающего.
+    bool approach;
+    bool moves() const { return limit.edges.size() > limit.reached; }
+    // Никогда не расширяем проверенное предложение до прогнозной границы.
+    bool fits(const ProtectedRoute& offer) const;
+};
+
+// Решения живут один проход. На каждом слиянии нужна единственная взаимная пара.
+using LinkedTurns = std::map<std::string, LinkedTurn>;
+[[nodiscard]] LinkedTurns linked_turns(const RouteScene&, std::span<const PassageRoute>,
+                                      std::span<const LinkedReady>);
+// true — пропустить второго, false — оставить первого. Нет ответа — штатная очередь.
+[[nodiscard]] std::optional<bool> linked_preference(const LinkedTurns&,
+    const ProtectedRoute& first, const ProtectedRoute& other);
+// После первой выдачи разрешаем повторную проверку только для той же пары.
+[[nodiscard]] bool linked_approach_after(const LinkedTurns&,
+    const ProtectedRoute& issued, const ProtectedRoute& next);
 
 // Прогноз после выезда третьего робота. Индексы узлов абсолютные.
 // Номер 0 относится к a, номер 1 к b. Разрешений на движение здесь нет.

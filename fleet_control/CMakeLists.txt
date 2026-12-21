@@ -56,6 +56,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/PointPassage.cpp
         traffic/ParkingExit.cpp
         traffic/JointBase.cpp
+        traffic/LinkedPassages.cpp
         traffic/TransitYield.cpp
         traffic/Deadlock.cpp
         traffic/GrantWindow.cpp
@@ -141,6 +142,7 @@ if(FMS_BUILD_TESTS)
             traffic/Deadlock.cpp
             traffic/ParkingExit.cpp
             traffic/JointBase.cpp
+            traffic/LinkedPassages.cpp
             traffic/TransitYield.cpp
             traffic/GrantWindow.cpp
             traffic/AssignmentTraffic.cpp

@@ -1,4 +1,6 @@
 #include "traffic/GroupPassage.hpp"
+#include "traffic/LinkedPassages.hpp"
+#include "traffic/RouteEvaluation.hpp"
 #include "traffic/FixedRouteGate.hpp"
 
 #include <array>
@@ -472,4 +474,344 @@ TEST_CASE("Only the entrance to the first shared lane may follow a chain of junc
     const GrantWindow separate(graph, 1.0);
     CHECK(separate.shared_exit(path, 5, lane, exit) == 0);
     CHECK(separate.junction_end(path.first(1), path, 5, false, [](auto) { return true; }, lane) == 2);
+}
+
+TEST_CASE("Separate approaches end before the first common node, not on it", "[linked-passages][group-passage]") {
+    Graph g{.map_id = "plant", .version = 31};
+    g.nodes = {{"A",-6,0}, {"P",-4,0}, {"Q",-2,0}, {"X",0,0}, {"Y",2,0}, {"B",0,-4},
+               {"R",0,-2}, {"T",2,2}, {"U",4,0}, {"V",6,0}, {"W",8,0}};
+    g.edges = {{"AP",0,1}, {"PQ",1,2}, {"QX",2,3}, {"XY",3,4}, {"BR",5,6},
+               {"RX",6,3}, {"YT",4,7}, {"YU",4,8}, {"UV",8,9}, {"VW",9,10},
+               {"other-AP",0,1}, {"XQ",3,2}, {"YX",4,3}};
+    ProtectedRoute a{"a","a/0/s0","plant",31,{0,1},{0},0};
+    ProtectedRoute b{"b","b/0/s0","plant",31,{5},{},0};
+    ProtectedRoute pa{"a","a/0/s0","plant",31,{0,1,2,3,4,8,9,10},{0,1,2,3,7,8,9},0};
+    ProtectedRoute pb{"b","b/0/s0","plant",31,{5,6,3,4,7},{4,5,3,6},0};
+    const std::array pair{PassageRoute{a,pa}, PassageRoute{b,pb}};
+
+    SECTION("The approaches have room for both robots, even with a base already in motion") {
+        const auto snapshot = linked_passages(g, pair);
+        REQUIRE(snapshot);
+        const auto& left = snapshot->at("a");
+        const auto& right = snapshot->at("b");
+        REQUIRE(left.sections.size() == 1);
+        CHECK(left.sections.front().first == 3);
+        CHECK(left.sections.front().last == 4);
+        CHECK(left.sections.front().contacts.front().following);
+        CHECK_FALSE(left.sections.front().contacts.front().opposing);
+        CHECK(left.approach_edges == 1);  // A → P уже в base. Добавить можно только P → Q.
+        CHECK(right.approach_edges == 1);
+        const std::array robots{TrafficOccupant{"a","plant","A",false,true,0.5},
+                                TrafficOccupant{"b","plant","B",true,true,0.5}};
+        const auto l = std::span(pa.nodes).first(a.nodes.size() + left.approach_edges);
+        const auto r = std::span(pb.nodes).first(b.nodes.size() + right.approach_edges);
+        const DepartureGeometry geometry{g, robots};
+        CHECK(geometry.clear_after("a", l, "b", r) == 0);
+        // Узлы разные, но габариты могут не позволить такой подъезд.
+        g.nodes[6].x = -2;
+        g.nodes[6].y = -0.5;
+        CHECK(geometry.clear_after("a", l, "b", r) != 0);
+        CHECK(a.nodes == std::vector<std::uint32_t>{0,1});
+        CHECK(b.nodes == std::vector<std::uint32_t>{5});
+    }
+    SECTION("A second crossing is distinct, a third one stays outside this comparison") {
+        ProtectedRoute u{"u","u/0/s0","plant",31,{8},{},0};
+        ProtectedRoute v{"v","v/0/s0","plant",31,{9},{},0};
+        const std::array all{pair[0],pair[1],PassageRoute{u,u},PassageRoute{v,v}};
+        const std::array reversed{all[3],all[2],all[1],all[0]};
+        const auto snapshot = linked_passages(g, all);
+        REQUIRE(snapshot);
+        CHECK(snapshot == linked_passages(g, reversed));
+        const auto& lane = snapshot->at("a").sections;
+        REQUIRE(lane.size() == 2);
+        CHECK(lane.at(1).first == 5);
+        CHECK(lane.at(1).last == 5);
+        CHECK(lane.at(1).contacts == std::vector<PassageContact>{{"u",5,0,false,true,false,false}});
+        CHECK(snapshot->at("v").sections.size() == 1); // Его резерв остаётся видимым.
+    }
+    SECTION("Another visit to the same node is a separate occurrence") {
+        pb.nodes = {5,6,3,2,3,4,7};
+        pb.edges = {4,5,11,2,3,6};
+        const auto snapshot = linked_passages(g, pair);
+        REQUIRE(snapshot);
+        const auto& contacts = snapshot->at("a").sections.at(0).contacts;
+        CHECK(std::ranges::contains(contacts, PassageContact{"b",3,2,false,false,false,false}));
+        CHECK(std::ranges::contains(contacts, PassageContact{"b",3,4,false,false,true,false}));
+        CHECK(std::ranges::contains(contacts, PassageContact{"b",2,3,false,false,true,true}));
+        const auto alone = linked_passages(g, std::span(pair).last(1));
+        REQUIRE(alone);
+        CHECK(alone->at("b").sections.empty());
+    }
+    SECTION("A future reverse lane is advice only and cannot shrink the current approach") {
+        ProtectedRoute other{"c","c/0/s0","plant",31,{10},{},0};
+        const std::array future{11U,11U};
+        const std::array all{pair[0],pair[1],PassageRoute{other,other,future}};
+        const auto snapshot = linked_passages(g, all);
+        REQUIRE(snapshot);
+        CHECK(snapshot->at("a").future == std::vector<FutureOpposition>{{"c",2}});
+        CHECK(snapshot->at("a").approach_edges == 1);
+        CHECK(snapshot->at("b").future.empty());
+        const std::array premature{PassageRoute{a,pa,future},pair[1]};
+        CHECK_FALSE(linked_passages(g, premature));
+    }
+    SECTION("Missing, mixed and stale inputs do not describe an empty road") {
+        const std::array duplicate{pair[0],pair[0]};
+        CHECK_FALSE(linked_passages(g, duplicate));
+        SECTION("Different map") { pa.map = "elsewhere"; }
+        SECTION("Different version") { ++b.version; ++pb.version; }
+        SECTION("Different step") { pa.key = "a/0/s1"; }
+        SECTION("Different robot") { pa.robot = "z"; }
+        SECTION("Invalid progress") { pa.reached = a.reached = a.nodes.size(); }
+        SECTION("Stale progress") { pa.reached = 1; }
+        SECTION("Changed base edge") { pa.edges[0] = 10; }
+        SECTION("Missing base") { b.nodes.clear(); }
+        SECTION("Changed base node") { a.nodes.back() = 4; }
+        SECTION("Wrong edge direction") { pa.edges[3] = 12; }
+        SECTION("Out of range edge") { pb.edges[0] = 400; }
+        SECTION("Invalid length") { pa.nodes.pop_back(); }
+        SECTION("Prefix missing from plan") { pa.nodes = {0}; pa.edges.clear(); }
+        CHECK_FALSE(linked_passages(g, pair));
+    }
+}
+
+TEST_CASE("A shared crossing keeps all participants regardless of arrival order", "[linked-passages][group-passage]") {
+    Graph graph{.map_id = "hub", .version = 3};
+    graph.nodes.push_back({"junction"});
+    std::vector<ProtectedRoute> bases, plans;
+    for (std::uint32_t i = 0; i < 32; ++i) {
+        const auto id = std::to_string(i);
+        graph.nodes.push_back({id});
+        graph.edges.push_back({id,i + 1,0});
+        bases.push_back({id,id + "/0/s0","hub",3,{i+1},{},0});
+        plans.push_back({id,id + "/0/s0","hub",3,{i+1,0},{i},0});
+    }
+    std::vector<PassageRoute> group, reversed;
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+        group.push_back({bases[i],plans[i]});
+        const auto j = plans.size() - i - 1;
+        reversed.push_back({bases[j],plans[j]});
+    }
+    const auto snapshot = linked_passages(graph, group);
+    REQUIRE(snapshot);
+    REQUIRE(snapshot->size() == plans.size());
+    CHECK(snapshot == linked_passages(graph, reversed));
+    for (const auto& [robot, passages] : *snapshot) {
+        REQUIRE(passages.sections.size() == 1);
+        CHECK(passages.sections.front().contacts.size() == group.size() - 1);
+        CHECK(passages.approach_edges == 0);
+    }
+}
+
+TEST_CASE("A linked order compares the same exits and credits only independent travel",
+          "[linked-order][group-passage]") {
+    // A → P → X → Y → U и B → R → X → Y → V. Два независимых подхода к X.
+    Graph g{.map_id = "north", .version = 7};
+    g.nodes = {{"A",-10,0},{"P",-2,0},{"X",0,0},{"Y",2,0},{"U",4,0},
+               {"B",0,-10},{"R",0,-2},{"V",2,2},{"Z",8,0},{"W",8,5}};
+    g.edges = {{"AP",0,1,8},{"PX",1,2,2},{"XY",2,3,2},{"YU",3,4,2},
+               {"BR",5,6,8},{"RX",6,2,2},{"YV",3,7,2},{"UZ",4,8,4},{"WZ",9,8,5},{"ZU",8,4,4}};
+    for (std::size_t k = 0; k < g.nodes.size(); ++k) g.node_index.emplace(g.nodes[k].id, k);
+    ProtectedRoute a{"a","a/0/s0","north",7,{0},{},0}, b{"b","b/0/s0","north",7,{5},{},0};
+    ProtectedRoute pa{"a","a/0/s0","north",7,{0,1,2,3,4,8},{0,1,2,3,7},0};
+    ProtectedRoute pb{"b","b/0/s0","north",7,{5,6,2,3,7},{4,5,2,6},0};
+    std::map<std::string, ProtectedRoute> held{{"a",a},{"b",b}};
+    std::vector<TrafficOccupant> fleet{{"a","north","A",false,true,0.5},
+                                       {"b","north","B",false,true,0.5}};
+    const std::array pair{PassageRoute{a,pa},PassageRoute{b,pb}};
+    bool allow_approach = true;
+    const auto compare = [&](std::span<const PassageRoute> routes) {
+        GrantWindow window(g, 1.);
+        routing::Router router(g, 1.);
+        const auto initial = held;
+        const auto robots = fleet;
+        const RouteScene scene{g, router, window, fleet, held, {}, [&](const auto&, auto k, auto) {
+            return allow_approach || k > 1;
+        }};
+        const auto result = compare_linked_orders(scene, routes);
+        CHECK(held == initial);
+        CHECK(fleet == robots);
+        return result;
+    };
+    using Pick = LinkedChoice::Pick;
+    SECTION("Two separate approaches save eight seconds without entering the merge") {
+        const auto choice = compare(pair);
+        REQUIRE(choice.selected == Pick::Approach);
+        for (auto i : {0,1}) {
+            REQUIRE(choice.options[i].cost);
+            CHECK(choice.options[i].edges[i] == 4);
+            CHECK(choice.options[i].edges[1-i] == 0);
+            CHECK(choice.options[i].cost->finish == 31'000);
+            CHECK(choice.options[i].cost->wait == 17'000);
+        }
+        const auto& together = choice.options[2];
+        REQUIRE(together.cost);
+        CHECK(together.edges == std::array<std::size_t,2>{1,1});
+        CHECK(together.cost->finish == 23'000);
+        CHECK(together.cost->wait == 9'000);
+    }
+    SECTION("A tie keeps the initial order, even after the input pair is reversed") {
+        allow_approach = false;
+        CHECK(compare(pair).selected == Pick::Original);
+        CHECK(compare(std::array{pair[1],pair[0]}).selected == Pick::Original);
+        g.edges[3].length += 1.;
+        CHECK(compare(pair).selected == Pick::Original); // Ровно в пределах допуска.
+        g.edges[3].length += 0.1;
+        CHECK(compare(pair).selected == Pick::Reverse);
+    }
+    SECTION("A free route can go ahead of a blocked exit, without assigning an ETA to the blocker") {
+        fleet.push_back({"park","north","U",true,false,0.5});
+        const auto result = compare(pair);
+        CHECK(result.selected == Pick::Reverse);
+        CHECK(result.options[1].edges[1] == 4);
+        CHECK_FALSE(result.options[0].cost);
+        CHECK_FALSE(result.options[1].cost);
+        CHECK_FALSE(result.options[2].cost);
+        fleet.push_back({"other","north","V",true,false,0.5});
+        CHECK(compare(pair).selected == Pick::Recheck);
+    }
+    SECTION("Distinct approach nodes do not make room for two bodies") {
+        g.nodes[6].x = -2.;
+        g.nodes[6].y = -0.5;
+        const auto choice = compare(pair);
+        CHECK_FALSE(choice.options[2].cost);
+        CHECK(choice.options[2].edges == std::array<std::size_t,2>{0,0});
+        CHECK(choice.selected != Pick::Approach);
+    }
+    SECTION("A second encounter with no reliable release time prevents a speculative swap") {
+        allow_approach = false;
+        g.edges[3].length += 4.;
+        REQUIRE(compare(pair).selected == Pick::Reverse);
+        ProtectedRoute c{"c","c/0/s0","north",7,{9},{},0};
+        ProtectedRoute pc{"c","c/0/s0","north",7,{9,8},{8},0};
+        fleet.push_back({"c","north","W",false,true,0.5});
+        held.emplace("c",c);
+        const auto result = compare(std::array{pair[0],pair[1],PassageRoute{c,pc}});
+        CHECK(result.selected == Pick::Original);
+        CHECK(result.downstream.contains("c"));
+        CHECK(result.options[0].edges[0] == 4);
+        CHECK(result.options[1].edges[1] == 4);
+        const std::array future{9U};
+        const auto advice = compare(std::array{pair[0],pair[1],PassageRoute{c,c,future}});
+        CHECK(advice.selected == Pick::Original);
+        CHECK(advice.downstream.contains("c"));
+        CHECK(advice.options[0].edges[0] == 4);
+    }
+    SECTION("Mismatched snapshots and unconfirmed boundaries require a fresh decision") {
+        SECTION("Different step") { held.at("a").key = "a/0/s1"; }
+        SECTION("Incomplete plan inventory") { held.emplace("c",ProtectedRoute{"c","c/0/s0","north",7,{9},{},0}); }
+        SECTION("No occupant") { fleet.pop_back(); }
+        SECTION("Stale location") { fleet.front().node = "P"; }
+        SECTION("Missing geometry") { fleet.front().radius.reset(); }
+        SECTION("One driver already has a base") {
+            a.nodes.push_back(1);
+            a.edges.push_back(0);
+            held.at("a") = a;
+        }
+        CHECK(compare(pair).selected == Pick::Recheck);
+    }
+}
+
+TEST_CASE("A live merge applies a choice only to the same eligible pair and proposals",
+          "[linked-live][group-passage]") {
+    Graph graph{.map_id = "merge", .version = 1};
+    graph.nodes = {{"A",-10,0},{"P",-2,0},{"X",0,0},{"Y",2,0},{"U",4,0},
+                   {"B",0,-10},{"R",0,-2},{"V",2,2},{"Z",0,10}};
+    graph.edges = {{"AP",0,1,8},{"PX",1,2,2},{"XY",2,3,2},{"YU",3,4,2},
+                   {"BR",5,6,8},{"RX",6,2,2},{"YV",3,7,2},{"ZX",8,2,10}};
+    for (std::size_t k = 0; k < graph.nodes.size(); ++k) graph.node_index.emplace(graph.nodes[k].id, k);
+    ProtectedRoute a{"a","m1/0/s0","merge",1,{0},{},0}, b{"b","m2/0/s1","merge",1,{5},{},0};
+    ProtectedRoute pa{"a",a.key,"merge",1,{0,1,2,3,4},{0,1,2,3},0};
+    ProtectedRoute pb{"b",b.key,"merge",1,{5,6,2,3,7},{4,5,2,6},0};
+    std::map<std::string, ProtectedRoute> held{{"a",a},{"b",b}};
+    std::vector<TrafficOccupant> fleet{{"a","merge","A",false,true,0.5},
+                                       {"b","merge","B",false,true,0.5}};
+    const GrantWindow window(graph, 1.);
+    routing::Router router(graph, 1.);
+    std::vector<PassageRoute> routes{{b,pb},{a,pa}};
+    std::vector<LinkedReady> ready{{"a",1,1},{"b",1,1}};
+    bool approach = false;
+    const auto choose = [&] {
+        return linked_turns({graph,router,window,fleet,held,{},[&](const auto&, auto k, auto) {
+            return approach || k > 1;
+        }}, routes, ready);
+    };
+    SECTION("The ready queue breaks ties, not the order of the stored routes") {
+        const auto turns = choose();
+        REQUIRE(turns.size() == 2);
+        CHECK(linked_preference(turns, pa, pb) == false);
+        CHECK(linked_preference(turns, pb, pa) == true);
+        std::ranges::reverse(ready);
+        CHECK(linked_preference(choose(), pa, pb) == true);
+    }
+    SECTION("The final queue lets the only open exit go first and checks the next offer again") {
+        fleet.push_back({"park","merge","U",true,false,0.5});
+        const auto turns = choose();
+        REQUIRE(turns.size() == 2);
+        REQUIRE(turns.at("b").moves());
+        CHECK_FALSE(turns.at("a").moves());
+        const std::array offers{pa,pb};
+        const std::array bids{junction_bid(window,"merge",{pa.nodes,pa.edges,0},{1,200},true),
+                              junction_bid(window,"merge",{pb.nodes,pb.edges,0},{1,100},true)};
+        REQUIRE(junction_order(bids).front() == 0);
+        const auto order = junction_order(bids,[&](auto i, auto j) {
+            return linked_preference(turns, offers[i], offers[j]).value_or(false);
+        });
+        REQUIRE(order == std::vector<std::size_t>{1,0});
+        REQUIRE_FALSE(joint_base_issue(graph,router,fleet,held,std::span(&pb,1),{}));
+        held.at("b") = pb;
+        fleet.pop_back(); // Выезд U открыт, но общий участок уже выдан.
+        CHECK(joint_base_issue(graph,router,fleet,held,std::span(&pa,1),{}));
+        CHECK(choose().empty());
+    }
+    SECTION("Each approach stops before the merge and respects changes after the first grant") {
+        approach = true;
+        const auto turns = choose();
+        REQUIRE(turns.size() == 2);
+        const auto& left = turns.at("a");
+        const auto& right = turns.at("b");
+        REQUIRE(left.approach);
+        REQUIRE(right.approach);
+        CHECK_FALSE(linked_preference(turns,pa,pb).has_value());
+        CHECK(left.limit.nodes == std::vector<std::uint32_t>{0,1});
+        CHECK(right.limit.nodes == std::vector<std::uint32_t>{5,6});
+        CHECK(linked_approach_after(turns,left.limit,right.limit));
+        CHECK(linked_approach_after(turns,right.limit,left.limit));
+        CHECK_FALSE(linked_approach_after(turns,pa,right.limit));
+        CHECK_FALSE(linked_approach_after(turns,left.limit,b));
+        CHECK_FALSE(linked_approach_after(turns,right.limit,right.limit));
+        auto stale = left.limit;
+        stale.key = "m1/0/s1";
+        CHECK_FALSE(linked_approach_after(turns,stale,right.limit));
+        REQUIRE_FALSE(joint_base_issue(graph,router,fleet,held,std::span(&left.limit,1),{}));
+        held.at("a") = left.limit;
+        CHECK_FALSE(joint_base_issue(graph,router,fleet,held,std::span(&right.limit,1),{}));
+        fleet.push_back({"park","merge","R",true,false,0.5});
+        CHECK(joint_base_issue(graph,router,fleet,held,std::span(&right.limit,1),{}));
+        CHECK(held.at("b") == b);
+    }
+    SECTION("An outdated, different or shorter offer cannot take the estimated exit") {
+        const auto turns = choose();
+        REQUIRE(turns.at("a").fits(pa));
+        SECTION("Different step") { pa.key = "m1/0/s1"; }
+        SECTION("Different edit of the map") { ++pa.version; }
+        SECTION("Different edge") { pa.edges.back() = 6; }
+        SECTION("Advanced base") { ++pa.reached; }
+        SECTION("Exit cut short") { pa.nodes.pop_back(); pa.edges.pop_back(); }
+        SECTION("The peer stops before the merge") { pb.nodes.resize(2); pb.edges.resize(1); }
+        CHECK_FALSE(linked_preference(turns,pa,pb).has_value());
+    }
+    SECTION("Priorities, waiting credit and third participants keep their own rules") {
+        ProtectedRoute c{"c","m3/0/s0","merge",1,{8},{},0};
+        ProtectedRoute pc{"c",c.key,"merge",1,{8,2,3,7},{7,2,6},0};
+        SECTION("Aged rank") { ++ready[1].score; }
+        SECTION("Different priority with identical effective rank") { ready[1].priority = 0; }
+        SECTION("A state has not arrived yet") { ready.pop_back(); }
+        SECTION("Duplicate state") { ready.push_back(ready.front()); }
+        SECTION("Third route at the same entry") {
+            held.emplace("c",c);
+            fleet.push_back({"c","merge","Z",false,true,0.5});
+            routes.push_back({c,pc});
+        }
+        CHECK(choose().empty());
+    }
 }

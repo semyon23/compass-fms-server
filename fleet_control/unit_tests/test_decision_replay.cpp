@@ -20,6 +20,7 @@
 #include "traffic/JunctionApproach.hpp"
 #include "traffic/WaitContinuity.hpp"
 #include "traffic/JointPassage.hpp"
+#include "traffic/LinkedPassages.hpp"
 #include "traffic/JointBase.hpp"
 #include "traffic/MergeApproach.hpp"
 #include "traffic/MergeOrder.hpp"
@@ -11891,4 +11892,242 @@ TEST_CASE("Only followers may share the approach during fork review", "[fork-fol
     CAPTURE(node, from, to);
     claims.add("m", node, "extra", part, {from, to});
     CHECK_FALSE(accepts());
+}
+
+namespace {
+struct LinkedFrame {
+    std::vector<ProtectedRoute> plans, bases;
+    std::map<std::string, std::vector<std::uint32_t>> next;
+    std::vector<TrafficOccupant> fleet;
+
+    LinkedFrame(const Graph& graph, const json& frame) {
+        frame.at("occupants").get_to(fleet);
+        for (const auto& intent : frame.at("future"))
+            next[intent.at("robot").get<std::string>()].push_back(
+                graph.edge_index.at(intent.at("edge").get<std::string>()));
+        for (const auto& row : frame.at("routes")) {
+            auto& p = plans.emplace_back();
+            p.map = graph.map_id;
+            p.version = graph.version;
+            row.at("robot").get_to(p.robot);
+            row.at("key").get_to(p.key);
+            row.at("reached").get_to(p.reached);
+            for (const auto& name : row.at("nodes")) {
+                const auto node = graph.node_index.at(name.get<std::string>());
+                if (!p.nodes.empty()) {
+                    const auto edge = std::ranges::find_if(graph.edges, [&](const GraphEdge& e) {
+                        return e.from == p.nodes.back() && e.to == node;
+                    });
+                    REQUIRE(edge != graph.edges.end());
+                    p.edges.push_back(edge - graph.edges.begin());
+                }
+                p.nodes.push_back(node);
+            }
+            const auto count = row.at("base_nodes").get<std::size_t>();
+            REQUIRE(count > p.reached);
+            REQUIRE(count <= p.nodes.size());
+            auto& base = bases.emplace_back(p);
+            row.at("parked").get_to(base.terminal_parking);
+            base.nodes.resize(count);
+            base.edges.resize(count - 1);
+        }
+    }
+
+    std::vector<PassageRoute> routes() {
+        std::vector<PassageRoute> routes;
+        for (std::size_t i = 0; i < plans.size(); ++i)
+            routes.push_back({bases[i], plans[i], next[plans[i].robot]});
+        return routes;
+    }
+};
+} // namespace
+
+TEST_CASE("Linked passages keep the issued exit separate from a planned encounter in B9",
+          "[linked-passages][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto data = json::parse(std::ifstream(dir / "v10_linked_passages.json"));
+    const auto graph = read_map(json::parse(std::ifstream(dir / "v10_fork_followers.json")).at("map"));
+    REQUIRE(graph.map_id == data.at("map").get<std::string>());
+    REQUIRE(graph.version == data.at("version").get<std::uint32_t>());
+
+    // Снимки control и последние известные order. В строке 1245 control уже
+    // зарезервировал продолжение, которое ещё не появилось в опубликованном order.
+    const auto replay = [&](const char* line) {
+        const auto& frame = data.at("frames").at(line);
+        LinkedFrame saved(graph, frame);
+        const auto routes = saved.routes();
+        const auto result = linked_passages(graph, routes);
+        REQUIRE(result);
+        REQUIRE(result->size() == 6);
+        return *result;
+    };
+    const auto initial = replay("768");
+    const auto& start = initial.at("amr-05").sections.at(0);
+    CHECK(start.first == 1);
+    // В n021 одновременно видны фактический резерв №4 и намерение №3.
+    CHECK(std::ranges::contains(start.contacts, PassageContact{"amr-01", 2, 5, false, true, true, false}));
+    CHECK(std::ranges::contains(start.contacts, PassageContact{"amr-04", 2, 12, false, false, false, false}));
+
+    const auto a = replay("855"), b = replay("856");
+    const auto& five = a.at("amr-05");
+    const auto& three = b.at("amr-04");
+    CHECK(five.sections == b.at("amr-05").sections);
+    CHECK(five.approach_edges == 0);
+    CHECK(three.approach_edges == 0);
+    REQUIRE(five.sections.size() == 2);
+    REQUIRE(three.sections.size() == 1);
+    CHECK(five.sections[0].first == 1); // n031 → n021
+    CHECK(five.sections[0].last == 2);
+    CHECK(three.sections[0].first == 11);
+    CHECK(three.sections[0].last == 12); // n053 за участком у №3 свободен от других маршрутов.
+    CHECK(five.sections[1].first == 3); // n054 → n005 уже занимает №4.
+    CHECK(five.sections[1].last == 4);
+    CHECK(std::ranges::all_of(five.sections[1].contacts, [](const auto& c) {
+        return c.peer == "amr-01" && c.peer_held;
+    }));
+    // Встречный следующий шаг №6 известен в 855. №7 ещё не назначена.
+    CHECK(five.future == std::vector<FutureOpposition>{
+        {"amr-06", 6}, {"amr-06", 7}, {"amr-06", 8}, {"amr-06", 9}});
+    CHECK(data.at("frames").at("856").at("window") == 4);
+
+    const auto issued = replay("865");
+    CHECK(issued.at("amr-05").sections[0].contacts.at(0).peer_held);
+    const auto partial = replay("1036");
+    const auto& wait = partial.at("amr-05");
+    CHECK(wait.sections.at(0).first == 2); // №3 освободила n031, но ещё занимает n021.
+    CHECK(wait.sections.at(0).last == 2);
+    CHECK(wait.approach_edges == 1); // Одно ребро до входа. Окно выдачи всё ещё нулевое.
+    CHECK(data.at("frames").at("1036").at("window") == 0);
+    CHECK(wait.future.empty());
+    const auto clear = replay("1057");
+    const auto& onward = clear.at("amr-05");
+    CHECK(onward.approach_edges == 3); // До n054.
+    CHECK(onward.approach_edges == data.at("frames").at("1057").at("window").get<std::size_t>());
+    REQUIRE(onward.sections.size() == 1);
+    const auto& lane = onward.sections.front();
+    CHECK(lane.first == 4);
+    CHECK(lane.last == 10);
+    // У n006 сходятся две встречные полосы. №7 видна в horizon, №6 уже владеет base.
+    CHECK(std::ranges::contains(lane.contacts, PassageContact{"amr-03", 5, 5, false, false, false, true}));
+    CHECK(std::ranges::contains(lane.contacts, PassageContact{"amr-06", 6, 5, false, true, false, true}));
+
+    const auto handoff = replay("1245");
+    const auto& row = data.at("frames").at("1245").at("routes").at(4);
+    REQUIRE(row.at("robot") == "amr-05");
+    CHECK(row.at("published_nodes") == 4);
+    CHECK(row.at("base_nodes") == 8);
+    CHECK(std::ranges::contains(handoff.at("amr-03").sections.at(0).contacts,
+        PassageContact{"amr-05", 4, 6, false, true, false, true}));
+}
+
+TEST_CASE("B9 compares both merge orders and the independent approach on one snapshot",
+          "[linked-order][linked-live][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto data = json::parse(std::ifstream(dir / "v10_linked_passages.json"));
+    const auto map = json::parse(std::ifstream(dir / "v10_fork_followers.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    GrantWindow window(graph, speed);
+    routing::Router router(graph, speed);
+    const auto compare = [&](const char* line, bool both_waited = false) {
+        const auto& frame = data.at("frames").at(line);
+        LinkedFrame saved(graph, frame);
+        if (both_waited) {
+            // Отдельная гипотеза. В 855 обе заявки ещё ждут. Меняем только
+            // подтверждённое положение №4 по 909. Реальный резерв №3 в 909 не отзываем.
+            LinkedFrame later(graph, data.at("frames").at("909"));
+            REQUIRE(saved.bases.at(0).edges == later.bases.at(0).edges);
+            REQUIRE(later.fleet.at(0).node == "n005");
+            saved.bases.at(0) = later.bases.at(0);
+            saved.plans.at(0).reached = later.plans.at(0).reached;
+            saved.fleet.at(0) = later.fleet.at(0);
+        }
+        auto routes = saved.routes();
+        REQUIRE(routes.at(4).base.key.ends_with("-5/0/s1"));
+        const bool at_next = frame.at("requested") == "amr-03";
+        const auto peer = at_next ? 2 : 3;
+        REQUIRE(routes.at(peer).base.key.ends_with(at_next ? "-7/0/s1" : "-3/0/s1"));
+        const std::array ordered{routes[4],routes[peer],routes[0],routes[1],routes[at_next ? 3 : 2],routes[5]};
+        std::map<std::string, ProtectedRoute> held;
+        TrafficPassages requests;
+        for (const auto& [base, plan, next] : routes) {
+            held.emplace(base.robot, base);
+            for (auto k = base.reached; k < plan.nodes.size(); ++k)
+                requests.add(graph.map_id, graph.nodes[plan.nodes[k]].id, plan.robot,
+                    k < base.nodes.size() ? TrafficPassages::Part::Retained : TrafficPassages::Part::UnreleasedTail);
+        }
+        const RouteScene scene{graph, router, window, saved.fleet, held, {},
+            [&](const ProtectedRoute& plan, auto k, auto) {
+                return k == plan.edges.size() ||
+                    requests.can_wait(graph.map_id, graph.nodes[plan.nodes[k]].id, plan.robot);
+            }};
+        const auto original = held;
+        const auto fleet = saved.fleet;
+        const auto result = compare_linked_orders(scene, ordered);
+        // Тот же вход, что у MissionRunner. Порядок хранения резервов не задаёт очередь.
+        const std::array ready{LinkedReady{ordered[0].base.robot,1,1},
+                               LinkedReady{ordered[1].base.robot,1,1}};
+        const auto turns = linked_turns(scene, routes, ready);
+        if (result.selected == LinkedChoice::Recheck) {
+            CHECK(turns.empty());
+        } else {
+            REQUIRE(turns.size() == 2);
+            const auto& five = turns.at("amr-05");
+            const auto& three = turns.at("amr-04");
+            CHECK(five.peer == "amr-04");
+            CHECK(three.peer == "amr-05");
+            CHECK(five.entry == graph.node_index.at("n031"));
+            CHECK(three.entry == five.entry);
+            CHECK_FALSE(three.approach);
+            CHECK(five.moves() == both_waited);
+            CHECK(three.moves() == !both_waited);
+            const auto& lead = both_waited ? five : three;
+            CHECK(lead.limit.nodes.back() == graph.node_index.at(both_waited ? "n054" : "n067"));
+            CHECK(lead.fits(ordered[both_waited ? 0 : 1].plan));
+            CHECK(linked_preference(turns, ordered[0].plan, ordered[1].plan) == !both_waited);
+            CHECK(linked_preference(turns, ordered[1].plan, ordered[0].plan) == both_waited);
+            const auto& offer = lead.limit;
+            CHECK_FALSE(joint_base_issue(graph, router, saved.fleet, held, std::span(&offer, 1), {}));
+        }
+        CHECK(held == original);
+        CHECK(saved.fleet == fleet);
+        return result;
+    };
+    using Pick = LinkedChoice::Pick;
+    const auto closed = compare("768");
+    CHECK(closed.selected == Pick::Recheck);
+    for (const auto& option : closed.options) CHECK(option.edges == std::array<std::size_t,2>{0,0});
+    for (const auto line : {"855","856"}) {
+        const auto decision = compare(line);
+        CAPTURE(line);
+        CHECK(decision.selected == Pick::Reverse); // Первый кандидат №5. Только №3 может выехать.
+        CHECK(decision.options[0].edges[0] == 0);
+        CHECK(decision.options[1].edges[1] == 4);
+        CHECK_FALSE(decision.options[1].cost); // Время выезда №5 неизвестно.
+        CHECK(decision.options[2].edges == std::array<std::size_t,2>{0,0});
+        CHECK(decision.downstream.contains("amr-01"));
+        if (line == std::string_view("855")) CHECK(decision.downstream.contains("amr-06"));
+    }
+    // В 1245 уже выдана base №5. №7 не может вытеснить её из n006.
+    for (const auto line : {"865","909","1036","1057","1245"}) {
+        const auto decision = compare(line);
+        CHECK(decision.selected == Pick::Recheck);
+        for (const auto& v : decision.options) CHECK_FALSE(v.cost);
+    }
+    // Если пропустить одно решение и дождаться освобождения n054,
+    // можно сравнить обе очереди. Никакого совместного подъезда здесь нет.
+    const auto delayed = compare("855", true);
+    REQUIRE(delayed.options[0].cost);
+    REQUIRE(delayed.options[1].cost);
+    CHECK(delayed.options[0].edges[0] == 3);
+    CHECK(delayed.options[1].edges[1] == 4);
+    CHECK_FALSE(delayed.options[2].cost);
+    CHECK(delayed.downstream.contains("amr-06"));
+    CHECK(delayed.selected == Pick::Original);
+    // Только путь пары до n054 и n067 с действующим запасом passage_margin.
+    // Это не время всего заезда. Время следующей выдачи для №6 здесь неизвестно.
+    CHECK(delayed.options[0].cost->finish == 32'997);
+    CHECK(delayed.options[0].cost->wait == 13'457);
+    CHECK(delayed.options[1].cost->finish == 30'529);
+    CHECK(delayed.options[1].cost->wait == 20'072);
 }
