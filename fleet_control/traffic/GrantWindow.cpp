@@ -193,8 +193,14 @@ std::size_t GrantWindow::shared_exit(std::span<const std::uint32_t> path, std::s
     const auto bound = std::min(clear, intersection_lookahead);
     std::size_t edge = 0;
     while (edge < bound && !shared[edge]) {
-        // Если следующий узел сразу входит в общую полосу, отдельного подхода нет.
-        if (!is_junction(path[edge + 1]) && !(edge == 0 && shared[1])) return 0;
+        const auto next = edge + 1;
+        if (!is_junction(path[next])) {
+            // После перекрёстков точка P может быть входом в общую полосу.
+            // Если после P есть отдельный подход, оставляем его обычной выдаче.
+            if (next >= bound || !shared[next]) return 0;
+            // Въезд через P не должен возвращать робота на тот же подход.
+            if (edge != 0 && std::ranges::contains(path.first(next), path[next + 1])) return 0;
+        }
         ++edge;
     }
     while (edge < bound && shared[edge]) ++edge;

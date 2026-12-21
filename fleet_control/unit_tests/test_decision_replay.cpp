@@ -11261,3 +11261,92 @@ TEST_CASE("The forecast cannot extend a wait at the same confirmed node", "[step
     CHECK(StepOrder{25000, 50}.review_ms() == GrantWindow::renew_before);
     CHECK(StepOrder{4000, 3000}.review_ms() == 0);
 }
+
+TEST_CASE("A stopped group leader can clear the opposing lane immediately after a junction",
+          "[junction-lane][group-passage][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_junction_lane.json";
+    std::ifstream input(file);
+    REQUIRE(input.good());
+    const auto data = json::parse(input);
+    const auto& frame = data.at("frame");
+    const auto graph = read_map(data.at("map"));
+    const TimedDetourPlanner planner(graph, data.at("map").at("speed").get<double>());
+    const auto& window = planner.grant_window;
+    routing::Router router(graph, 1);
+    const auto wanted = frame.at("wanted").get<ProtectedRoute>();
+    const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    const auto self = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    REQUIRE(self != held.end());
+    REQUIRE(self->reached == self->edges.size());
+    const auto issued = std::span(self->nodes).subspan(self->reached);
+    const auto path = std::span(wanted.nodes).subspan(self->reached);
+    const auto edges = std::span(wanted.edges).subspan(self->reached);
+    REQUIRE(frame.at("group_stop").at("first") == true);
+    REQUIRE(frame.at("window_edges") == 0);
+    REQUIRE(replay_frame(graph, router, planner, frame, false).granted);
+    REQUIRE(graph.nodes[path.front()].id == "n083");
+
+    // Старый расчёт не дошёл до n024. Восстанавливаем заявки из выданных
+    // заказов и проверяем выезды соседей независимо от старого результата.
+    TrafficPassages claims;
+    std::vector<ParkingContinuation> departures;
+    for (const auto& peer : held) {
+        REQUIRE_FALSE(peer.terminal_parking);
+        if (peer.robot == self->robot) continue;
+        for (auto v : std::span(peer.nodes).subspan(peer.reached))
+            claims.add(peer.map, graph.nodes[v].id, peer.robot, TrafficPassages::Part::Retained);
+        const auto& tail = data.at("tails").at(peer.robot);
+        for (const auto& id : tail)
+            claims.add(peer.map, id.get_ref<const std::string&>(), peer.robot, TrafficPassages::Part::UnreleasedTail);
+        if (!tail.empty())
+            departures.push_back({peer.nodes.back(), graph.node_index.at(tail.back().get<std::string>())});
+    }
+    GrantWindow::PassageEdges shared;
+    for (const auto& claim : frame.at("opposing")) shared.set(claim.at("edge_index").get<std::size_t>());
+    REQUIRE(shared.to_ullong() == frame.at("shared_edges"));
+    const auto prefix = [&](std::size_t count) {
+        auto route = wanted;
+        route.edges.resize(self->reached + count);
+        route.nodes.resize(route.edges.size() + 1);
+        return route;
+    };
+    const auto safe = [&](std::size_t end) {
+        const auto node = path[end];
+        return claims.can_wait(self->map, graph.nodes[node].id, self->robot) &&
+            FixedRouteGate{}.check(graph, fleet, held, prefix(end)).granted &&
+            !parking_blocks_exit(router, node, {}, departures);
+    };
+    REQUIRE_FALSE(safe(2)); // n082 нужна соседям.
+    REQUIRE(safe(6));
+    REQUIRE(graph.nodes[path[6]].id == "n024");
+    const auto clear = edges.size();
+    CHECK(window.junction_end(issued, path, clear, true, safe) == 0); // Без решения очереди.
+
+    SECTION("the selected exit survives the final check on the truncated base") {
+        const std::array stopped{StoppedPassage{path, {}, shared, true, false, edges, 1}};
+        const std::array scores{PassageTiming{0, 0, {}, true}};
+        const auto choice = plan_opposing_passage(window, scores, stopped,
+            [&](auto, auto end) { return safe(end); });
+        REQUIRE(choice);
+        REQUIRE(choice->edges == 6);
+        REQUIRE(choice->shared == shared);
+        const auto count = choice->edges;
+        CHECK(window.junction_end(issued, path, clear, true, safe, shared) == count);
+        CHECK(window.junction_end(issued, path.first(count + 1), count, false,
+            [&](auto i) { return i == count; }, shared) == count);
+        // Новый резерв посередине не позволяет сократить выдачу до встречного ребра.
+        CHECK(window.junction_end(issued, path, count - 1, true, safe, shared) == 0);
+    }
+    SECTION("a parked robot at the exit prevents the entire passage") {
+        fleet.push_back({"parked", graph.map_id, "n024", true, false, 0.55});
+        REQUIRE_FALSE(safe(6));
+        CHECK(window.junction_end(issued, path, clear, true, safe, shared) == 0);
+    }
+    SECTION("a second independent conflict stays outside the grant") {
+        claims.add(self->map, "n024", "waiting", TrafficPassages::Part::UnreleasedTail);
+        CHECK(window.shared_exit(path, clear, shared, safe) == 7); // n078 до второй полосы.
+        claims.add(self->map, "n078", "waiting", TrafficPassages::Part::UnreleasedTail);
+        CHECK(window.shared_exit(path, clear, shared, safe) == 0);
+    }
+}

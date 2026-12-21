@@ -444,3 +444,32 @@ TEST_CASE("Repeated yielding can only reorder feasible equal-priority departures
         CHECK(pick() == 0);
     }
 }
+
+TEST_CASE("Only the entrance to the first shared lane may follow a chain of junctions",
+          "[junction-lane][group-passage]") {
+    // A → X → Y → P → J → Q. В P начинается полоса P → J.
+    Graph graph;
+    graph.nodes.resize(9);
+    graph.edges = {{"AX",0,1,1}, {"XY",1,2,1}, {"YP",2,3,1}, {"PJ",3,4,1}, {"JQ",4,5,1},
+                   {"PY",3,2,1}, {"BX",6,1,1}, {"YC",2,7,1}, {"DJ",8,4,1}};
+    const GrantWindow window(graph, 1.0);
+    constexpr std::array nodes{0U,1U,2U,3U,4U,5U};
+    const auto path = std::span(nodes);
+    const auto exit = [](auto i) { return i == 5; };
+    GrantWindow::PassageEdges lane;
+    lane.set(3);
+    CHECK(window.shared_exit(path, 5, lane, exit) == 5);
+    CHECK(window.shared_exit(path, 4, lane, exit) == 0);
+    CHECK(window.shared_exit(path, 5, lane, [](auto) { return false; }) == 0);
+    CHECK(window.junction_end(path.first(1), path, 5, false, exit, lane) == 5);
+    CHECK(window.junction_end(path.first(2), path.subspan(1), 4, false,
+        [](auto i) { return i == 4; }, lane >> 1) == 0); // Ещё в пути.
+    // Возврат с P на Y не освобождает перекрёсток. C за возвратом не подходит.
+    constexpr std::array back{0U,1U,2U,3U,2U,7U};
+    CHECK(window.shared_exit(back, 5, lane, exit) == 0);
+    graph.edges.pop_back();
+    graph.edges.pop_back(); // Y стала обычной точкой. До P есть отдельный подход.
+    const GrantWindow separate(graph, 1.0);
+    CHECK(separate.shared_exit(path, 5, lane, exit) == 0);
+    CHECK(separate.junction_end(path.first(1), path, 5, false, [](auto) { return true; }, lane) == 2);
+}
