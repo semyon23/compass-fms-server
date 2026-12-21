@@ -7,6 +7,7 @@
 #include "traffic/Deadlock.hpp"
 #include "traffic/ClearBeforeDetour.hpp"
 #include "traffic/MergeOrder.hpp"
+#include "traffic/StepIntent.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "missions/DecisionCapture.hpp"
 #include "missions/ExitConfirmation.hpp"
@@ -4378,6 +4379,20 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 continue;
             }
 
+            // Сравниваем только обычные выезды с подтверждённой остановки.
+            // Не меняем принятый порядок группы и не задерживаем движение по base.
+            const auto plain_exit = [&](std::size_t i) {
+                const auto& p = pending[i];
+                const auto& c = *p.candidate;
+                const auto& m = *c.mission;
+                return !p.detour && !p.group_first && !p.clears_for && !p.common_approach &&
+                    !p.following_approach_exit && !p.before_conflict && !p.rolling_junction &&
+                    p.shared.none() && p.approach_after.empty() && !p.departure_order &&
+                    !m.transit_yield && m.yield_from.empty() && bids[i].can_go_first &&
+                    !bids[i].junctions.empty() && healthy(m.robot_id) &&
+                    confirmed_boundary(m, *c.plan, c.step, *maps_.find(m.map_id));
+            };
+
             // Выбираем по готовым заявкам. После каждого принятия проверяем
             // следующий путь уже с новым резервом, до записи и отправки команды.
             const auto prefer_exit = [&](std::size_t first, std::size_t other) {
@@ -4389,6 +4404,20 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const auto& b = *exit.candidate;
                 auto* router = maps_.router(a.map_id);
                 if (!router || a.priority != b.mission->priority) return false;
+                // После смены шага сравниваем уже две реальные выдачи.
+                // При близких оценках сохраняем старшинство.
+                const auto starts_step = [&](const auto& p) {
+                    return p.candidate->step > 0 && traffic_routes_.at(p.route.robot).edges.empty();
+                };
+                if (!turn.detour && (starts_step(turn) || starts_step(exit)) &&
+                    plain_exit(first) && plain_exit(other)) {
+                    const auto path = [](const auto& p) -> traffic::IntersectionApproach {
+                        return {std::span(p.nodes).subspan(p.reached), std::span(p.edges).subspan(p.reached), 0};
+                    };
+                    const auto& window = maps_.timed_detour(a.map_id)->grant_window;
+                    if (const auto loss = traffic::step_order(window, path(turn.route), path(exit.route)))
+                        return loss->prefer_peer(turn.candidate->rank, b.rank);
+                }
                 // Объезд из AddMission уже записан в плане и выглядит как продление.
                 const auto& start = *turn.candidate;
                 if (!turn.detour && start.step == 0 && start.plan->traffic_detours[0] &&
@@ -4461,6 +4490,59 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             };
             const auto order = departures.empty() ? traffic::junction_order(bids, prefer_exit)
                 : traffic::junction_order(bids, prefer_exit, review_after);
+
+            // Индекс намерений живёт один проход. На перекрёстке с несколькими
+            // готовыми заявками или несколькими прогнозами работает обычная очередь.
+            struct Intent {
+                std::size_t bids = 0;
+                Mission* owner = nullptr;
+                std::size_t step = 0;
+                traffic::Time eta = 0;
+            };
+            std::map<Origin, Intent> intents;
+            for (const auto& bid : bids)
+                for (const auto& visit : bid.junctions) ++intents[{bid.map, visit.node}].bids;
+            if (!intents.empty()) for (auto* m : active) {
+                if ((m->state != "RUNNING" && m->state != "ASSIGNED") || is_next(m->id) ||
+                    m->transit_yield || !m->yield_from.empty() || extensions_.contains(m->id) ||
+                    confirmations.contains(m->id) || postponed.contains(m->id)) continue;
+                const auto& plan = plans_.at(m->id);
+                const auto s = static_cast<std::size_t>(m->current_step.value_or(0));
+                const auto& base = traffic_routes_.at(m->robot_id);
+                if (s >= plan.progress.size() || s >= m->steps.size()) continue;
+                const auto& state = plan.progress[s];
+                // Новый заказ может ещё не иметь State. На месте достаточно
+                // подтверждённой позиции. Движение требует State именно этого заказа.
+                const bool at_goal = reaches_step_end(plan, s, base);
+                const auto next = at_goal ? s + 1 : s;
+                if (!next || next >= plan.routes.size() || next >= plan.edges.size() ||
+                    !m->steps[next - 1].actions.empty() ||
+                    plan.routes[next].size() < 3 || (!at_goal && !base.edges.empty()) ||
+                    state.revision() != state.confirmed_revision() || !state.update_rejected().empty() ||
+                    state.released_nodes() != base.nodes.size() || state.last_node_index() != base.reached ||
+                    (plan.status_instance != mission_stream_instance_ &&
+                     !(m->state == "ASSIGNED" && plan.status_instance.empty() && base.edges.empty()))) continue;
+                const auto* graph = maps_.find(m->map_id);
+                const auto* planner = maps_.timed_detour(m->map_id);
+                if (!graph || !planner || plan.traffic_version != graph->version) continue;
+                const auto entry = graph->find_node(plan.routes[next][1]);
+                if (!entry || (!at_goal && confirmed_boundary(*m, plan, s, *graph))) continue;
+                const auto pos = intents.find({m->map_id, *entry});
+                if (pos == intents.end() || pos->second.bids != 1 || !healthy(m->robot_id)) continue;
+                traffic::Time eta = 0;
+                if (base.reached == base.edges.size()) {
+                    const auto* r = traffic_availability_->live_status(m->robot_id, mission_stream_instance_);
+                    if (!r || (!r->mission_id().empty() && r->mission_id() != m->id) ||
+                        !stopped_on_node(*r, *graph, plan.routes[next].front())) continue;
+                } else {
+                    const auto motion = detour_observation(*graph, base, planner->forecast, now);
+                    if (!motion.progress || motion.confirmed_exit_edges != base.edges.size() - base.reached) continue;
+                    eta = planner->grant_window.remaining_time(std::span(base.edges).subspan(base.reached), *motion.progress);
+                    if (eta > traffic::GrantWindow::renew_before) continue;
+                }
+                if (pos->second.owner) ++pos->second.bids; // Вторая гипотеза исключает пару.
+                else pos->second = {1, m, next, eta};
+            }
             for (auto i : order) {
                 auto& proposal = pending[i];
                 const auto& candidate = *proposal.candidate;
@@ -4557,6 +4639,39 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         !proposal.rolling_junction && !proposal.checked_exit_after_lookahead &&
                         !proposal.following_approach_exit && !proposal.common_approach &&
                         !mission.transit_yield && mission.yield_from.empty();
+                    // При выгоде даём соседу время подтвердить шаг. Его проезд
+                    // останется закрытым до проверки настоящей заявки.
+                    const auto intent = intents.find({mission.map_id, proposal.route.nodes[proposal.route.reached + 1]});
+                    if (allow_shorter && intent != intents.end() && intent->second.bids == 1 && intent->second.owner &&
+                        plain_exit(i) && can_wait_now(proposal.route.nodes[proposal.route.reached])) {
+                        const auto& [visits, peer, step, eta] = intent->second;
+                        auto& plan = plans_.at(peer->id);
+                        const auto& window = maps_.timed_detour(mission.map_id)->grant_window;
+                        if (!extensions_.contains(peer->id) && peer->priority == mission.priority &&
+                            candidate.rank.score == mission.priority) {
+                            const auto loss = traffic::preview_step(*graph, window, occupants, held, proposal.route,
+                                traffic_routes_.at(peer->robot_id), eta, plan.routes[step], plan.edges[step],
+                                [&](auto node, bool final) {
+                                    return passages->can_wait(mission.map_id, graph->nodes[node].id, peer->robot_id) &&
+                                        stop_admitted(*peer, plan, step, node, final, false);
+                                });
+                            if (loss) {
+                                spdlog::info("[traffic] step order {} vs {} at {}: wait {} / {} ms, approach {} ms",
+                                    mission.id, peer->id, graph->nodes[intent->first.second].id,
+                                    loss->ready_first, loss->peer_first, eta);
+                                const auto until = candidate.plan->grant_wait.review_step(tick,
+                                    std::chrono::milliseconds(loss->review_ms()));
+                                if (until && *until > Exit::Clock::now() && stop_admitted(mission,
+                                        *candidate.plan, candidate.step, proposal.route.nodes[proposal.route.reached],
+                                        false, false)) {
+                                    candidate.plan->base_wait.note("peer_state", peer->robot_id,
+                                        graph->nodes[intent->first.second].id);
+                                    watch_state(peer->robot_id, *until);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     queued = queue_extension(std::move(request), std::move(proposal.route), proposal.decision,
                                              proposal.shared, proposal.before_conflict, proposal.rolling_junction,
                                              proposal.checked_exit_after_lookahead, allow_shorter, proposal.approach_to);

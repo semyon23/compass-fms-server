@@ -23,6 +23,7 @@
 #include "traffic/JointBase.hpp"
 #include "traffic/MergeApproach.hpp"
 #include "traffic/MergeOrder.hpp"
+#include "traffic/StepIntent.hpp"
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/TransitYield.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -11125,4 +11126,138 @@ TEST_CASE("A separate acceptance State does not lose the fork wait across a step
         CHECK_FALSE(turn.wait);
         CHECK(turn.detour->nodes == data.at("old_detour").at("nodes").get<std::vector<std::uint32_t>>());
     }
+}
+
+TEST_CASE("Compare the ready exit with the planned departure at a step boundary",
+          "[step-intent][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_entry_order.json")).at("map");
+    const auto cases = json::parse(std::ifstream(dir / "v10_step_intent.json"));
+    const auto index = GENERATE(0, 1);
+    const auto& f = cases.at(index);
+    CAPTURE(f.at("source"), f.at("line"), f.at("plan_line"));
+    auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+    auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+    const auto before = held;
+    const auto ready = f.at("ready").get<ProtectedRoute>();
+    auto nodes = f.at("nodes").get<std::vector<std::string>>();
+    auto edges = f.at("edges").get<std::vector<std::string>>();
+    const auto peer = std::ranges::find(held, f.at("peer").get<std::string>(), &ProtectedRoute::robot);
+    REQUIRE(peer != held.end());
+    REQUIRE(peer->nodes.size() == 1);
+    REQUIRE(graph.nodes[peer->nodes.back()].id == "n059");
+    // В B1 подставляем уже проверенный в 16б вариант до n050. В B5 он был выдан.
+    // Из первого кадра s1 берём только геометрию плана. Резервы и State остаются из s0.
+    REQUIRE(graph.nodes[ready.nodes.back()].id == "n050");
+    REQUIRE(FixedRouteGate{}.check(graph, fleet, held, ready).granted);
+    bool stop = true;
+    const auto compare = [&](Time eta = 0) {
+        return preview_step(graph, GrantWindow(graph, speed), fleet, held, ready, *peer,
+            eta, nodes, edges, [&](auto node, bool final) {
+                CHECK(graph.nodes[node].id == "n058");
+                CHECK_FALSE(final);
+                return stop;
+            });
+    };
+    SECTION("same decision on either side of the assignment acknowledgement") {
+        const auto cost = compare();
+        REQUIRE(cost);
+        CHECK(cost->ready_first == 14160);
+        // n070 подтверждает выезд из n008. Ещё одно ребро до n058 уже не общее.
+        CHECK(cost->peer_first == 13213);
+        CHECK(cost->review_ms() == 0);
+        const GrantRank waiting{1, 5884}, arriving{1, 0};
+        CHECK_FALSE(cost->prefer_peer(waiting, arriving));
+        CHECK(StepOrder{cost->peer_first, cost->ready_first}.prefer_peer(arriving, waiting));
+        CHECK(held == before);
+        peer->key.back() = '1';
+        REQUIRE(compare());
+        CHECK(compare()->review_ms() == 0);
+    }
+    SECTION("a shorter departure can repay waiting but a distant one cannot") {
+        graph.edges.at(graph.edge_index.at(edges[2])).length = 1.0;
+        const auto close = compare(200);
+        REQUIRE(close);
+        CHECK(close->ready_first == 13960);
+        CHECK(close->peer_first == 9409);
+        CHECK(close->review_ms() == 3551);
+        CHECK(close->prefer_peer({1, 6000}, {1, 0}));
+        CHECK_FALSE(close->prefer_peer({2, 30000}, {1, 0}));
+        REQUIRE(compare(3000));
+        CHECK(compare(3000)->review_ms() == 0);
+        CHECK_FALSE(compare(GrantWindow::renew_before + 1));
+        CHECK_FALSE(compare(-1));
+        CHECK(held == before);
+    }
+    SECTION("no forecast on a forbidden stop, invalid edge or discontinuity") {
+        stop = false;
+        CHECK_FALSE(compare());
+        stop = true;
+        std::swap(edges[1], edges[2]);
+        CHECK_FALSE(compare());
+        std::swap(edges[1], edges[2]);
+        nodes.front() = "n071";
+        CHECK_FALSE(compare());
+        nodes.front() = "n059";
+        nodes[1] = "n070";
+        CHECK_FALSE(compare());
+        CHECK(held == before);
+    }
+    SECTION("a new reservation wins over the preview") {
+        const auto owner = std::ranges::find(held, ready.robot, &ProtectedRoute::robot);
+        REQUIRE(owner != held.end());
+        *owner = ready;
+        CHECK_FALSE(compare());
+        CHECK(*owner == ready);
+    }
+    SECTION("the waiting point must be reachable and free") {
+        fleet.push_back({"parked", graph.map_id, "n058", true, false, 0.55});
+        CHECK_FALSE(compare());
+        CHECK(held == before);
+    }
+    SECTION("arrival on a previous base is not a departure if this is the last step") {
+        peer->terminal_parking = true;
+        CHECK_FALSE(compare());
+        peer->terminal_parking = false;
+        ++peer->version;
+        CHECK_FALSE(compare());
+    }
+    SECTION("different starts cannot stop on their shared prefix or intersect twice") {
+        const GrantWindow window(graph, speed);
+        const auto a = IntersectionApproach{std::span(ready.nodes).subspan(ready.reached),
+            std::span(ready.edges).subspan(ready.reached), 0};
+        const auto other = f.at("nodes").get<std::vector<std::string>>();
+        std::vector<std::uint32_t> path, lanes;
+        for (const auto& n : other) path.push_back(graph.node_index.at(n));
+        for (const auto& e : edges) lanes.push_back(graph.edge_index.at(e));
+        const auto stop = [&](std::size_t n) {
+            return step_order(window, a, {std::span(path).first(n + 1), std::span(lanes).first(n), 0});
+        };
+        CHECK_FALSE(stop(2));
+        CHECK(stop(4));
+        CHECK_FALSE(stop(7));
+    }
+}
+
+TEST_CASE("The forecast cannot extend a wait at the same confirmed node", "[step-intent][grant-wait]") {
+    using namespace std::chrono_literals;
+    GrantWait wait;
+    const auto t = GrantWait::Clock::time_point{};
+    const GrantWait::Position here{1, 1, 7};
+    CHECK_FALSE(wait.review_step(t, 5s));
+    wait.observe(here, true, t);
+    CHECK_FALSE(wait.review_step(t, 0ms));
+    CHECK(wait.review_step(t, 3s) == t + 3s);
+    wait.observe(here, true, t + 100ms);
+    CHECK(wait.review_step(t + 100ms, 5s) == t + 3s);
+    CHECK(wait.review_step(t + 200ms, 1s) == t + 1200ms);
+    CHECK_FALSE(wait.review_step(t + 1200ms, 5s));
+    wait.observe(here, true, t + 2s);
+    CHECK_FALSE(wait.review_step(t + 2s, 5s));
+    wait.observe({1, 1, 8}, true, t + 3s);
+    CHECK(wait.review_step(t + 3s, 1s) == t + 4s);
+    CHECK(StepOrder{25000, 50}.review_ms() == GrantWindow::renew_before);
+    CHECK(StepOrder{4000, 3000}.review_ms() == 0);
 }

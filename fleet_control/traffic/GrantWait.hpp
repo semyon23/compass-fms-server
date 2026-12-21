@@ -77,6 +77,16 @@ public:
         return {priority, pending_ ? pending_->passed.size() : 0};
     }
 
+    // Один срок на позицию. Повторный State или смена шага соседа
+    // могут сократить ожидание, но не начинают его заново.
+    std::optional<Clock::time_point> review_step(Clock::time_point now, std::chrono::milliseconds budget) {
+        if (!pending_ || budget.count() <= 0) return {};
+        auto& until = pending_->step_until;
+        if (!until || now + budget < *until) until = now + budget;
+        if (now >= *until) return {};
+        return until;
+    }
+
     GrantRank rank(std::uint32_t priority, Clock::time_point now) const {
         const auto elapsed = pending_ && now > pending_->since
             ? std::chrono::duration_cast<std::chrono::milliseconds>(now - pending_->since).count()
@@ -97,6 +107,7 @@ private:
         std::uint64_t epoch;
         std::optional<Front> front{};
         std::set<std::string> passed{};
+        std::optional<Clock::time_point> step_until{};
     };
     std::optional<Pending> pending_;
 };
