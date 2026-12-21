@@ -69,6 +69,8 @@ namespace traffic {
         std::chrono::steady_clock::time_point until;
         bool awaiting_extension = false;
         bool awaiting_arrival = false;
+        // Сосед принял следующий шаг. Ждём State с началом движения.
+        bool awaiting_step_start = false;
         bool operator==(const DetourStateReview&) const = default;
     };
 
@@ -105,6 +107,7 @@ namespace traffic {
         std::optional<OpposingQueue> queue{};
         // Срок рассчитан с учётом одновременного выезда. Проверять путь очереди при пересчёте.
         bool parallel_exit = false;
+        bool fork_exit = false; // Один пересмотр перед возвратом. Срок далее не сдвигаем.
         bool operator==(const DetourWait&) const = default;
     };
 

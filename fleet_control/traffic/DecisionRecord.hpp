@@ -79,6 +79,7 @@ inline json wait_record(const DetourWait* w, Clock::time_point tick) {
     if (w->confirmed_exit) record["confirmed_exit"] = true;
     if (w->queue) record["queue"] = *w->queue;
     if (w->queue && w->parallel_exit) record["parallel_exit"] = true;
+    if (w->fork_exit) record["fork_exit"] = true;
     if (w->continuation_deadline) {
         record["continuation_left_ms"] =
             std::chrono::ceil<std::chrono::milliseconds>(*w->continuation_deadline - tick).count();
@@ -88,6 +89,7 @@ inline json wait_record(const DetourWait* w, Clock::time_point tick) {
         record["review"] = {{"state_at_ms", w->review->state_at_ms}, {"left_ms", review_left.count()}};
         if (w->review->awaiting_extension) record["review"]["awaiting_extension"] = true;
         if (w->review->awaiting_arrival) record["review"]["awaiting_arrival"] = true;
+        if (w->review->awaiting_step_start) record["review"]["awaiting_step_start"] = true;
     }
     return record;
 }
