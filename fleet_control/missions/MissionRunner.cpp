@@ -3323,6 +3323,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                             const bool ok = stop_admitted(*mission, plan, step, node, final, false);
                             capture.observe([&](json& f) { f["fork_stops"][std::to_string(node)] = ok; });
                             return ok;
+                        }, [&](auto from, auto p, auto x) {
+                            // can_wait уже построил снимок заявок этого цикла.
+                            const bool ok = passages && passages->followers_to_fork(mission->map_id,
+                                mission->robot_id, graph->nodes[from].id, graph->nodes[p].id, graph->nodes[x].id);
+                            capture.observe([&](json& f) { f["fork_followers"] = ok; });
+                            return ok;
                         });
                     }
                 }

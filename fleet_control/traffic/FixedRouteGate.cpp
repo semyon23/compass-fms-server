@@ -1030,7 +1030,11 @@ GateResult FixedRouteGate::check_impl(
                 opposed(std::span(wanted.nodes).subspan(old_size - 1))) return choice;
             if (!detour_router || old.reached + 1 != old_size) {
                 // До подтверждённого State нельзя менять ни base, ни horizon.
-                choice.review_at_fork = (*can_wait)(start) && fork.stop_admitted(start, false);
+                // Попутный horizon не отменяет пересчёт в конце своей base.
+                // Выезд за X проверен выше. Остановка в P тоже должна быть безопасна.
+                const bool approach = (*can_wait)(start) || (fork.followers &&
+                    fork.followers(old.nodes[old_size - 2], start, path->nodes[1]));
+                choice.review_at_fork = approach && fork.stop_admitted(start, false);
                 return choice;
             }
             if (!recheck_clear_tail || guard.extend(robot, 1, std::span(path->nodes).first(*exit + 1),

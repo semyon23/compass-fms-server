@@ -217,6 +217,8 @@ namespace traffic {
         struct Fork {
             std::reference_wrapper<routing::Router> router;
             std::function<bool(std::uint32_t, bool)> stop_admitted;
+            // Проверка направления на подходе к развилке. Не даёт права въезда.
+            std::function<bool(std::uint32_t, std::uint32_t, std::uint32_t)> followers{};
         };
         std::optional<Fork> fork{};
 

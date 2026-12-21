@@ -153,6 +153,9 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     if (frame.value("check_fork", false)) {
         timing.fork.emplace(router, [&](std::uint32_t node, bool) {
             return frame.at("fork_stops").at(std::to_string(node)).get<bool>();
+        }, [&](auto, auto, auto) {
+            // Старый журнал не подтверждает направление на обоих узлах.
+            return frame.value("fork_followers", false);
         });
     }
     // В старых журналах есть только флаг очереди. Не придумываем отсутствующие пути.
@@ -11728,4 +11731,164 @@ TEST_CASE("A pending joint approach keeps the intersection clear for one decisio
     observed.pose->x = stop.x;
     observed.pose->y = stop.y;
     CHECK(gate.check(g, fleet, next, wanted).granted);
+}
+
+TEST_CASE("A following horizon must not force a detour past the fork", "[fork-followers][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_fork_followers.json";
+    const auto snapshot = json::parse(std::ifstream(file));
+    const auto& map = snapshot.at("map");
+    const auto g = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    TimedDetourPlanner planner(g, speed);
+    routing::Router router(g, speed);
+    const auto& b7 = snapshot.at("B7");
+    for (auto line : {"1400", "1401"})
+        REQUIRE(replay_frame(g, router, planner, b7.at(line)).hold_before_fork(2, false));
+    auto frame = b7.at("1407");
+    // В B7 старое решение выдало два ребра до n044. Позднее пришлось вернуться.
+    REQUIRE_FALSE(replay_frame(g, router, planner, frame).review_at_fork);
+    const auto id = [&](const char* name) { return g.node_index.at(name); };
+    const auto back = replay_frame(g, router, planner, b7.at("1525"));
+    REQUIRE(back.detour);
+    CHECK(back.detour->nodes.at(1) == id("n006"));
+    // В B8 короткая ветка уже в заказе. Продление на ходу должно сохраниться.
+    const auto& b8 = snapshot.at("B8").at("1651");
+    REQUIRE(b8.at("window_edges") == 2);
+    CHECK_FALSE(replay_frame(g, router, planner, b8).review_at_fork);
+
+    auto wanted = frame.at("wanted").get<ProtectedRoute>();
+    auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
+    held.reserve(held.size() + 1); // Вариант с новым резервом сохраняет ссылки TrafficPassages.
+    auto fleet = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+    auto own = std::ranges::find(held, wanted.robot, &ProtectedRoute::robot);
+    REQUIRE(own != held.end());
+    const auto p = own->nodes.back();
+    REQUIRE(p == id("n018"));
+    REQUIRE(wanted.nodes.at(own->nodes.size()) == id("n006"));
+
+    // Восстанавливаем все заявки из base и последних order, включая дальнюю №10.
+    TrafficPassages claims;
+    std::vector<std::vector<std::string>> routes;
+    routes.reserve(held.size());
+    std::vector<std::uint32_t> parked;
+    std::vector<ParkingContinuation> exits;
+    for (const auto& peer : held) {
+        auto& route = routes.emplace_back();
+        for (auto v : peer.nodes) route.push_back(g.nodes[v].id);
+        for (const auto& node : b7.at("tails").at(peer.robot)) route.push_back(node.get<std::string>());
+        claims.add_active_step(g.map_id, peer.robot, std::span(&route, 1),
+                               {0, peer.reached, peer.nodes.size(), true});
+        if (peer.terminal_parking) parked.push_back(peer.nodes.back());
+        else if (peer.robot != wanted.robot) exits.push_back({peer.nodes.back(), g.node_index.at(route.back())});
+    }
+    const auto can_wait = [&](auto v) { return claims.can_wait(g.map_id, g.nodes[v].id, wanted.robot); };
+    const auto followers = [&](auto from, auto at, auto x) {
+        return claims.followers_to_fork(g.map_id, wanted.robot, g.nodes[from].id, g.nodes[at].id, g.nodes[x].id);
+    };
+    REQUIRE_FALSE(can_wait(p));
+    REQUIRE(followers(id("n007"), p, id("n006")));
+    REQUIRE_FALSE(parking_blocks_exit(router, p, parked, exits));
+    REQUIRE(can_wait(id("n055")));
+    // В этом кадре старая версия не запрашивала допуск в P. Добавляем только
+    // результаты восстановленных проверок и ожидаем нулевую выдачу.
+    frame["fork_followers"] = followers(id("n007"), p, id("n006"));
+    frame["fork_stops"][std::to_string(p)] = !parking_blocks_exit(router, p, parked, exits);
+    frame.erase("check_departure_loop");
+    frame["window_edges"] = 0;
+    frame["hold_before_fork"] = true;
+    const auto choice = replay_frame(g, router, planner, frame);
+    CHECK(choice.hold_before_fork(2, false));
+    CHECK_FALSE(choice.hold_before_fork(2, true));
+    CHECK_FALSE(choice.hold_before_fork(1, false));
+    CHECK_FALSE(choice.detour);
+
+    bool opposed = false;
+    std::optional<std::uint32_t> denied;
+    DetourTiming timing{planner, [](const auto&) { return DetourObservation{}; }, {}};
+    timing.ready_opposing = [&](auto) { return opposed; };
+    timing.fork.emplace(router, [&](auto node, bool) {
+        return node != denied && !parking_blocks_exit(router, node, parked, exits);
+    }, followers);
+    const auto decide = [&](bool confirmed) {
+        return FixedRouteGate{}.plan_extension(g, fleet, held, wanted, can_wait,
+            confirmed ? &router : nullptr, &timing, false, &planner.grant_window, false, {}, confirmed);
+    };
+    REQUIRE(decide(false).hold_before_fork(2, false));
+    SECTION("the approach must still leave a usable exit for others") {
+        denied = p;
+        CHECK_FALSE(decide(false).review_at_fork);
+    }
+    SECTION("cannot wait on the exit of the shorter branch") {
+        denied = id("n055");
+        CHECK_FALSE(decide(false).review_at_fork);
+    }
+    SECTION("ready opposing traffic") {
+        opposed = true;
+        CHECK_FALSE(decide(false).review_at_fork);
+    }
+    SECTION("the alternative exit is occupied") {
+        fleet.push_back({"parked", g.map_id, "n055", true, false});
+        CHECK_FALSE(decide(false).review_at_fork);
+    }
+    SECTION("a third robot already owns the exit") {
+        held.push_back({"other", "other/0/s0", g.map_id, g.version, {id("n055")}, {}});
+        fleet.push_back({"other", g.map_id, "n055", true, true});
+        CHECK_FALSE(decide(false).review_at_fork);
+    }
+    SECTION("after the stop recheck the branch from the same base") {
+        // Моделируем State без преждевременной выдачи B7. Резервы соседей сохраняем.
+        auto me = std::ranges::find(fleet, wanted.robot, &TrafficOccupant::robot);
+        REQUIRE(me != fleet.end());
+        REQUIRE(me->pose);
+        wanted.reached = own->reached = own->edges.size();
+        me->stationary = true;
+        me->node = g.nodes[p].id;
+        me->pose->x = g.nodes[p].x;
+        me->pose->y = g.nodes[p].y;
+        me->pose->sequence = 2 * own->reached;
+        const auto next = decide(true);
+        REQUIRE(next.granted);
+        REQUIRE(next.detour);
+        REQUIRE(next.shorter_tail);
+        const auto& route = next.detour->nodes;
+        REQUIRE(route.size() >= 3);
+        CHECK(route[0] == p);
+        CHECK(route[1] == id("n006"));
+        CHECK(route[2] == id("n055"));
+        CHECK_FALSE(std::ranges::contains(route, id("n044")));
+        CHECK(route.back() == wanted.nodes.back());
+        const auto exit = planner.grant_window.junction_end(std::span(own->nodes).last(1), route,
+            next.released_nodes - own->nodes.size(), true, [&](auto i) {
+                return can_wait(route[i]) && !parking_blocks_exit(router, route[i], parked, exits);
+            });
+        REQUIRE(exit);
+        REQUIRE(*exit == 2);
+        CHECK(FixedRouteGate{}.detour_approach_clear(g, fleet, held, *own, *next.detour, *exit, can_wait));
+    }
+}
+
+TEST_CASE("Only followers may share the approach during fork review", "[fork-followers]") {
+    using Part = TrafficPassages::Part;
+    TrafficPassages claims;
+    const auto accepts = [&] { return claims.followers_to_fork("m", "lead", "A", "P", "X"); };
+    claims.add("m", "P", "lead", Part::Retained);
+    claims.add("m", "X", "lead", Part::UnreleasedTail, {"P","D"});
+    for (auto robot : {"one", "two", "three", "four"}) {
+        claims.add("m", "P", robot, Part::UnreleasedTail, {"A","X"});
+        claims.add("m", "X", robot, Part::UnreleasedTail, {"P","Z"});
+        REQUIRE(accepts());
+    }
+    claims.add("elsewhere", "X", "other", Part::Retained);
+    REQUIRE(accepts());
+    const auto [node, part, from, to] = GENERATE(table<std::string_view, Part, std::string_view, std::string_view>({
+        {"X", Part::UnreleasedTail, "D", "Z"}, // Боковой проезд.
+        {"P", Part::UnreleasedTail, "X", "A"}, // Встречное движение.
+        {"P", Part::UnreleasedTail, "", ""},   // Конец пути или неизвестное направление.
+        {"P", Part::UnreleasedTail, "A", "A"}, // Разворот.
+        {"X", Part::Retained, "", ""},
+        {"P", Part::Retained, "", ""}
+    }));
+    CAPTURE(node, from, to);
+    claims.add("m", node, "extra", part, {from, to});
+    CHECK_FALSE(accepts());
 }

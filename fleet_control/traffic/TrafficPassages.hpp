@@ -129,6 +129,14 @@ public:
         return !c.mixed_entry && c.held_by == expected_holder && c.entry == from;
     }
 
+    // P уже в base лидера. На P и X проверяем всю очередь, включая
+    // заявки за пределами owners. За X попутные роботы могут разойтись.
+    bool followers_to_fork(std::string_view map, std::string_view robot,
+                           std::string_view from, std::string_view p, std::string_view x) const {
+        return !robot.empty() && from != x && from != p && p != x &&
+            only_followers(map, p, from, robot) && only_followers(map, x, p, {});
+    }
+
     // Для раннего проезда нужно знать каждого претендента на узел.
     // Если список переполнен, обычная очередь сохраняет право выбора.
     std::optional<std::array<std::string_view, 2>> other_owners(
