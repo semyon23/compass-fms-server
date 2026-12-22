@@ -1404,9 +1404,14 @@ GateResult FixedRouteGate::check_impl(
                             next.blocker_order = state.moving_order;
                             return wait_here(next);
                         };
+                        const bool fork_exit = wait && wait->fork_exit;
                         const auto wait_for_exit = [&]() -> std::optional<GateResult> {
                             if (expired || (wait && !exit_wait) || held_by_blocker == by_robot.end() ||
                                 (lane_blocked && node_blocked && lane_owner != node_owner)) return std::nullopt;
+                            // На развилке продолжаем только прежний выезд. Смена владельца
+                            // или повторная проверка не дают нового срока.
+                            if (fork_exit && (!exit_order || !same_base || wait->queue || wait->review))
+                                return std::nullopt;
                             const auto& owner = *held_by_blocker->second;
                             const auto state = timing->observe(owner);
                             if (queued_owner) {
@@ -1446,6 +1451,8 @@ GateResult FixedRouteGate::check_impl(
                                 state.arrival && state.confirmed_exit_edges == 1 && owner.reached + 2 == owner.nodes.size() &&
                                 state.arrival->order == *exit_order &&
                                 !(review && review->awaiting_arrival);
+                            // Обычная остановка на ребре не подтверждает прибытие.
+                            if (fork_exit && !awaiting_final_state) return std::nullopt;
                             if (extended && (owner.robot != wait->blocker || owner.key != wait->blocker_key ||
                                 review->awaiting_arrival || (!followed_exit && timing->tick >= review->until)))
                                 return std::nullopt;
@@ -1666,10 +1673,13 @@ GateResult FixedRouteGate::check_impl(
                             }
                         }
 
-                        // Отклонённый или истёкший пересмотр не открывает ещё одно ожидание.
-                        if (!wait || !wait->fork_exit) {
+                        // После пересмотра на развилке допускаем только итоговый State
+                        // в пределах прежнего срока. Резерв по-прежнему проверяет BaseGuard.
+                        if (!fork_exit) {
                             if (auto review = review_before_reversing(*detour)) return std::move(*review);
-                            if (auto choice = wait_for_exit()) return std::move(*choice);
+                        }
+                        if (auto choice = wait_for_exit()) return std::move(*choice);
+                        if (!fork_exit) {
                             if (auto review = review_at_boundary()) return std::move(*review);
                         }
                     }
