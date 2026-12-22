@@ -442,10 +442,114 @@ bool approach_keeps_exit(
         {fleet, held, state.goals, state.continuations}, waiting, nearby).has_value();
 }
 
+namespace {
+// Проверяем корпус у старта. В прогнозе пропускаем только подтверждённые
+// рёбра одного соседа. Остальные заявки сохраняем, включая замены horizon.
+bool waiting_space(const Graph& graph, const traffic::ProtectedRoute& path,
+                   const std::vector<traffic::TrafficOccupant>& fleet,
+                   std::span<const traffic::TransitPassage> passages,
+                   const traffic::ProtectedRoute& lead, std::size_t count,
+                   std::unordered_set<std::uint32_t>& claimed) {
+    auto bodies = fleet;
+    for (auto& o : bodies) {
+        if (o.robot == path.robot) continue;
+        o.node.clear();
+        o.pose.reset();
+    }
+    const traffic::PointPassage body(graph, bodies, {}, traffic::ProjectedStop{path.robot, path.nodes.front()});
+    if (body.unknown_geometry()) return false;
+    auto leaving = std::span(lead.edges).subspan(lead.reached, count);
+    for (const auto& [owner, edge] : passages) {
+        if (edge >= graph.edges.size() || body.edge_blocker(owner, edge) ||
+            graph.edges[edge].from == path.nodes.front() || graph.edges[edge].to == path.nodes.front()) return false;
+        if (owner == lead.robot && !leaving.empty()) {
+            if (edge != leaving.front()) return false;
+            leaving = leaving.subspan(1);
+            continue;
+        }
+        claimed.insert(graph.edges[edge].from);
+        claimed.insert(graph.edges[edge].to);
+    }
+    return leaving.empty();
+}
+
+// Проверяем только возможность принять задание на месте. Этот снимок
+// не попадает в реестр резервов и не даёт разрешения на движение.
+bool can_start_here(const Mission& job, const Graph& graph, routing::Router& router,
+                    const traffic::ProtectedRoute& path, const DepartureTraffic& state,
+                    const traffic::ServiceDepartureLimits& limits, const OnSiteWait& wait) {
+    using namespace traffic;
+    const auto start = path.nodes.front();
+    if (!wait.observe || limits.window.is_junction(start) ||
+        limits.window.single_access(start) == path.nodes.back() ||
+        parking_blocks_exit(router, start, limits.parked, state.continuations)) return false;
+
+    // Учитываем и другие станции с тем же физическим местом подъезда.
+    std::vector<Mission*> peers;
+    for (auto* other : wait.active)
+        if (other->id != job.id) peers.push_back(other);
+    if (std::ranges::contains(remaining_arrival_nodes(graph, peers, {}), start)) return false;
+
+    std::vector<TrafficOccupant> fleet(state.occupants.begin(), state.occupants.end());
+    const auto me = std::ranges::find(fleet, path.robot, &TrafficOccupant::robot);
+    if (me == fleet.end() || me->map != graph.map_id || me->node != graph.nodes[start].id ||
+        !me->stationary || me->has_mission) return false;
+    std::vector<ProtectedRoute> bases;
+    bases.reserve(state.held.size() + 1);
+    for (const auto& [id, r] : state.held) {
+        if (r.map != graph.map_id) continue;
+        if (id == path.robot || r.robot != id || r.version != graph.version ||
+            r.nodes.size() != r.edges.size() + 1 || r.reached >= r.nodes.size() ||
+            std::ranges::any_of(r.nodes, [&](auto v) { return v >= graph.nodes.size(); }) ||
+            std::ranges::any_of(r.edges, [&](auto e) { return e >= graph.edges.size(); })) return false;
+        bases.push_back(r);
+    }
+    bases.push_back({path.robot, path.key, path.map, path.version, {start}, {}, 0});
+    const auto check = [&] {
+        return FixedRouteGate{}.plan_extension(graph, fleet, bases, path, [](auto) { return false; });
+    };
+    const auto blocked = check();
+    if (blocked.granted || !blocked.free_nodes || blocked.free_nodes >= path.nodes.size()) return false;
+    const auto lead = std::ranges::find(bases, blocked.blocking_robot, &ProtectedRoute::robot);
+    if (lead == bases.end() || lead->robot == path.robot) return false;
+    const auto moving = std::ranges::find(fleet, lead->robot, &TrafficOccupant::robot);
+    if (moving == fleet.end() || moving->map != graph.map_id || moving->stationary || !moving->has_mission ||
+        moving->node != graph.nodes[lead->nodes[lead->reached]].id) return false;
+
+    // В State сосед подтвердил выезд за последнее посещение занятого узла.
+    const auto motion = wait.observe(*lead);
+    const auto live = std::span(lead->nodes).subspan(lead->reached);
+    if (!motion.fresh || !motion.moving_order || motion.moving_order->map_version != graph.version ||
+        motion.confirmed_exit_edges >= live.size() || std::ranges::contains(live, start)) return false;
+    const auto shared = std::ranges::find_last(live, path.nodes[blocked.free_nodes]);
+    if (shared.empty()) return false;
+    const auto count = live.size() - shared.size() + 1;
+    if (count > motion.confirmed_exit_edges) return false;
+
+    std::unordered_set<std::uint32_t> claimed;
+    if (!waiting_space(graph, path, fleet, wait.passages, *lead, count, claimed)) return false;
+
+    // Сдвигаем только копию одного участника. Все остальные остаются
+    // на месте. Для первого участка применяем штатную проверку выезда.
+    const auto next = lead->reached + count;
+    moving->node = graph.nodes[lead->nodes[next]].id;
+    moving->pose.reset();
+    lead->nodes.erase(lead->nodes.begin(), lead->nodes.begin() + next);
+    lead->edges.erase(lead->edges.begin(), lead->edges.begin() + next);
+    lead->reached = 0;
+    const auto after = check();
+    if (after.granted) return after.released_nodes == path.nodes.size();
+    const ServiceDepartureLimits projected{limits.window, limits.parked, state.continuations,
+        [&](auto v) { return !claimed.contains(v) && !std::ranges::contains(state.goals, v); }};
+    return preview_departure(graph, router, path, fleet, bases, projected, after.free_nodes).has_value();
+}
+} // namespace
+
 std::optional<routing::Route> follow_up_route(
     const Mission& mission, const Graph& graph, routing::Router& router,
     const traffic::GrantWindow& window, std::uint32_t from, const std::string& robot,
-    const DepartureTraffic& traffic_state, const std::function<bool(std::uint32_t)>& can_wait) {
+    const DepartureTraffic& traffic_state, const std::function<bool(std::uint32_t)>& can_wait,
+    const OnSiteWait* wait) {
     if (mission.map_id != graph.map_id || mission.steps.size() < 2 || !move_only(mission) ||
         (!mission.requested_robot_id.empty() && mission.requested_robot_id != robot) ||
         std::ranges::any_of(mission.steps, [](const auto& step) { return !drop_source(step).empty(); })) return {};
@@ -491,6 +595,11 @@ std::optional<routing::Route> follow_up_route(
         // Границу base отдельно проверит MissionRunner перед выдачей.
         if (matches(*nominal, *safe)) return nominal;
     }
+
+    // Пока сосед проезжает, можно принять миссию с первым шагом на месте.
+    if (wait && can_wait && can_wait(from) && can_start_here(mission, graph, router,
+            {robot, mission.id + "/local-departure", graph.map_id, graph.version,
+             nominal->nodes, nominal->edges}, traffic_state, limits, *wait)) return nominal;
 
     // На коротком пути ждать негде. Ищем выезд через свободную точку.
     auto departure = departure_with_traffic(graph, router, window, from, robot, traffic_state);

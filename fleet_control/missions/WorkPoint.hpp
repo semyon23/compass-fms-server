@@ -131,11 +131,19 @@ bool approach_keeps_exit(
     traffic::ProjectedStop waiting, const NearbyExit* nearby,
     const std::function<traffic::DetourObservation(const traffic::ProtectedRoute&)>& observe);
 
+// Только для обычного назначения. Обгон с обязательным выездом не ждёт.
+struct OnSiteWait {
+    std::span<Mission* const> active;
+    std::span<const traffic::TransitPassage> passages;
+    std::function<traffic::DetourObservation(const traffic::ProtectedRoute&)> observe;
+};
+
 // Маршрут второго шага новой поездки от уже занятой первым шагом точки.
 // Вызывающий код отдельно проверяет очередь и подтверждённую остановку.
 std::optional<routing::Route> follow_up_route(
     const Mission& mission, const Graph& graph, routing::Router& router,
     const traffic::GrantWindow& window, std::uint32_t from, const std::string& robot,
-    const DepartureTraffic& traffic, const std::function<bool(std::uint32_t)>& can_wait = {});
+    const DepartureTraffic& traffic, const std::function<bool(std::uint32_t)>& can_wait = {},
+    const OnSiteWait* wait = nullptr);
 
 } // namespace work_point

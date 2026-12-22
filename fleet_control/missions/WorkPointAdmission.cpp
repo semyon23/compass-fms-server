@@ -268,17 +268,24 @@ bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& g
         if (i != 0 || !move_only || !traffic_ready(mission.id) || status->paused() ||
             !traffic_availability_->live_status(robot, mission_stream_instance_)) return false;
 
-        // Тот же робот может взять следующую поездку с текущей точки,
-        // если он первый в очереди и может начать её с безопасного выезда.
+        // При обычном назначении проверяем также ожидание на месте.
+        // Для дополнительного обгона выезд должен быть свободен сразу.
         auto* router = maps_.router(graph.map_id);
         const auto* planner = maps_.timed_detour(graph.map_id);
         if (!router || !planner) return false;
         const auto occupants = traffic_availability_->traffic_occupants();
-        const auto protection = departure_protection(graph, active, robot);
+        const auto protection = departure_protection(graph, active, robot, !require_exit);
+        const work_point::OnSiteWait wait{active, protection.passages,
+            [&](const traffic::ProtectedRoute& peer) {
+                // Сверяем принятый заказ по штатному State. ETA здесь не нужен.
+                return detour_observation(graph, peer, planner->forecast, now_ms(),
+                                          traffic::DetourTiming::state_interval);
+            }};
         std::optional<traffic::TrafficPassages> passages;
         auto route = work_point::follow_up_route(mission, graph, *router, planner->grant_window, from, robot,
             {occupants, traffic_routes_, protection.goals, protection.exits},
-            [&](auto node) { return departure_stop_free(graph, robot, node, active, passages, mission.id); });
+            [&](auto node) { return departure_stop_free(graph, robot, node, active, passages, mission.id); },
+            require_exit ? nullptr : &wait);
         if (!route) return false;
         if (follow_up) *follow_up = std::move(route);
     }

@@ -3,6 +3,7 @@
 #include "fms_types.pb.h"
 #include "missions/WorkPoint.hpp"
 #include "traffic/FixedRouteGate.hpp"
+#include "traffic/TransitYield.hpp"
 
 #include <array>
 
@@ -752,5 +753,90 @@ TEST_CASE("A temporary reservation delays departure but can leave a safe approac
         g.nodes[Y].x = -2;
         g.nodes[Y].y = 0.4;
         CHECK_FALSE(allowed(Y));
+    }
+}
+
+TEST_CASE("Only a confirmed through movement allows a job to wait at its start",
+          "[work-point][on-site-start]") {
+    using namespace traffic;
+    // P — место завершённой поездки. Сосед проходит L → X → R.
+    // Для новой поездки P → G нужен X. У второй станции тот же подъезд P.
+    constexpr std::uint32_t P=0, X=1, G=2, L=3, R=4, A=5, B=6;
+    Graph g;
+    g.map_id = "dock";
+    g.version = 2;
+    g.nodes = {{"P",0,-4},{"X",0,0},{"G",0,4},{"L",-4,0},{"R",4,0},
+               {"A",-4,-4.4},{"B",4,-4.4},{"alias",0,-4,{},true,false,{P}}};
+    for (std::uint32_t i=0; i<g.nodes.size(); ++i) g.node_index.emplace(g.nodes[i].id,i);
+    g.edges = {{"PX",P,X,4},{"XP",X,P,4},{"XG",X,G,4},{"LX",L,X,4},{"XR",X,R,4},{"AB",A,B,8}};
+    Mission mine{.id="job",.map_id=g.map_id,.steps={{"P"},{"G"}}};
+    Mission other{.id="peer",.map_id=g.map_id,.steps={{"R"}}};
+    std::vector<Mission*> active{&mine,&other};
+    std::vector<TrafficOccupant> fleet{{"idle",g.map_id,"P",true,false,0.3},
+                                       {"lead",g.map_id,"L",false,true,0.3}};
+    std::map<std::string,ProtectedRoute> held{{"lead",{"lead","peer/0/s0",g.map_id,2,{L,X,R},{3,4},0,true}}};
+    std::vector<TransitPassage> passages{{"lead",3},{"lead",4}};
+    DetourObservation motion{.fresh=true,.moving_order=DetourOrder{2,1},.confirmed_exit_edges=2};
+    std::vector<ParkingContinuation> exits;
+    bool available = true;
+    const auto plan = [&](bool may_wait = true) {
+        routing::Router router(g,1.);
+        GrantWindow window(g,1.);
+        const auto goals = work_point::remaining_arrival_nodes(g,active,"idle");
+        const work_point::OnSiteWait wait{active,passages,[&](const auto&) { return motion; }};
+        return work_point::follow_up_route(mine,g,router,window,P,"idle",{fleet,held,goals,exits},
+            [&](auto v) { return v == P && available; }, may_wait ? &wait : nullptr);
+    };
+    SECTION("same decision for a queued job and before AddMission") {
+        CHECK_FALSE(plan(false)); // При обгоне нужен немедленный выезд.
+        const auto route = plan();
+        REQUIRE(route);
+        CHECK(route->nodes == std::vector{P,X,G});
+        mine.robot_id = "idle";
+        mine.state = "ASSIGNED";
+        CHECK(plan());
+        const auto saved = held.at("lead");
+        CHECK(saved.reached == 0);
+        CHECK(saved.nodes == std::vector{L,X,R});
+        CHECK(fleet.back().node == "L");
+        motion.moving_order.reset();
+        CHECK_FALSE(plan());
+    }
+    SECTION("no matching State") { motion={}; CHECK_FALSE(plan()); }
+    SECTION("stale moving State") { motion.fresh=false; CHECK_FALSE(plan()); }
+    SECTION("stopped or paused peer") { motion.moving_order.reset(); CHECK_FALSE(plan()); }
+    SECTION("another map revision") { motion.moving_order->map_version++; CHECK_FALSE(plan()); }
+    SECTION("only the entry is confirmed") { motion.confirmed_exit_edges=1; CHECK_FALSE(plan()); }
+    SECTION("inconsistent confirmation") { motion.confirmed_exit_edges=3; CHECK_FALSE(plan()); }
+    SECTION("the base ends at the crossing") {
+        auto& lead=held.at("lead");
+        lead.nodes.pop_back(); lead.edges.pop_back(); passages.pop_back();
+        motion.confirmed_exit_edges=1;
+        CHECK_FALSE(plan());
+    }
+    SECTION("the stationary robot has a different task") { fleet[0].has_mission=true; CHECK_FALSE(plan()); }
+    SECTION("another claimant is queued") { other.steps={{"P"}}; CHECK_FALSE(plan()); }
+    SECTION("a station shares this arrival") { other.steps={{"alias"}}; CHECK_FALSE(plan()); }
+    SECTION("current route needs this point") { available=false; CHECK_FALSE(plan()); }
+    SECTION("peer will return through the waiting point") { passages.push_back({"lead",1}); CHECK_FALSE(plan()); }
+    SECTION("a nearby lane needs the footprint") {
+        fleet.push_back({"third",g.map_id,"A",false,true,0.3});
+        passages.push_back({"third",5});
+        CHECK_FALSE(plan());
+    }
+    SECTION("another vehicle is already parked beyond X") {
+        fleet.push_back({"third",g.map_id,"G",true,false,0.3});
+        CHECK_FALSE(plan());
+    }
+    SECTION("a pickup or handoff must not use this exception") {
+        mine.steps[1].actions.push_back({{"actionType","pick"}});
+        CHECK_FALSE(plan());
+    }
+    SECTION("a requested robot cannot be replaced") { mine.requested_robot_id="other"; CHECK_FALSE(plan()); }
+    SECTION("a through movement needs an unambiguous trace") { passages.clear(); CHECK_FALSE(plan()); }
+    SECTION("the first physical node is a junction") {
+        g.edges.push_back({"AP",A,P,4});
+        g.edges.push_back({"PB",P,B,4});
+        CHECK_FALSE(plan());
     }
 }

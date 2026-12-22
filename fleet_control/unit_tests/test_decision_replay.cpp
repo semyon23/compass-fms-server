@@ -12131,3 +12131,112 @@ TEST_CASE("B9 compares both merge orders and the independent approach on one sna
     CHECK(delayed.options[1].cost->finish == 30'529);
     CHECK(delayed.options[1].cost->wait == 20'072);
 }
+
+TEST_CASE("A new job can start at the completed visit before through traffic clears",
+          "[on-site-start][decision-replay][work-point]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_fork_followers.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    routing::Router router(graph, speed);
+    GrantWindow window(graph, speed);
+    const auto node = [&](const std::string& id) { return graph.node_index.at(id); };
+    const auto frames = json::parse(std::ifstream(dir / "v10_on_site.json"));
+    REQUIRE(frames.size() == 9);
+    const std::string us = "amr-02";
+    const auto start = node("n058");
+    const auto direct = router.route(start, graph.arrival_nodes(node("n068")));
+    REQUIRE(direct);
+    // Воспроизводим решение после закрытия №2. Для AMR 02 берём его
+    // конечный State вместо служебной поездки. Остальные роботы из кадра.
+    for (const auto& f : frames) {
+        CAPTURE(f.at("run"), f.at("line"), f.at("dt"));
+        const auto fleet = f.at("fleet").get<std::vector<TrafficOccupant>>();
+        auto bases = f.at("held").get<std::vector<ProtectedRoute>>();
+        std::map<std::string, ProtectedRoute> others;
+        std::vector<ParkingContinuation> exits;
+        std::vector<TransitPassage> passages;
+        TrafficPassages claims;
+        for (const auto& r : bases) {
+            others.emplace(r.robot, r);
+            for (auto v : std::span(r.nodes).subspan(r.reached))
+                claims.add(graph.map_id, graph.nodes[v].id, r.robot, TrafficPassages::Part::Retained);
+            for (auto e : std::span(r.edges).subspan(r.reached)) passages.push_back({r.robot, e});
+            auto prev = r.nodes.back();
+            for (const auto& target : f.at("claims").at(r.robot)) {
+                const auto v = node(target.get<std::string>());
+                claims.add(graph.map_id, graph.nodes[v].id, r.robot, TrafficPassages::Part::UnreleasedTail);
+                const auto edge = std::ranges::find_if(graph.edges, [&](const auto& e) {
+                    return e.from == prev && e.to == v;
+                });
+                REQUIRE(edge != graph.edges.end());
+                passages.push_back({r.robot, static_cast<std::uint32_t>(edge - graph.edges.begin())});
+                prev = v;
+            }
+            if (prev != r.nodes.back()) exits.push_back({r.nodes.back(), prev, false, r.robot});
+        }
+        const auto allowed = [&](auto v) { return claims.can_wait(graph.map_id, graph.nodes[v].id, us); };
+        const auto goals = f.at("goals").get<std::vector<std::string>>();
+        std::vector<std::uint32_t> stops;
+        for (const auto& v : goals) stops.push_back(node(v));
+        const work_point::DepartureTraffic scene{fleet, others, stops, exits};
+        Mission job{.id="next", .map_id=graph.map_id, .steps={{"n058"},{"n068"}}, .created_at_ms=10};
+        const work_point::Visit last{graph.map_id, "n058", 20};
+        std::vector<Mission*> active{&job};
+        REQUIRE(work_point::already_served(job, 0, &last, active));
+        const auto& state = f.at("six");
+        const auto before = state.at("at") == "n050";
+        const work_point::OnSiteWait wait{active, passages, [&](const auto& peer) {
+            REQUIRE(peer.robot == "amr-06");
+            REQUIRE(graph.nodes.at(peer.nodes.at(peer.reached)).id == state.at("at").get<std::string>());
+            REQUIRE(state.at("driving").get<bool>());
+            return DetourObservation{.fresh=state.at("age").get<Time>() <= DetourTiming::state_interval,
+                .moving_order=DetourOrder{graph.version, state.at("revision").get<std::uint32_t>()},
+                .confirmed_exit_edges=state.at("confirmed").get<std::size_t>()};
+        }};
+        const auto plan = [&](const work_point::OnSiteWait* policy) {
+            return work_point::follow_up_route(job, graph, router, window, start, us, scene, allowed, policy);
+        };
+        const auto saved = others;
+        CHECK(plan(nullptr).has_value() == !before);
+        if (before) {
+            const work_point::NearbyExit nearby{passages};
+            auto old = work_point::departure_with_traffic(graph, router, window, start, us, scene, {}, &nearby);
+            REQUIRE(old);
+            CHECK(old->nodes == std::vector{start, node("n070"), node("n069")});
+        }
+        const auto next = plan(&wait);
+        REQUIRE(next);
+        CHECK(next->nodes == direct->nodes);
+        CHECK(next->edges == direct->edges);
+        const AssignmentTraffic snapshot(graph, fleet, others);
+        const auto approach = snapshot.assess(router, us, start, graph.arrival_nodes(start), true);
+        REQUIRE(approach);
+        CHECK(approach->clear);
+        CHECK(approach->seconds == 0.0);
+        // Повторная проверка перед отправкой, когда номер робота уже известен.
+        job.state = "ASSIGNED";
+        job.robot_id = us;
+        std::erase(stops, start);
+        const auto rechecked = work_point::follow_up_route(job, graph, router, window, start, us,
+            {fleet, others, stops, exits}, allowed, &wait);
+        REQUIRE(rechecked);
+        CHECK(rechecked->edges == direct->edges);
+        REQUIRE(others == saved);
+        CHECK(fleet == f.at("fleet").get<std::vector<TrafficOccupant>>());
+
+        // На живом снимке до State выезд через n008 всё ещё запрещён.
+        ProtectedRoute path{us, "next/0/s1", graph.map_id, graph.version, next->nodes, next->edges};
+        bases.push_back({us, path.key, graph.map_id, graph.version, {start}, {}});
+        const auto gate = FixedRouteGate{}.plan_extension(graph, fleet, bases, path, allowed, nullptr,
+            nullptr, false, &window, true);
+        if (before) {
+            CHECK(gate.blocking_robot == "amr-06");
+            CHECK(gate.free_nodes == 2);
+            CHECK(gate.released_nodes <= 2);
+        } else {
+            CHECK(state.at("at") == "n040");
+            CHECK(gate.free_nodes >= 4);
+        }
+    }
+}
