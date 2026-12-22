@@ -321,12 +321,14 @@ private:
         // Проверенное место перед въездом. Само по себе не даёт разрешения ехать.
         std::optional<std::uint32_t> peer_stop{};
         std::optional<traffic::DepartureOrder> order{};
+        bool retained_order = false;
     };
     std::optional<GroupPassage> opposing_group(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
         const OpposingRequests& opposing, const traffic::TrafficPassages& passages,
         std::span<const traffic::TrafficOccupant> occupants,
         std::span<const traffic::ProtectedRoute> held, std::int64_t now,
+        const traffic::IssuedDepartures& issued,
         const routing::Route* detour = nullptr, std::size_t detour_clear = 0);
     std::optional<GroupPassage> early_passage(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,

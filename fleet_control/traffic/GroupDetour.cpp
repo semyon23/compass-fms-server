@@ -237,6 +237,109 @@ bool DepartureOrder::precedes(const ProtectedRoute& self, std::span<const ReadyP
     });
 }
 
+std::optional<DepartureOrder> DepartureOrder::following() const {
+    // У нового лидера должны остаться хотя бы две конкурирующие заявки.
+    if (sequence.size() < 4) return {};
+    auto next = *this;
+    next.sequence.erase(next.sequence.begin());
+    next.revision = 0; // Номер появится только после постановки следующей команды.
+    return next;
+}
+
+const DepartureOrder* IssuedDepartures::retain(
+    const GrantWindow& window, const DepartureGeometry& scene, std::span<const StoppedPassage> group,
+    PassageExit& proposal, std::span<const std::size_t> selected,
+    const std::function<bool(std::size_t, std::string_view)>& behind_leader) const {
+    if (orders.empty() || group.size() < 2 || group.size() > max_passage_group ||
+        proposal.member >= group.size() || !proposal.checked_edges[proposal.member] ||
+        !std::ranges::all_of(group, &StoppedPassage::ready)) return nullptr;
+
+    // После первой выдачи лидер вышел из списка заявок. Сопоставляем
+    // остальных по роботу, шагу и пути до выхода, независимо от порядка опроса.
+    const DepartureOrder* saved = nullptr;
+    std::array<std::size_t, max_passage_group> previous{};
+    for (const auto& [id, order] : orders) {
+        if (order.epoch != epoch || !order.revision || !order.checked_exits ||
+            order.sequence.size() != group.size() + 1) continue;
+        const auto leader = bases.find(id);
+        if (leader == bases.end() || !order.issued(leader->second)) continue;
+        std::array<std::size_t, max_passage_group> indices{};
+        std::size_t count = 0;
+        for (const auto& entry : std::span(order.sequence).subspan(1)) {
+            const auto base = bases.find(entry.robot);
+            const auto it = std::ranges::find(group, entry.robot, &StoppedPassage::robot);
+            if (base == bases.end() || it == group.end() || it->nodes.size() != it->edges.size() + 1) break;
+            const auto& b = base->second;
+            if (b.map != order.map || b.version != order.version || b.key != entry.key ||
+                b.reached != entry.anchor || b.edges.size() != entry.anchor ||
+                b.nodes.size() != entry.anchor + 1 || b.nodes.back() != it->nodes.front() ||
+                entry.edges.empty() || entry.edges.size() > it->edges.size() ||
+                !std::ranges::equal(entry.edges, it->edges.first(entry.edges.size()))) break;
+            const auto i = static_cast<std::size_t>(it - group.begin());
+            if (std::ranges::contains(std::span(indices).first(count), i)) break;
+            const auto n = proposal.checked_edges[i];
+            // Следующему нужен свободный выход сейчас. Более поздний
+            // участник может ещё ждать освобождения первой base.
+            if (n && n != entry.edges.size()) break;
+            if (!n && (!count || !behind_leader || !behind_leader(i, id))) break;
+            indices[count++] = i;
+        }
+        if (count != group.size()) continue;
+        if (saved) return nullptr; // Две разные очереди требуют нового расчёта.
+        saved = &order;
+        previous = indices;
+    }
+    if (!saved) return nullptr;
+    const auto next = previous.front();
+    for (std::size_t i = 0; i < group.size(); ++i)
+        if (proposal.checked_edges[i] && group[i].rank.score > group[next].rank.score) return nullptr;
+
+    // Сравниваем оба порядка только на общих проверенных выездах.
+    // Прогноз подъезда к занятому ребру сам по себе очередь не меняет.
+    if (proposal.member != next) {
+        std::array<StoppedPassage, max_passage_group> paths{};
+        std::array<std::size_t, max_passage_group> old{}, fresh{}, index{};
+        std::size_t count = 0;
+        for (auto i : std::span(previous).first(group.size())) {
+            const auto n = proposal.checked_edges[i];
+            if (!n) continue;
+            paths[count] = group[i];
+            paths[count].nodes = group[i].nodes.first(n + 1);
+            paths[count].edges = group[i].edges.first(n);
+            index[i] = count;
+            old[count] = count;
+            ++count;
+        }
+        const auto schedule = departure_schedule(window, scene, std::span(paths).first(count));
+        if (!schedule) return nullptr;
+        if (selected.empty()) {
+            // Нет прогноза по одному из соседей. Сравним только смену первого.
+            fresh = old;
+            const auto first = fresh.begin() + index[proposal.member];
+            std::rotate(fresh.begin(), first, first + 1);
+        } else {
+            std::size_t size = 0;
+            for (auto i : selected) {
+                if (i >= group.size()) return nullptr;
+                if (!proposal.checked_edges[i]) continue;
+                if (std::ranges::contains(std::span(fresh).first(size), index[i])) return nullptr;
+                fresh[size++] = index[i];
+            }
+            if (size != count) return nullptr;
+        }
+        const auto cost = [&](const auto& order) {
+            const auto [finish, wait] = (*schedule)(std::span(order).first(count));
+            return GroupTurn::Cost{finish, wait};
+        };
+        const auto before = cost(old);
+        if (before.finish == kForever || cost(fresh).beats(before)) return nullptr;
+    }
+    proposal.member = next;
+    proposal.edges = proposal.checked_edges[next];
+    proposal.shared = group[next].shared;
+    return saved;
+}
+
 std::optional<GroupTurn> group_detour(
     const GrantWindow& window, const ReadyPassage& self, const routing::Route& via,
     std::size_t grant, const ProtectedRoute& leader, const DetourObservation& motion,

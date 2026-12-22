@@ -3,6 +3,11 @@
 #include "traffic/FixedRouteGate.hpp"
 #include "traffic/GrantWait.hpp"
 
+#include <functional>
+#include <map>
+#include <span>
+#include <string_view>
+
 namespace traffic {
 
 struct ReadyPassage {
@@ -25,8 +30,25 @@ struct DepartureOrder {
     std::string map;
     std::uint32_t version{}, revision{};
     std::uint64_t epoch{};
+    bool checked_exits = false; // При выборе лидера проверили выход каждого участника.
     bool issued(const ProtectedRoute& leader) const;
+    std::optional<DepartureOrder> following() const;
     bool precedes(const ProtectedRoute& self, std::span<const ReadyPassage> peers) const;
+};
+
+struct StoppedPassage;
+struct PassageExit;
+struct DepartureGeometry;
+
+// Сохранённая очередь помогает выбрать следующий уже проверенный выезд.
+// Она не продлевает base и не заменяет проверку резервов.
+struct IssuedDepartures {
+    const std::map<std::string, DepartureOrder>& orders;
+    const std::map<std::string, ProtectedRoute>& bases;
+    std::uint64_t epoch;
+    const DepartureOrder* retain(const GrantWindow&, const DepartureGeometry&,
+        std::span<const StoppedPassage>, PassageExit&, std::span<const std::size_t> selected,
+        const std::function<bool(std::size_t, std::string_view)>& behind_leader) const;
 };
 
 // Пустая очередь означает, что больше никто не ждёт. Нет значения — оценка недоступна.

@@ -3431,7 +3431,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const auto choose_group = [&](const routing::Route* detour = nullptr, std::size_t clear = 0) {
                     if (!passages) passages.emplace(traffic_passages(active));
                     return opposing_group(*graph, *timed, candidate, opposing, *passages, occupants, held, now,
-                                          detour, clear);
+                                          {departure_orders, traffic_routes_, mission_stream_epoch_}, detour, clear);
                 };
                 const auto choose_detour_group = [&](const traffic::GateResult& choice) -> std::optional<GroupPassage> {
                     if (!choice.detour || !choice.granted || choice.released_nodes <= old_size) return std::nullopt;
@@ -4007,6 +4007,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     if (group) f["group_stop"] = {{"first", group->first}, {"edge_limit", group->edge_limit},
                                                    {"lead_robot", group->lead_robot}, {"clearance", group_exit}};
                     if (group && group->contested_edge) f["group_stop"]["contested_edge"] = *group->contested_edge;
+                    if (group && group->retained_order) f["group_stop"]["retained_order"] = true;
                     // В кадре различаем рассчитанную очередь и запись после фактической выдачи.
                     if (group && group->order)
                         for (const auto& e : group->order->sequence) f["planned_order"].push_back(e.key);
@@ -4438,6 +4439,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     shared = early->shared;
                     if (agreed) {
                         auto& leader = group->order->sequence.front();
+                        // У съезда другая геометрия. Для него пересчитаем порядок заново.
+                        group->order->checked_exits = false;
                         leader.edges.assign(next_edges.begin(), next_edges.begin() + grant_edges);
                     }
                 }

@@ -815,3 +815,55 @@ TEST_CASE("A live merge applies a choice only to the same eligible pair and prop
         CHECK(choose().empty());
     }
 }
+
+TEST_CASE("A terminal exit needs admission even when the road is free",
+          "[opposing-order][group-passage]") {
+    // Конечные P и Q лежат за полосой X–Y. Для остановки на них
+    // требуется отдельный допуск. Свободных промежуточных выездов нет.
+    Graph graph{.map_id = "lane"};
+    graph.nodes = {{"A", -2, 0}, {"X", 0, 0}, {"Y", 3, 0}, {"P", 5, 0},
+                   {"B", 3, 2}, {"Q", 0, 2}};
+    graph.edges = {{"AX", 0, 1, 2}, {"XY", 1, 2, 3}, {"YP", 2, 3, 2},
+                   {"BY", 4, 2, 2}, {"YX", 2, 1, 3}, {"XQ", 1, 5, 2}};
+    const GrantWindow window(graph, 1.0);
+    const std::array<TrafficOccupant, 2> fleet{{
+        {"alpha","lane","A",true,true,0.2}, {"beta","lane","B",true,true,0.2}}};
+    constexpr std::array a{0U, 1U, 2U, 3U}, b{4U, 2U, 1U, 5U};
+    constexpr std::array ea{0U, 1U, 2U}, eb{3U, 4U, 5U};
+    const GrantWindow::PassageEdges lane{0b10};
+    std::array group{
+        StoppedPassage{a, {1, 400}, lane, true, false, ea, 1, true, "alpha"},
+        StoppedPassage{b, {1, 300}, lane, true, false, eb, 1, true, "beta"}};
+    std::array<PassageTiming, 2> timing{{
+        {2'000, 5'000, group[0].rank, false}, {2'000, 5'000, group[1].rank, false}}};
+    std::vector<std::size_t> order{9};
+    const auto pick = [&] {
+        return plan_opposing_passage(window, timing, group, [](auto, auto) { return true; },
+            {}, DepartureGeometry{graph, fleet}, {}, &order);
+    };
+    CHECK_FALSE(pick()); // Запасной выбор не обходит отказ обеих станций.
+    CHECK(order.empty());
+    timing[1].can_go_first = true;
+    const auto single = pick();
+    REQUIRE(single);
+    CHECK(single->member == 1);
+    CHECK(order.empty());
+    timing[0].can_go_first = true;
+    const auto both = pick();
+    REQUIRE(both);
+    CHECK(both->member == 0);
+    CHECK(order == std::vector<std::size_t>{0, 1});
+    // Другая задача старше по баллу. Сравнение времени не меняет приоритет.
+    timing[1].rank.score = 2;
+    const auto priority = pick();
+    REQUIRE(priority);
+    CHECK(priority->member == 1);
+    CHECK(order.empty());
+    // Граница обзора внутри маршрута не является конечной точкой.
+    timing[0].can_go_first = timing[1].can_go_first = false;
+    group[0].ends_step = false;
+    const auto approach = pick();
+    REQUIRE(approach);
+    CHECK(approach->member == 0);
+    CHECK(approach->edges == 3);
+}

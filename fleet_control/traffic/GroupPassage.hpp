@@ -227,6 +227,8 @@ struct PassageExit {
     std::size_t member;
     std::size_t edges;
     GrantWindow::PassageEdges shared{};
+    // Длина проверенного пути каждого участника. Ноль оставляем для прогноза.
+    std::array<std::size_t, max_passage_group> checked_edges{};
 };
 
 struct OpposingApproachWindow {
@@ -420,7 +422,7 @@ inline std::optional<std::size_t> first_checked_departure(
     for (std::size_t i = 0; i < bids.size(); ++i) {
         if (!bids[i].can_go_first) continue;
         const auto& a = stopped[i];
-        // Не вытесняем подъезжающего, конечную выдачу или старшую заявку.
+        // Сравниваем только проверенные выезды с одинаковым баллом.
         if (!exits[i] || exits[i] > a.edges.size() || a.nodes.size() != a.edges.size() + 1 ||
             (count && ready[0].rank.score != bids[i].rank.score)) return {};
         member[count] = i;
@@ -450,7 +452,10 @@ inline std::optional<std::size_t> first_checked_departure(
             if (first) return member[*first];
         }
     }
-    const auto first = rank_passage_orders(std::span(ready).first(checked), *schedule);
+    // Если все готовы, индексы совпадают с исходной группой. Не сохраняем
+    // усечённый порядок, когда не смогли учесть одного из соседей.
+    const auto first = rank_passage_orders(std::span(ready).first(checked), *schedule,
+        checked == bids.size() ? selected : nullptr);
     if (!first) return {};
     return member[*first];
 }
@@ -523,15 +528,20 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
     std::array<std::size_t, max_passage_group> exits{};
     auto bids = std::span(scores).first(timings.size());
     std::ranges::copy(timings, bids.begin());
+    const auto admitted = [&](std::size_t i, std::size_t end) {
+        const auto& path = stopped[i];
+        // Допуск к цели включает очередь станции и проверку парковки.
+        // Отказ у цели не запрещает более раннюю остановку за общей полосой.
+        if (path.ends_step && end == path.edges.size() && !timings[i].can_go_first) return false;
+        return can_stop(i, end);
+    };
     for (std::size_t i = 0; i < bids.size(); ++i) {
         const auto& member = stopped[i];
         if (!member.ready || member.checked_exit_after_lookahead || member.edges.empty()) continue;
         const auto count = member.edges.size();
         if (member.nodes.size() != count + 1 || member.first_common >= count) return std::nullopt;
-        const auto exit = window.shared_exit(member.nodes, count, member.shared, [&](auto end) {
-            // У конечной точки есть собственный допуск и проверка парковки.
-            return (end < count || !member.ends_step) && can_stop(i, end);
-        });
+        const auto exit = window.shared_exit(member.nodes, count, member.shared,
+            [&](auto end) { return admitted(i, end); });
         if (!exit || exit <= member.first_common) continue;
         const auto crossing = member.edges.subspan(member.first_common, exit - member.first_common);
         bids[i].crossing = window.remaining_time(crossing, {0, 1.0});
@@ -543,11 +553,11 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
     auto first = scene ? first_checked_departure(window, *scene, bids, stopped,
         std::span(exits).first(bids.size()), estimate, selected) : std::nullopt;
     if (!first) first = bids.size() == 2 ? first_stopped_pair(bids.first<2>()) : first_passage(bids);
-    if (!first) return first_stopped_exit(window, stopped, can_stop);
+    if (!first) return first_stopped_exit(window, stopped, admitted);
 
     const auto& leader = stopped[*first];
     // Выдаём ровно тот выход, по которому сравнивали время проезда.
-    if (exits[*first]) return PassageExit{*first, exits[*first], leader.shared};
+    if (exits[*first]) return PassageExit{*first, exits[*first], leader.shared, exits};
     const auto edges = leader.nodes.size() - 1;
     // У такого кандидата узлы уже обрезаны по проверенному выходу.
     // Сохраняем защиту общей полосы для следующего прохода планировщика.
@@ -555,7 +565,7 @@ inline std::optional<PassageExit> plan_opposing_passage(const GrantWindow& windo
     if (leader.ready) {
         // Сохраняем встречную полосу и ближайшую безопасную остановку, даже если свободен весь путь.
         const auto exit = window.shared_exit(leader.nodes, edges, leader.shared,
-            [&](auto at) { return can_stop(*first, at); });
+            [&](auto at) { return admitted(*first, at); });
         if (exit) return PassageExit{*first, exit, leader.shared};
     }
     return PassageExit{*first, edges};
