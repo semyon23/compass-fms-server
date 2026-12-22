@@ -34,10 +34,14 @@ public:
     // Что-то изменилось: новая миссия, робот освободился, карта сохранена.
     // Сигнал лежит в канале, пока цикл его не заберёт: много событий подряд — один проход
     void wake();
+    bool waiting_for_arrival(const std::string& robot) const;
 
 
 private:
     using Clock = std::chrono::steady_clock;
+    std::optional<Clock::time_point> arrival_deadline(const Mission& job, const Graph& graph,
+        routing::Router& router, double approach, const MissionRunner::Finishing* peer,
+        const std::unordered_set<std::string>& requested);
     std::optional<Clock::time_point> assign();
     asio::awaitable<void> loop();
 
@@ -57,6 +61,7 @@ private:
     // Сохраняем старшинство между пробуждениями очереди.
     assignment::ReadyTurns turns_;
     assignment::StartBatches batches_;
+    std::unordered_map<std::string, assignment::ArrivalWait> arrivals_; // ID заявки → один срок
     bool stopped_ = false;
 };
 #endif //FLEETMANAGERSYSTEM_MISSIONASSIGNER_HPP

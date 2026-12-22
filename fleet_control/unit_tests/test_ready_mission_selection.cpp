@@ -878,3 +878,114 @@ TEST_CASE("Batch matching agrees with all permutations on sparse directed costs"
         }
     }
 }
+
+TEST_CASE("Only a confirmed local finish with a real time advantage can delay a remote approach",
+          "[arrival-wait][ready-missions]") {
+    using namespace std::chrono;
+    using namespace assignment;
+    namespace v = fms::v1;
+    Graph g;
+    g.map_id = "warehouse";
+    g.version = 2;
+    g.nodes = {{"A"}, {"B"}, {"C"}, {"D"}};
+    g.node_index = {{"A", 0}, {"B", 1}, {"C", 2}, {"D", 3}};
+    g.edges = {{"AB", 0, 1, 5}, {"BC", 1, 2, 20}};
+    routing::Router router(g, 1);
+    auto m = job("new", "B", 0);
+    m.steps.push_back({"C"});
+    Start incoming{"robot", 1, 5};
+    v::RobotStatus s;
+    s.set_connection(v::CONNECTION_STATE_ONLINE);
+    s.set_operating_mode(v::OPERATING_MODE_AUTOMATIC);
+    s.mutable_safety()->set_emergency_stop(v::EMERGENCY_STOP_NONE);
+    s.set_robot_id("robot");
+    s.set_mission_id("previous");
+    s.set_localized(true);
+    s.set_driving(true);
+    s.mutable_pose()->set_map_id(g.map_id);
+    s.set_last_node_id("A");
+    s.mutable_observed_order()->set_order_id("previous-s0");
+    s.mutable_observed_order()->set_update_id(4);
+
+    const auto t = ReadyPairClock::time_point{};
+    auto drive = 24.;
+    const auto start = [&] { return ArrivalWait::begin(g, router, m, incoming, s, drive, t); };
+    auto hold = start();
+    REQUIRE(hold);
+    REQUIRE(hold->deadline == t + 8s);
+    const auto review = [&](auto dt, bool confirmed = true) {
+        return hold->review(g, s, confirmed, drive, t + dt);
+    };
+    SECTION("same State cannot reset the original time limit") {
+        CHECK(review(1s) == t + 8s);
+        CHECK(review(7999ms) == t + 8s);
+        CHECK_FALSE(review(8s));
+    }
+    SECTION("the two streams can arrive in either order") {
+        CHECK(review(2s, false) == t + 2500ms);
+        CHECK(review(2350ms, false) == t + 2500ms);
+        CHECK(review(2400ms) == t + 8s);
+        CHECK(review(7800ms, false) == t + 8s);
+        CHECK_FALSE(review(8s, false));
+    }
+    SECTION("a timer wake sees progress even if it did not wake the queue itself") {
+        CHECK(review(2s, false) == t + 2500ms);
+        // MoveProgress догнал State. Следующий вызов произошёл по таймеру.
+        CHECK(review(2501ms) == t + 8s);
+        CHECK_FALSE(review(8s));
+    }
+    SECTION("a stopped robot cannot keep a job by repeating the same State") {
+        s.set_driving(false);
+        CHECK_FALSE(start());
+        CHECK(review(1s, false) == t + 1500ms);
+        CHECK(review(1400ms, false) == t + 1500ms);
+        CHECK_FALSE(review(1500ms, false));
+        s.set_driving(true);
+        CHECK_FALSE(review(1501ms));
+    }
+    SECTION("another available robot can get there sooner") {
+        drive = 3;
+        CHECK_FALSE(review(4s));
+    }
+    SECTION("an error or pause needs no synchronization delay") {
+        SECTION("paused") { s.set_paused(true); }
+        SECTION("lost connection") { s.set_connection(v::CONNECTION_STATE_OFFLINE); }
+        SECTION("safety field") { s.mutable_safety()->set_field_violation(true); }
+        SECTION("error") { s.add_errors(); }
+        SECTION("not localized") { s.set_localized(false); }
+        SECTION("map switch") { s.mutable_pose()->set_map_id("other"); }
+        SECTION("new map version") { ++g.version; }
+        SECTION("different owner") { s.set_robot_id("other"); }
+        SECTION("different order") { s.mutable_observed_order()->set_order_id("other-s0"); }
+        SECTION("new revision") { s.mutable_observed_order()->set_update_id(5); }
+        SECTION("manual mode") { s.set_operating_mode(v::OPERATING_MODE_MANUAL); }
+        CHECK_FALSE(review(200ms, false));
+    }
+    SECTION("reject waiting before a job becomes eligible") {
+        SECTION("manual assignment") { m.requested_robot_id = "robot"; }
+        SECTION("urgent") { m.priority = 2; }
+        SECTION("service") { m.yield_from = "A"; }
+        SECTION("single step") { m.steps.pop_back(); }
+        SECTION("action") { m.steps.back().actions.push_back({{"actionType", "pick"}}); }
+        SECTION("dependency") { m.steps.front().after_drop_mission_id = "other"; }
+        SECTION("no departure") { m.steps.back().node_id = "B"; }
+        SECTION("unreachable departure") { m.steps.back().node_id = "D"; }
+        SECTION("different map") { m.map_id = "another"; }
+        SECTION("two approaches") { g.nodes[1].station = true; g.nodes[1].interaction_nodes = {1, 2}; }
+        SECTION("different target") { incoming.node = 2; }
+        SECTION("no progress") { incoming.edge_seconds = 0; }
+        SECTION("no finite time") { incoming.edge_seconds = std::numeric_limits<double>::infinity(); }
+        SECTION("no saving") { drive = 8; }
+        SECTION("unknown driving time") { drive = std::numeric_limits<double>::quiet_NaN(); }
+        SECTION("exceeds window") { incoming.edge_seconds = 12.001; }
+        CHECK_FALSE(start());
+    }
+    SECTION("at most 15 s including the margin") {
+        incoming.edge_seconds = 12;
+        auto last = start();
+        REQUIRE(last);
+        CHECK(last->deadline == t + 15s);
+    }
+    CHECK(m.robot_id.empty());
+    CHECK(m.state == "QUEUED");
+}

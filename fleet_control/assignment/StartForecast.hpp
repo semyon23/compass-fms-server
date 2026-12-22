@@ -6,6 +6,28 @@
 
 namespace assignment {
 
+// Прогноз не резервирует робота. Заявка остаётся в QUEUED до обычного
+// назначения свободному роботу с повторной проверкой выезда.
+struct ArrivalWait {
+    using Time = ReadyPairClock::time_point;
+    std::string robot, order;
+    std::uint32_t revision, version;
+    Time deadline;
+    std::optional<Time> sync_until{};
+
+    static bool eligible(const Mission& job) {
+        return job.priority <= 1 && job.steps.size() >= 2 && comparable_move(job);
+    }
+
+    // Входящий робот уже прошёл проверку finishing_moves().
+    static std::optional<ArrivalWait> begin(const Graph& graph, routing::Router& router,
+        const Mission& job, const Start& incoming, const fms::v1::RobotStatus& state,
+        double approach_seconds, Time now);
+
+    std::optional<Time> review(const Graph& graph, const fms::v1::RobotStatus& state,
+        bool confirmed, double approach_seconds, Time now);
+};
+
 // Первая заявка уезжает сразу. Срок для следующих заявок отсчитываем
 // один раз от её назначения. Новый State не продлевает срок.
 class StartBatches {

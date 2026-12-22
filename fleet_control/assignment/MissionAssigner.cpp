@@ -69,10 +69,37 @@ void MissionAssigner::wake() {
     wakeup_.try_send(boost::system::error_code{});
 }
 
+bool MissionAssigner::waiting_for_arrival(const std::string& robot) const {
+    return std::ranges::any_of(arrivals_, [&](const auto& item) { return item.second.robot == robot; });
+}
+
+auto MissionAssigner::arrival_deadline(const Mission& job, const Graph& graph, routing::Router& router,
+    double approach, const MissionRunner::Finishing* peer,
+    const std::unordered_set<std::string>& requested) -> std::optional<Clock::time_point> {
+    auto wait = arrivals_.find(job.id);
+    if (wait == arrivals_.end() && (!peer || waiting_for_arrival(peer->robot_id))) return {};
+    const auto& id = wait == arrivals_.end() ? peer->robot_id : wait->second.robot;
+    const auto* state = availability_.live_status(id);
+    if (!state || requested.contains(id) || !availability_.charge_allows_work(*state)) return {};
+
+    const auto now = Clock::now();
+    if (wait == arrivals_.end()) {
+        auto hold = assignment::ArrivalWait::begin(graph, router, job,
+            {id, peer->end_node, peer->edge_seconds}, *state, approach, now);
+        if (!hold) return {};
+        spdlog::info("[assigner] arrival wait for {} robot={} node={} remaining_s={:.3f} approach_s={:.3f} budget_ms={}",
+            job.id, id, graph.nodes[peer->end_node].id, peer->edge_seconds, approach,
+            std::chrono::duration_cast<std::chrono::milliseconds>(hold->deadline - now).count());
+        wait = arrivals_.emplace(job.id, std::move(*hold)).first;
+    }
+    return wait->second.review(graph, *state, peer && peer->robot_id == id, approach, now);
+}
+
 asio::awaitable<void> MissionAssigner::loop() {
-    std::optional<Clock::time_point> pair_deadline;
+    std::optional<Clock::time_point> deadline;
     while (!stopped_) {
-        timer_.expires_at(pair_deadline.value_or(Clock::now() + kSafetyPeriod));
+        const auto safety = Clock::now() + kSafetyPeriod;
+        timer_.expires_at(std::min(deadline.value_or(safety), safety));
         // Событие может собрать пару раньше срока, а страховочный проход остаётся.
         co_await (wakeup_.async_receive(asio::as_tuple(asio::use_awaitable)) ||
                   timer_.async_wait(asio::as_tuple(asio::use_awaitable)));
@@ -83,7 +110,7 @@ asio::awaitable<void> MissionAssigner::loop() {
             }
         }
         if (!stopped_) {
-            pair_deadline = assign();
+            deadline = assign();
         }
     }
 }
@@ -95,6 +122,10 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
         return std::nullopt;
     }
     turns_.refresh([this](const auto& id) { return missions_.find(id); });
+    std::erase_if(arrivals_, [&](const auto& entry) {
+        const auto* job = missions_.find(entry.first);
+        return !job || job->state != "QUEUED";
+    });
     auto queue = missions_.queue();
 
     const auto now = Clock::now();
@@ -142,8 +173,20 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
         bool require_exit = false;
     };
 
+    // Один прогноз на карту на проход. Явные назначения и служебные
+    // переезды исключают робота из прогноза для автоматической заявки.
+    std::unordered_set<std::string> requested;
+    for (const auto* job : queue)
+        if (!job->requested_robot_id.empty()) requested.insert(job->requested_robot_id);
+    using Incoming = std::unordered_map<std::uint32_t, MissionRunner::Finishing>;
+    std::unordered_map<std::string, Incoming> finishing;
     std::map<std::string, traffic::AssignmentTraffic> traffic_by_map;
     const auto assign_idle = [&](Mission& mission, Candidate candidate, const Graph& graph) {
+        if (auto wait = arrivals_.find(mission.id); wait != arrivals_.end()) {
+            spdlog::info("[assigner] arrival wait ended for {} expected={} selected={}",
+                         mission.id, wait->second.robot, free[candidate.robot_index].robot_id);
+            arrivals_.erase(wait);
+        }
         // Первый робот начинает сразу. Ждать группу имеет смысл, только
         // если после этого назначения останется выбор исполнителей.
         if (!scoped && free.size() >= 3 && candidate.clear && candidate.route &&
@@ -395,12 +438,8 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
                 std::vector<MissionRunner::Finishing> forecast;
                 if (robots.size() == 1) {
                     forecast = runner_.finishing_moves(*graph, router);
-                    auto unavailable = leaving;
-                    for (const auto* m : queue)
-                        if (!m->requested_robot_id.empty()) unavailable.insert(m->requested_robot_id);
-                    unavailable.insert(here.robot_id);
                     std::erase_if(forecast, [&](const auto& peer) {
-                        return unavailable.contains(peer.robot_id);
+                        return peer.robot_id == here.robot_id || requested.contains(peer.robot_id);
                     });
                 }
                 std::size_t count = 2;
@@ -508,6 +547,26 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
         auto [offset, candidate, counted_overtake] =
             assignment::select_ready_mission(remaining, turns_, evaluate);
         if (!candidate) continue;
+
+        // Второй робот не нужен, если заявка может начаться на месте.
+        // Решение откладываем только для этой заявки. Группу и пары не меняем.
+        if (!scoped && !offset && !candidate->clear && candidate->route &&
+            !candidate->route->edges.empty() && !turns_.protected_job(oldest) &&
+            assignment::ArrivalWait::eligible(oldest)) {
+            const auto target = candidate->route->nodes.back();
+            auto [entry, fresh] = finishing.try_emplace(oldest.map_id);
+            if (fresh) {
+                for (auto& peer : runner_.finishing_moves(*graph, router))
+                    entry->second.emplace(peer.end_node, std::move(peer));
+            }
+            const auto& peers = entry->second;
+            const auto peer = peers.find(target);
+            if (auto until = arrival_deadline(oldest, *graph, router, candidate->nominal_seconds,
+                    peer == peers.end() ? nullptr : &peer->second, requested)) {
+                next_deadline = next_deadline ? std::min(*next_deadline, *until) : *until;
+                continue;
+            }
+        }
 
         if (offset > 0) {
             const auto selected = cursor + static_cast<std::ptrdiff_t>(offset);

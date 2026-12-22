@@ -1,4 +1,6 @@
 #include "StartForecast.hpp"
+#include "fms_types.pb.h"
+#include "traffic/GroupPassage.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -43,6 +45,66 @@ std::size_t before_merge(const routing::Route& lead, const routing::Route& next)
     return j;
 }
 } // namespace
+
+std::optional<ArrivalWait> ArrivalWait::begin(const Graph& graph, routing::Router& router,
+    const Mission& job, const Start& incoming, const fms::v1::RobotStatus& state,
+    double approach_seconds, Time now) {
+    using namespace std::chrono;
+    if (!eligible(job) || job.map_id != graph.map_id || incoming.robot != state.robot_id() ||
+        !state.driving() || state.observed_order().idle() || state.observed_order().order_id().empty()) return {};
+
+    // Считаем текущее ребро целиком. Время нужно только для сравнения.
+    // В ожидание включаем запас на завершение и закрытие прежнего заказа.
+    constexpr auto max_wait = seconds(15);
+    if (!std::isfinite(incoming.edge_seconds) || incoming.edge_seconds <= 0 ||
+        incoming.edge_seconds > max_wait.count() || !std::isfinite(approach_seconds)) return {};
+    const auto budget = ceil<milliseconds>(duration<double>(incoming.edge_seconds)) +
+                        milliseconds(traffic::passage_margin);
+    if (budget > max_wait || duration<double>(approach_seconds) <= budget) return {};
+
+    // Для станции с несколькими въездами совпадения имени недостаточно.
+    const auto first = graph.find_node(job.steps.front().node_id);
+    const auto next = graph.find_node(job.steps[1].node_id);
+    if (!first || !next) return {};
+    const auto targets = graph.arrival_nodes(*first);
+    if (targets.size() != 1 || targets.front() != incoming.node) return {};
+    const auto exit = router.route(incoming.node, graph.arrival_nodes(*next));
+    if (!exit || exit->edges.empty()) return {};
+    const auto& order = state.observed_order();
+    return ArrivalWait{incoming.robot, order.order_id(), order.update_id(), graph.version, now + budget};
+}
+
+std::optional<ArrivalWait::Time> ArrivalWait::review(const Graph& graph,
+    const fms::v1::RobotStatus& state, bool confirmed, double approach_seconds, Time now) {
+    using namespace std::chrono;
+    // Обновление State не открывает новое окно. Если освободился более
+    // близкий робот, сравниваем его путь с остатком первоначального срока.
+    const auto& current = state.observed_order();
+    if (now >= deadline || !std::isfinite(approach_seconds) ||
+        duration<double>(approach_seconds) <= deadline - now ||
+        state.robot_id() != robot || graph.version != version || current.order_id() != order ||
+        current.update_id() != revision || !state.localized() || state.pose().map_id() != graph.map_id ||
+        state.connection() != fms::v1::CONNECTION_STATE_ONLINE || state.paused() || !state.errors().empty() ||
+        (state.operating_mode() != fms::v1::OPERATING_MODE_AUTOMATIC &&
+         state.operating_mode() != fms::v1::OPERATING_MODE_SEMIAUTOMATIC) ||
+        state.safety().field_violation() || state.safety().emergency_stop() != fms::v1::EMERGENCY_STOP_NONE)
+        return {};
+
+    // MoveProgress мог догнать State без отдельного пробуждения очереди.
+    // Даже при вызове по таймеру сначала проверяем актуальное движение.
+    if (confirmed && state.driving()) {
+        sync_until.reset();
+        return deadline;
+    }
+    // Перед финишем driving=false может прийти раньше последнего узла.
+    // Повторная остановка без подтверждения не продлевает ожидание.
+    if (!sync_until) sync_until = std::min(deadline, now + milliseconds(500));
+    if (now >= *sync_until) {
+        deadline = *sync_until;
+        return {};
+    }
+    return sync_until;
+}
 
 void StartBatches::expire(Time now) {
     std::erase_if(starts_, [&](const auto& entry) { return entry.second.deadline <= now; });

@@ -12459,3 +12459,139 @@ TEST_CASE("B10 and B11 compare the first available group and the later start at 
         CHECK_FALSE(batches.until(last, t + milliseconds(assigned[10]), 1, 1));
     }
 }
+
+TEST_CASE("B12 and B13 keep the n067 job queued until the confirmed local finish",
+          "[arrival-wait][decision-replay]") {
+    using namespace assignment;
+    using namespace std::chrono;
+    namespace v = fms::v1;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_fork_followers.json")).at("map");
+    const auto graph = read_map(map);
+    const auto speed = map.at("speed").get<double>();
+    routing::Router router(graph, speed);
+    GrantWindow window(graph, speed);
+    const auto frames = json::parse(std::ifstream(dir / "v10_arrival_assignment.json"));
+    REQUIRE(frames.size() == 2);
+    const auto node = [&](const std::string& id) { return graph.node_index.at(id); };
+    const auto point = [&](std::int64_t ms) { return ArrivalWait::Time{} + milliseconds(ms); };
+    for (const auto& f : frames) {
+        CAPTURE(f.at("run"), f.at("assignLine"), f.at("frame"), f.at("exitFrame"));
+        const auto batch = f.at("batch").get<std::string>();
+        const auto local = f.at("local").get<std::string>();
+        const auto remote = f.at("remote").get<std::string>();
+        const auto choice = f.at("choice").get<std::int64_t>();
+        const auto finish = f.at("finished").get<std::int64_t>();
+        Mission trip{.id=batch+"-3", .map_id=graph.map_id, .robot_id=local,
+                     .state="RUNNING", .current_step=1};
+        Mission job{.id=batch+"-9", .map_id=graph.map_id};
+        for (const auto& t : f.at("prior")) trip.steps.push_back({t.get<std::string>()});
+        for (const auto& t : f.at("targets")) job.steps.push_back({t.get<std::string>()});
+        const auto goal = node(job.steps.at(0).node_id);
+        REQUIRE(graph.nodes.at(goal).id == "n067");
+
+        // Ближайший снимок после назначения. Убираем только выданный старт №9.
+        // Остальные резервы берём из control, подтверждения — из MQTT.
+        const auto fleet = f.at("fleet").get<std::vector<TrafficOccupant>>();
+        std::map<std::string, ProtectedRoute> held;
+        for (const auto& b : f.at("held").get<std::vector<ProtectedRoute>>()) held.emplace(b.robot, b);
+        const auto saved = held;
+        const auto start = std::ranges::find(fleet, remote, &TrafficOccupant::robot);
+        REQUIRE(start != fleet.end());
+        REQUIRE(start->stationary);
+        REQUIRE_FALSE(start->has_mission);
+        const AssignmentTraffic snapshot(graph, fleet, held);
+        const auto path = snapshot.assess(router, remote, node(start->node), graph.arrival_nodes(goal));
+        REQUIRE(path);
+        REQUIRE_FALSE(path->clear);
+        CHECK_FALSE(path->seconds);
+        const double drive = path->route.seconds;
+        CHECK(std::abs(drive - 33.223) < 0.001);
+        CHECK(std::abs(cost(graph, path->route).metres - 33.223) < 0.001);
+        auto base = held.at(local);
+        REQUIRE(base.key == trip.id + "/0/s1");
+        REQUIRE(base.nodes.back() == goal);
+        const auto revision = f.at("revision").get<unsigned>();
+        v::RobotStatus s;
+        s.set_robot_id(local);
+        s.set_mission_id(trip.id);
+        s.set_connection(v::CONNECTION_STATE_ONLINE);
+        s.set_operating_mode(v::OPERATING_MODE_AUTOMATIC);
+        s.mutable_safety()->set_emergency_stop(v::EMERGENCY_STOP_NONE);
+        s.mutable_pose()->set_map_id(graph.map_id);
+        s.set_localized(true);
+        s.mutable_observed_order()->set_order_id(trip.id + "-s1");
+        s.mutable_observed_order()->set_update_id(revision);
+        v::MoveProgress p;
+        p.set_total_nodes(base.nodes.size());
+        p.set_released_nodes(base.nodes.size());
+        p.set_revision(revision);
+        p.set_confirmed_revision(revision);
+        std::optional<ArrivalWait> wait;
+        REQUIRE(f.at("events").size() == 5);
+        for (const auto& e : f.at("events")) {
+            CAPTURE(e.at("line"), e.at("node"));
+            const auto ms = e.at("ms").get<std::int64_t>();
+            const auto now = point(std::max(choice, ms));
+            const auto seq = e.at("seq").get<unsigned>();
+            if (!wait) REQUIRE(base.reached * 2 == seq);
+            base.reached = seq / 2;
+            s.set_last_node_id(e.at("node").get<std::string>());
+            s.mutable_observed_order()->set_node_sequence(seq);
+            s.set_driving(e.at("driving").get<bool>());
+            s.mutable_observed_order()->set_idle(base.reached == base.edges.size());
+            p.set_last_node_index(base.reached);
+            p.set_last_node_id(s.last_node_id());
+            const bool moving = finishing_move(trip, graph, base, p, s, std::max<std::int64_t>(0, choice - ms));
+            REQUIRE(moving == s.driving());
+            if (!wait) {
+                REQUIRE(moving);
+                const double eta = remaining_seconds(base, router);
+                CHECK(std::abs(eta - 11.732) < 0.001);
+                wait = ArrivalWait::begin(graph, router, job, {local, goal, eta}, s, drive, now);
+                REQUIRE(wait);
+            }
+            const auto review = wait->review(graph, s, moving, drive, now);
+            REQUIRE(review);
+            CHECK(wait->deadline == point(choice + 14'733));
+            CHECK(*review <= wait->deadline);
+            CHECK(*review > point(finish));
+            CHECK(job.state == "QUEUED");
+            CHECK(job.robot_id.empty());
+            CHECK(held == saved);
+        }
+        REQUIRE(s.observed_order().idle());
+        CHECK(finish - choice == (f.at("run") == "B12" ? 8'781 : 8'683));
+
+        // Альтернативный снимок после IDLE и закрытия №3. AMR 01 остался
+        // на старте, AMR 04 ещё не отправлен на служебный переезд.
+        const auto after = f.at("atGoal").get<std::vector<TrafficOccupant>>();
+        std::map<std::string, ProtectedRoute> others;
+        std::vector<ParkingContinuation> exits;
+        TrafficPassages claims;
+        for (const auto& b : f.at("other").get<std::vector<ProtectedRoute>>()) {
+            others.emplace(b.robot, b);
+            for (auto v : std::span(b.nodes).subspan(b.reached))
+                claims.add(graph.map_id, graph.nodes.at(v).id, b.robot, TrafficPassages::Part::Retained);
+            const auto& tail = f.at("tails").at(b.robot);
+            for (const auto& t : tail)
+                claims.add(graph.map_id, t.get<std::string>(), b.robot, TrafficPassages::Part::UnreleasedTail);
+            if (!tail.empty()) exits.push_back({b.nodes.back(), node(tail.back().get<std::string>()), false, b.robot});
+        }
+        std::vector<std::uint32_t> goals;
+        for (const auto& t : f.at("goals")) goals.push_back(node(t.get<std::string>()));
+        const auto route = work_point::follow_up_route(job, graph, router, window, goal, local,
+            {after, others, goals, exits},
+            [&](auto v) { return claims.can_wait(graph.map_id, graph.nodes[v].id, local); });
+        REQUIRE(route);
+        REQUIRE(route->nodes.size() >= 3);
+        CHECK(route->nodes[1] == node("n053"));
+        CHECK(route->nodes[2] == node("n079"));
+        const AssignmentTraffic available(graph, after, others);
+        const auto here = available.assess(router, local, goal, graph.arrival_nodes(goal));
+        REQUIRE(here);
+        CHECK(here->clear);
+        CHECK(here->seconds == 0.0);
+        CHECK(here->route.edges.empty());
+    }
+}
