@@ -39,6 +39,8 @@
 #include "traffic/TrafficPassages.hpp"
 #include "traffic/JointPassage.hpp"
 #include "traffic/JointBase.hpp"
+#include "traffic/RouteReview.hpp"
+#include "missions/MoveObservation.hpp"
 #include "traffic/TransitYield.hpp"
 
 class AlarmEngine;
@@ -151,7 +153,8 @@ private:
         std::vector<std::uint32_t> step_attempts;
         std::vector<std::vector<std::string>> routes;   // узлы маршрута каждого шага (nodeId)
         std::vector<std::vector<std::string>> edges;    // рёбра маршрута каждого шага (edgeId), для UI
-        std::vector<bool> traffic_detours;              // шаги, где после остановки стоит проверить короткий путь
+        std::vector<bool> traffic_detours;              // На этих шагах пересматриваем объезд ещё на ходу.
+        traffic::RouteReview route_review;
         std::vector<std::string> planned_nodes;
         std::vector<std::string> planned_edges;
         std::vector<double> seconds;                     // время каждого шага по графу
@@ -271,6 +274,7 @@ private:
                           const Graph& graph) const;
     traffic::ForkReview::Peer fork_peer(const Graph& graph, const traffic::ProtectedRoute& peer,
                                         std::int64_t now) const;
+    std::optional<traffic::MoveObservation> observe_move(const GrantCandidate&, std::int64_t now) const;
     traffic::DetourObservation detour_observation(
         const Graph& graph, const traffic::ProtectedRoute& base,
         const traffic::TrafficForecast& forecast, std::int64_t wall_now,

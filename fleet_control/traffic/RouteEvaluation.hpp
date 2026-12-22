@@ -5,7 +5,9 @@
 #include "traffic/LinkedPassages.hpp"
 #include "traffic/RouteAlternatives.hpp"
 #include <array>
+#include <optional>
 #include <set>
+#include <span>
 
 namespace traffic {
 
@@ -100,6 +102,11 @@ struct RouteScore {
     bool usable = false;
     bool pays_off(const RouteScore& direct) const;
 };
+
+// Оценки уже прошли проверку допуска. При равенстве важен исходный порядок.
+// Индекс 0 означает текущий путь. nullopt означает, что выбирать не из чего.
+[[nodiscard]] std::optional<std::size_t> select_route_score(
+    std::span<const std::optional<RouteScore>> scores);
 
 // Сравнение двух очередностей и одного кандидата на объезд для a.
 // Время отсчитываем от снимка. waits[0] относится к a, waits[1] к b.

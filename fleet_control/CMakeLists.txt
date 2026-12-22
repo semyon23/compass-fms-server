@@ -48,10 +48,13 @@ add_executable(fleet_control fc_main.cpp
         traffic/BaseGuard.cpp
         traffic/BasePlanner.cpp
         missions/ExtensionCommand.cpp
+        missions/MoveObservation.cpp
         traffic/FixedRouteGate.cpp
         traffic/GroupDetour.cpp
         traffic/RouteAlternatives.cpp
         traffic/RouteEvaluation.cpp
+        traffic/RouteContinuation.cpp
+        traffic/RouteReview.cpp
         traffic/TurnRoutes.cpp
         traffic/PointPassage.cpp
         traffic/ParkingExit.cpp
@@ -110,6 +113,9 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_decision_replay.cpp
             unit_tests/test_group_passage.cpp
             unit_tests/test_route_alternatives.cpp
+            unit_tests/test_route_selection.cpp
+            unit_tests/test_route_continuation.cpp
+            unit_tests/test_move_observation.cpp
             unit_tests/test_deadlock.cpp
             unit_tests/test_parking_exit.cpp
             unit_tests/test_transit_yield.cpp
@@ -133,10 +139,13 @@ if(FMS_BUILD_TESTS)
             traffic/BaseGuard.cpp
             traffic/BasePlanner.cpp
             missions/ExtensionCommand.cpp
+            missions/MoveObservation.cpp
             traffic/FixedRouteGate.cpp
             traffic/GroupDetour.cpp
             traffic/RouteAlternatives.cpp
             traffic/RouteEvaluation.cpp
+            traffic/RouteContinuation.cpp
+            traffic/RouteReview.cpp
             traffic/TurnRoutes.cpp
             traffic/PointPassage.cpp
             traffic/Deadlock.cpp

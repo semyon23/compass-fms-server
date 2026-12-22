@@ -1,6 +1,7 @@
 #pragma once
 
 #include "traffic/FixedRouteGate.hpp"
+#include "traffic/RouteReview.hpp"
 #include <nlohmann/json.hpp>
 
 namespace traffic {
@@ -99,6 +100,28 @@ inline json gate_record(const GateResult& r, Clock::time_point tick) {
     if (r.detour) path = {{"nodes", r.detour->nodes}, {"edges", r.detour->edges}, {"seconds", r.detour->seconds}};
     return {{"granted", r.granted}, {"nodes", r.released_nodes}, {"reason", r.reason},
             {"blocker", r.blocking_robot}, {"detour", path}, {"wait", wait_record(r.wait ? &*r.wait : nullptr, tick)}};
+}
+
+// Сохраняем отдельно результат проверки резервов и предложение планировщика.
+// Это позволяет воспроизвести ограничение base и причину ожидания.
+inline json continuation_record(const RouteContinuation& choice, const GateResult& original,
+                                bool applied, Clock::time_point tick) {
+    json record{{"action", action_name(choice.action)}, {"edges", choice.edges},
+                {"waiting_for", choice.waiting_for}, {"applied", applied}};
+    if (applied) {
+        record["before"] = gate_record(original, tick);
+        record["free_nodes"] = original.free_nodes;
+    }
+    if (choice.shortcut) {
+        const auto& via = *choice.shortcut;
+        record["path"] = {{"nodes", via.nodes}, {"edges", via.edges}, {"seconds", via.seconds}};
+    }
+    for (const auto& cost : choice.scores) {
+        if (!cost) record["scores"].push_back(nullptr);
+        else record["scores"].push_back({{"drive_ms", cost->drive}, {"wait_ms", cost->wait},
+            {"penalty_ms", cost->penalty}, {"usable", cost->usable}});
+    }
+    return record;
 }
 } // namespace replay
 } // namespace traffic

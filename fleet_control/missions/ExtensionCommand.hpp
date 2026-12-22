@@ -18,6 +18,10 @@
 // Состояние живёт в памяти control; восстановление после рестарта отдельно.
 class ExtensionCommand {
 public:
+    // У всех штатных продлений одна нумерация шагов и ревизий.
+    static fms::dispatch::v1::ExtendMissionRequest prepare(
+        const std::string& mission, std::size_t step, const fms::v1::MoveProgress&, std::size_t nodes);
+
     enum class State {
         DispatchPending,
         RobotPending,

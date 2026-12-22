@@ -1,3 +1,4 @@
+#include "ReplayScene.hpp"
 #include "fleet/Availability.hpp"
 #include "assignment/ReadyAllocation.hpp"
 #include "assignment/StartForecast.hpp"
@@ -42,35 +43,8 @@ namespace {
 using namespace traffic;
 using replay::json;
 using replay::Clock;
-
-Graph read_map(const json& header) {
-    REQUIRE(header.at("schema").get<int>() == 1);
-    Graph g;
-    header.at("map").get_to(g.map_id);
-    header.at("version").get_to(g.version);
-    for (const auto& n : header.at("nodes")) {
-        GraphNode node;
-        n.at(0).get_to(node.id);
-        n.at(1).get_to(node.x);
-        n.at(2).get_to(node.y);
-        g.node_index.emplace(node.id, g.nodes.size());
-        g.nodes.push_back(std::move(node));
-    }
-    for (const auto& v : header.at("edges")) {
-        GraphEdge e;
-        v.at(0).get_to(e.id);
-        v.at(1).get_to(e.from);
-        v.at(2).get_to(e.to);
-        REQUIRE(e.from < g.nodes.size());
-        REQUIRE(e.to < g.nodes.size());
-        v.at(3).get_to(e.length);
-        v.at(4).get_to(e.cost);
-        if (!v.at(5).is_null()) e.max_speed = v.at(5).get<double>();
-        g.edge_index.emplace(e.id, g.edges.size());
-        g.edges.push_back(std::move(e));
-    }
-    return g;
-}
+using replay::read_map;
+using replay::read_motion;
 
 std::optional<DetourWait> read_detour_wait(const json& frame, Clock::time_point tick) {
     std::optional<DetourWait> wait;
@@ -95,21 +69,6 @@ std::optional<DetourWait> read_detour_wait(const json& frame, Clock::time_point 
         }
     }
     return wait;
-}
-
-DetourObservation read_motion(const json& frame, const ProtectedRoute& peer) {
-    const auto& o = frame.at("observations").at(peer.robot);
-    DetourObservation value{o.at("fresh").get<bool>(), std::nullopt};
-    if (!o.at("progress").is_null()) value.progress = o.at("progress").get<ForecastProgress>();
-    if (o.contains("moving_order")) value.moving_order = o.at("moving_order").get<DetourOrder>();
-    value.confirmed_exit_edges = o.value("confirmed_exit_edges", std::size_t{0});
-    if (o.contains("departure_state_ms")) value.departure_state_ms = o.at("departure_state_ms").get<Time>();
-    if (o.contains("boundary_state_ms")) value.boundary_state_ms = o.at("boundary_state_ms").get<Time>();
-    if (const auto arrival = o.find("arrival"); arrival != o.end()) {
-        value.arrival = DetourObservation::Arrival{arrival->at("state_at_ms").get<Time>(),
-                                                   arrival->at("order").get<DetourOrder>()};
-    }
-    return value;
 }
 
 GateResult replay_frame(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
@@ -213,6 +172,8 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
     REQUIRE(owner != held.end());
     const auto old = owner->nodes.size();
     REQUIRE(old > 0);
+    if (auto row = frame.find("continuation"); row != frame.end() && row->at("applied").get<bool>())
+        replay::replay_continuation(graph, occupants, held, *owner, wanted, *row, tick, actual);
     const bool opposing_entry = frame.value("opposing_entry", false);
     const auto group = frame.find("group_stop");
     const bool clearance = group != frame.end() && group->value("clearance", false);

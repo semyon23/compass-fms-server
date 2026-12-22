@@ -1,4 +1,5 @@
 #include "traffic/RouteEvaluation.hpp"
+#include "traffic/RouteTail.hpp"
 #include "traffic/GroupPassage.hpp"
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,46 @@ struct Passage {
 };
 
 Time add(Time a, Time b) { return a + std::min(b, kForever - a); }
+
+// kForever означает неизвестное время. Сумму проверяем до сложения.
+bool has_finite_cost(const RouteScore& score) {
+    return score.finish >= 0 && score.penalty >= 0 &&
+           score.finish < kForever - score.penalty &&
+           score.wait >= 0 && score.wait < kForever;
+}
+
+// Штраф влияет на выбор пути, но не сдвигает прогноз освобождения участка.
+GroupTurn::Cost total_cost(const RouteScore& score) {
+    return {score.finish + score.penalty, score.wait};
+}
+
+// cost_at читает готовую оценку по индексу. Пустое значение исключает вариант.
+std::optional<std::size_t> select_by_time(std::size_t count, const auto& cost_at) {
+    // Сравниваем с общим минимумом. При попарном сравнении допуски накапливаются.
+    Time earliest = kForever;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (const auto cost = cost_at(i))
+            earliest = std::min(earliest, cost->finish);
+    }
+
+    const auto close_finish = [earliest](const auto& cost) {
+        return cost && cost->finish - earliest <= passage_tie;
+    };
+    Time least_wait = kForever;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto cost = cost_at(i);
+        if (close_finish(cost))
+            least_wait = std::min(least_wait, cost->wait);
+    }
+
+    // При близких результатах сохраняем первый вариант в исходном порядке.
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto cost = cost_at(i);
+        if (close_finish(cost) && cost->wait - least_wait <= passage_tie)
+            return i;
+    }
+    return std::nullopt;
+}
 
 // Каждый вариант получает собственный снимок. Фактические base не меняем.
 struct Projection {
@@ -80,18 +121,11 @@ std::optional<RouteScore> evaluate(const RouteScene& s, std::span<const RouteMem
         const auto edges = Path(candidate.edges).subspan(anchor);
 
         // Проверяем весь путь до той же цели. Время проезда и штраф считаем отдельно.
-        double penalty = 0;
-        for (std::size_t e = 0; e < edges.size(); ++e) {
-            if (edges[e] >= s.graph.edges.size()) return {};
-            const auto& edge = s.graph.edges[edges[e]];
-            if (edge.from != nodes[e] || edge.to != nodes[e+1] ||
-                edge.to >= s.graph.nodes.size() || edge.max_speed.value_or(1) <= 0) return {};
-            penalty += edge.cost;
-        }
-        if (!std::isfinite(penalty) || penalty < 0 || penalty * 1000 >= kForever) return {};
-        const auto drive = s.window.remaining_time(edges, {0, 1.});
+        const auto cost = tail_cost(s.graph, s.window, nodes, edges);
+        if (!cost) return {};
+        const auto drive = cost->drive;
         if (i == subject) {
-            score.penalty = static_cast<Time>(std::ceil(penalty * 1000));
+            score.penalty = cost->penalty;
             score.drive = drive;
         }
 
@@ -144,7 +178,7 @@ std::optional<RouteScore> evaluate(const RouteScene& s, std::span<const RouteMem
         score.preview.push_back(std::move(*safe));
     }
 
-    if (score.finish >= kForever - score.penalty || score.wait == kForever) return {};
+    if (!has_finite_cost(score)) return {};
     return score;
 }
 } // namespace
@@ -235,31 +269,6 @@ bool RouteScore::pays_off(const RouteScore& direct) const {
 }
 
 namespace {
-// Длительность считаем по графу. Штрафы карты в прогноз освобождения не входят.
-struct TailCost {
-    Time drive{}, penalty{};
-    double metres{};
-};
-
-std::optional<TailCost> tail_cost(const RouteScene& s, Path nodes, Path edges) {
-    if (edges.empty() || nodes.size() != edges.size() + 1) return {};
-    TailCost out;
-    double penalty = 0;
-    for (std::size_t k = 0; k < edges.size(); ++k) {
-        if (edges[k] >= s.graph.edges.size()) return {};
-        const auto& edge = s.graph.edges[edges[k]];
-        if (edge.from != nodes[k] || edge.to != nodes[k+1] ||
-            edge.max_speed.value_or(1) <= 0 || edge.cost < 0) return {};
-        out.metres += edge.length;
-        penalty += edge.cost;
-    }
-    if (!std::isfinite(out.metres) || !std::isfinite(penalty) || penalty * 1000 >= kForever) return {};
-    out.penalty = static_cast<Time>(std::ceil(penalty * 1000));
-    out.drive = s.window.remaining_time(edges, {0, 1.});
-    if (add(out.drive, out.penalty) == kForever) return {};
-    return out;
-}
-
 ProtectedRoute through(ProtectedRoute path, std::size_t end) {
     path.terminal_parking = path.terminal_parking && end == path.edges.size();
     path.edges.resize(end);
@@ -431,21 +440,11 @@ LinkedChoice compare_pair(const RouteScene& s, std::span<const PassageRoute> rou
         out.selected = a ? Pick::Original : b ? Pick::Reverse : Pick::Recheck;
         return out;
     }
-    // Сначала время выхода пары, затем суммарное ожидание. При близких
-    // результатах оставляем исходный порядок. Не складываем допуски.
-    Time best = kForever, least = kForever;
-    for (const auto& v : out.options)
-        if (v.cost) best = std::min(best, v.cost->finish);
-    for (const auto& v : out.options)
-        if (v.cost && v.cost->finish - best <= passage_tie)
-            least = std::min(least, v.cost->wait);
-    for (auto pick : {Pick::Original, Pick::Reverse, Pick::Approach}) {
-        const auto& v = out.options[pick];
-        if (v.cost && v.cost->finish - best <= passage_tie && v.cost->wait - least <= passage_tie) {
-            out.selected = pick;
-            break;
-        }
-    }
+    // Индексы options идут в порядке Original, Reverse, Approach.
+    const auto pick = select_by_time(out.options.size(), [&](std::size_t i) {
+        return out.options[i].cost;
+    });
+    if (pick) out.selected = static_cast<Pick>(*pick);
     return out;
 }
 
@@ -550,7 +549,7 @@ OpposingChoice compare_opposing_routes(const RouteScene& s, const ReadyPassage& 
     const auto leaving = Path(moving.edges).subspan(moving.reached, orders->clear_at - moving.reached);
     out.release = add(s.window.remaining_time(leaving, {0, 1.}), DetourTiming::limits.release_margin);
     const auto cost = [&](const ProtectedRoute& r) {
-        return tail_cost(s, Path(r.nodes).subspan(r.reached), Path(r.edges).subspan(r.reached));
+        return tail_cost(s.graph, s.window, Path(r.nodes).subspan(r.reached), Path(r.edges).subspan(r.reached));
     };
     const auto direct = cost(a.path), other = cost(b.path);
     if (!direct || !other || out.release == kForever) return out;
@@ -563,7 +562,7 @@ OpposingChoice compare_opposing_routes(const RouteScene& s, const ReadyPassage& 
         r.waits.assign(wait.begin(), wait.end());
         r.wait = add(wait[0], wait[1]);
         r.finish = std::max(add(route.drive, wait[0]), add(other->drive, wait[1]));
-        if (r.wait == kForever || add(r.finish, r.penalty) == kForever) return {};
+        if (!has_finite_cost(r)) return {};
         r.usable = true;
         return r;
     };
@@ -599,7 +598,7 @@ OpposingChoice compare_opposing_routes(const RouteScene& s, const ReadyPassage& 
         first = 1;
     if (first) out.selected = *first == 0 ? Pick::AFirst : Pick::BFirst;
 
-    const auto around = tail_cost(s, via.nodes, via.edges);
+    const auto around = tail_cost(s.graph, s.window, via.nodes, via.edges);
     if (!around || via.nodes.front() != a.path.nodes[a.path.reached] ||
         via.nodes.back() != a.path.nodes.back()) return out;
     // Возврат по уже пройденным рёбрам входит в цену. Петлю внутри нового пути исключаем.
@@ -612,9 +611,8 @@ OpposingChoice compare_opposing_routes(const RouteScene& s, const ReadyPassage& 
     if (!out.detour) return out;
     // При близких результатах сохраняем текущий путь. Длинный объезд
     // должен окупиться даже тогда, когда финиш группы определяет сосед.
-    const auto total = [](const RouteScore& r) { return GroupTurn::Cost{r.finish + r.penalty, r.wait}; };
     if (!first || (out.detour->pays_off(*out.first[*first]) &&
-                   total(*out.detour).beats(total(*out.first[*first]))))
+                   total_cost(*out.detour).beats(total_cost(*out.first[*first]))))
         out.selected = Pick::Detour;
     return out;
 }
@@ -688,6 +686,14 @@ std::optional<GroupTurn> opposing_turn(const RouteScene& s, const ReadyPassage& 
     return turn;
 }
 
+std::optional<std::size_t> select_route_score(std::span<const std::optional<RouteScore>> scores) {
+    return select_by_time(scores.size(), [scores](std::size_t i) -> std::optional<GroupTurn::Cost> {
+        const auto& score = scores[i];
+        if (!score || !score->usable || !has_finite_cost(*score)) return std::nullopt;
+        return total_cost(*score);
+    });
+}
+
 RouteChoice compare_routes(const RouteScene& s, std::span<const RouteMember> order,
                            std::size_t subject, const AlternativeBatch::Result& alternatives) {
     RouteChoice out;
@@ -710,23 +716,8 @@ RouteChoice compare_routes(const RouteScene& s, std::span<const RouteMember> ord
         }
     }
 
-    // Сначала время группы с учётом цены пути. В пределах секунды сравниваем простой.
-    // При близких результатах оставляем текущий маршрут.
-    Time best = kForever, least = kForever;
-    for (const auto& x : out.scores)
-        if (x && x->usable) best = std::min(best, x->finish + x->penalty);
-    const auto close = [&](const auto& x) {
-        return x && x->usable && x->finish + x->penalty - best <= passage_tie;
-    };
-    for (const auto& x : out.scores)
-        if (close(x)) least = std::min(least, x->wait);
-    for (std::size_t i = 0; i < out.scores.size(); ++i) {
-        const auto& x = out.scores[i];
-        if (close(x) && x->wait - least <= passage_tie) {
-            out.selected = i;
-            break;
-        }
-    }
+    // Без подходящей оценки сохраняем текущий путь. Выдачу base проверяем отдельно.
+    out.selected = select_route_score(out.scores).value_or(0);
     return out;
 }
 } // namespace traffic

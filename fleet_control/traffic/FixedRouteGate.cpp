@@ -2,6 +2,7 @@
 #include "traffic/ClearBeforeDetour.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "traffic/PointPassage.hpp"
+#include "traffic/RouteTail.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -582,10 +583,7 @@ std::size_t FixedRouteGate::following_approach(
     // Состояние ведущего подтвердило проезд одного общего ребра.
     // Префикс перед ним уже проверен по всем жёстким резервам.
     const auto leader = std::ranges::find(routes, denied.blocking_robot, &ProtectedRoute::robot);
-    if (leader == routes.end() || leader->map != wanted.map || leader->version != wanted.version ||
-        !leader->reached || leader->reached >= leader->nodes.size() ||
-        leader->nodes[leader->reached] != wanted.nodes[clear] ||
-        leader->nodes[leader->reached - 1] != wanted.nodes[clear - 1]) return 0;
+    if (leader == routes.end() || !follows_at(wanted, clear, *leader)) return 0;
 
     const auto anchor = issued - 1;
     const auto path = std::span(wanted.nodes).subspan(anchor);
@@ -1813,20 +1811,12 @@ GateResult FixedRouteGate::check_impl(
                 const double gain = seconds - route.seconds;
                 if (gain <= DetourTiming::limits.release_margin / 1'000.0) return false;
 
-                // Считаем только непрерывный возврат от подтверждённой границы base.
-                // После съезда на другую ветку совпадения с прошлым путём не важны.
-                std::size_t back = 0;
-                while (back < route.edges.size() && back + 1 < old_size &&
-                       route.nodes[back + 1] == old.nodes[old_size - 2 - back]) ++back;
                 const auto current = std::span(wanted.nodes).subspan(old_size - 1);
-                std::size_t common = 0;
-                while (common < back && common + 1 < current.size() &&
-                       route.nodes[common + 1] == current[common + 1]) ++common;
-                if (common == back) return true;
+                const auto extra = extra_return_edges(old, current, route);
+                if (extra.empty()) return true;
 
                 // Обратные рёбра уже входят в route.seconds. Их цена задаёт
                 // только порог смены пути. Выезд из встречной очереди сохраняем.
-                const auto extra = std::span(route.edges).subspan(common, back - common);
                 const auto threshold = std::min(detour_router->path_seconds(extra),
                                                 DetourTiming::max_exit_wait / 1'000.0);
                 return gain > threshold || (opposed(current) && !opposed(route.nodes));

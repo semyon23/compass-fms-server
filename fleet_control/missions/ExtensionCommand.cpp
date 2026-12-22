@@ -1,5 +1,17 @@
 #include "ExtensionCommand.hpp"
 
+fms::dispatch::v1::ExtendMissionRequest ExtensionCommand::prepare(
+    const std::string& mission, std::size_t step, const fms::v1::MoveProgress& previous, std::size_t nodes) {
+    constexpr auto max = std::numeric_limits<std::uint32_t>::max();
+    if (nodes > max || previous.revision() == max)
+        throw std::invalid_argument("extension index overflow");
+    fms::dispatch::v1::ExtendMissionRequest request;
+    request.set_mission_id(mission);
+    request.set_move_node_id("s" + std::to_string(step));
+    request.set_revision(previous.revision() + 1);
+    request.set_released_nodes(static_cast<std::uint32_t>(nodes));
+    return request;
+}
 
 ExtensionCommand::ExtensionCommand(fms::dispatch::v1::ExtendMissionRequest request,
                                    const fms::v1::MoveProgress& previous,
