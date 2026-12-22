@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <boost/asio/experimental/channel.hpp>
-#include "assignment/ReadyTurns.hpp"
+#include "assignment/StartForecast.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "maps/MapStore.hpp"
 #include "missions/MissionStore.hpp"
@@ -56,6 +56,7 @@ private:
     std::unordered_map<std::string, Clock::time_point> free_since_;
     // Сохраняем старшинство между пробуждениями очереди.
     assignment::ReadyTurns turns_;
+    assignment::StartBatches batches_;
     bool stopped_ = false;
 };
 #endif //FLEETMANAGERSYSTEM_MISSIONASSIGNER_HPP

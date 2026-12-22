@@ -748,3 +748,133 @@ TEST_CASE("A returned job cannot hide a protected job in the middle", "[assignme
         CHECK(turns.get(old) == Turn::Next);
     }
 }
+
+TEST_CASE("A fresh batch starts once and releases the moment it can fill the fleet", "[group-finish]") {
+    using namespace assignment;
+    using namespace std::chrono_literals;
+    const auto now = ReadyPairClock::time_point{};
+    auto a = job("A", "P", 1000);
+    a.steps.push_back({"Q"});
+    auto b = a;
+    b.id = "B";
+    b.created_at_ms = 1050;
+    StartBatches batches;
+    CHECK_FALSE(batches.until(a, now, 1, 6));
+    batches.started(a, now, 1010);
+    batches.started(b, now + 50ms, 1060);
+    CHECK(batches.until(b, now + 100ms, 1, 5) == now + kReadyPairWait);
+    CHECK_FALSE(batches.until(b, now + 200ms, 5, 5));
+    CHECK_FALSE(batches.until(b, now + 200ms, 8, 24));
+    CHECK_FALSE(batches.until(b, now + 200ms, 1, 1));
+    CHECK_FALSE(batches.until(b, now + kReadyPairWait, 1, 5));
+    b.priority = 2;
+    CHECK_FALSE(batches.until(b, now + 50ms, 1, 5));
+    b.priority = 1;
+    b.map_id = "other";
+    CHECK_FALSE(batches.until(b, now + 50ms, 1, 5));
+    b.map_id = a.map_id;
+    b.created_at_ms = 999;
+    CHECK_FALSE(batches.until(b, now + 50ms, 1, 5));
+    batches.expire(now + kReadyPairWait);
+    batches.started(a, now + 2s, 3010);
+    CHECK_FALSE(batches.until(a, now + 2s, 1, 4));
+}
+
+TEST_CASE("Batch assignment leaves existing priority and on-site rules in charge", "[group-finish]") {
+    using namespace assignment;
+    Graph graph;
+    graph.map_id = "warehouse";
+    graph.nodes = {{"P"}, {"Q"}, {"R"}, {"S"}};
+    graph.node_index = {{"P",0},{"Q",1},{"R",2},{"S",3}};
+    auto a = job("A", "P", 1);
+    auto b = job("B", "Q", 2);
+    a.steps.push_back({"R"});
+    b.steps.push_back({"S"});
+    const std::array queue{&a, &b};
+    std::array<Start, 2> idle{{{"first",2}, {"second",3}}};
+    ReadyTurns turns;
+    const auto enabled = [&] { return can_group(graph, queue, idle, turns); };
+    REQUIRE(enabled());
+    SECTION("ready on site") { idle[0].node = 1; }
+    SECTION("protected head") { turns.overtaken(a); }
+    SECTION("next") { turns.overtaken(b); turns.keep_next(b); }
+    SECTION("priority") { b.priority = 2; }
+    SECTION("urgent") { a.priority = b.priority = 3; }
+    SECTION("manual") { b.requested_robot_id = "first"; }
+    SECTION("pickup") { b.steps[1].actions.push_back({{"actionType","pick"}}); }
+    SECTION("dependency") { b.steps[0].after_drop_mission_id = "other"; }
+    SECTION("one step") { a.steps.pop_back(); }
+    SECTION("age") { b.created_at_ms += kReadyMissionAgeGapMs; }
+    SECTION("different map") { b.map_id = "other"; }
+    SECTION("missing waypoint") { b.steps[0].node_id = "missing"; }
+    CHECK_FALSE(enabled());
+}
+
+TEST_CASE("Minimize last finish first and total approach distance second", "[group-finish]") {
+    using namespace assignment;
+    std::vector<Costs> rows(3);
+    rows[0][0] = ApproachCost{3, 10};
+    rows[1][1] = ApproachCost{3, 10};
+    rows[0][1] = ApproachCost{5, 2};
+    rows[1][0] = ApproachCost{5, 2};
+    rows[2][2] = ApproachCost{1, 1};
+    const auto early = group_finish(rows, std::array{0., 0.});
+    REQUIRE(early);
+    CHECK(early->seconds == 3);
+    CHECK(early->jobs.metres == 20);
+    // Длинный третий шаг уравнял время финиша. Теперь выгодна другая пара.
+    const std::array later{0., 0., 20.};
+    const auto plan = group_finish(rows, later);
+    REQUIRE(plan);
+    CHECK(plan->seconds == 21);
+    CHECK(plan->jobs.metres == 5);
+    CHECK(plan->jobs.robot[0] == 1);
+    CHECK(plan->jobs.robot[1] == 0);
+    rows[2][2].reset();
+    CHECK_FALSE(group_finish(rows, later));
+    rows[2][2] = ApproachCost{std::numeric_limits<double>::quiet_NaN(), 1};
+    CHECK_FALSE(group_finish(rows, later));
+    rows.resize(30);
+    rows[29][2] = ApproachCost{4, 1};
+    REQUIRE(group_finish(rows, later));
+    CHECK(group_finish(rows, later)->jobs.robot[2] == 29);
+    CHECK_FALSE(group_finish(rows, std::array{0., -1.}));
+    CHECK_FALSE(group_finish(rows, std::array<double, kReadyMissionWindow + 1>{}));
+}
+
+TEST_CASE("Batch matching agrees with all permutations on sparse directed costs", "[group-finish]") {
+    using namespace assignment;
+    for (std::size_t n = 2; n <= 5; ++n) {
+        for (std::size_t seed = 0; seed < 24; ++seed) {
+            CAPTURE(n, seed);
+            std::vector<Costs> rows(n + 1);
+            std::vector<double> later(n);
+            std::vector<std::size_t> order;
+            for (std::size_t r = 0; r <= n; ++r) {
+                order.push_back(r);
+                for (std::size_t j = 0; j < n; ++j) {
+                    const auto v = (seed + 3*r + 7*j + 2*r*j) % 17;
+                    later[j] = double((j + seed) % 8);
+                    if (v % 4) rows[r][j] = ApproachCost{double(v % 6), double(v % 7)};
+                }
+            }
+            std::optional<std::tuple<double,double,double>> best;
+            do {
+                double finish = 0, distance = 0, approach = 0;
+                bool ok = true;
+                for (std::size_t j = 0; j < n; ++j) {
+                    const auto& c = rows[order[j]][j];
+                    if (!c) { ok = false; break; }
+                    finish = std::max(finish, c->seconds + later[j]);
+                    distance += c->metres;
+                    approach += c->seconds;
+                }
+                const auto score = std::tuple{finish, distance, approach};
+                if (ok && (!best || score < *best)) best = score;
+            } while (std::next_permutation(order.begin(), order.end()));
+            const auto plan = group_finish(rows, later);
+            REQUIRE(bool(plan) == bool(best));
+            if (plan) CHECK(std::tuple{plan->seconds, plan->jobs.metres, plan->jobs.seconds} == *best);
+        }
+    }
+}

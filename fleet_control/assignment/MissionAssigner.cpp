@@ -98,6 +98,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
     auto queue = missions_.queue();
 
     const auto now = Clock::now();
+    batches_.expire(now);
     const auto busy = missions_.busy_robots();
     std::vector<AvailabilityTracker::IdleRobot> free;
     auto idle = availability_.idle_robots();
@@ -143,6 +144,11 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
 
     std::map<std::string, traffic::AssignmentTraffic> traffic_by_map;
     const auto assign_idle = [&](Mission& mission, Candidate candidate, const Graph& graph) {
+        // Первый робот начинает сразу. Ждать группу имеет смысл, только
+        // если после этого назначения останется выбор исполнителей.
+        if (!scoped && free.size() >= 3 && candidate.clear && candidate.route &&
+            !candidate.route->edges.empty() && !turns_.protected_job(mission))
+            batches_.started(mission, Clock::now(), now_ms());
         // При отказе dispatch заявка может вернуться до следующего прохода.
         turns_.keep_next(mission);
         mission.state = "ASSIGNED";
@@ -233,7 +239,15 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
             return result;
         };
 
-        // Один снимок на карту. ETA победителя ограничивает поиск.
+        // Один снимок на карту и для сравнения, и для проверки перед отправкой.
+        const auto snapshot_for_map = [&]() -> traffic::AssignmentTraffic& {
+            auto it = traffic_by_map.find(oldest.map_id);
+            if (it == traffic_by_map.end())
+                it = traffic_by_map.emplace(oldest.map_id, runner_.assignment_traffic(*graph)).first;
+            return it->second;
+        };
+
+        // ETA победителя ограничивает поиск.
         const auto evaluate = [&](const Mission& mission, double limit, bool clear_only,
                                   std::optional<std::size_t> only = std::nullopt) -> std::optional<Candidate> {
             if (mission.steps.empty()) return {};
@@ -253,14 +267,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
                 }
                 std::ranges::sort(ranked);
 
-                traffic::AssignmentTraffic* traffic = nullptr;
-                if (!scoped && !ranked.empty()) {
-                    auto snapshot = traffic_by_map.find(mission.map_id);
-                    if (snapshot == traffic_by_map.end()) {
-                        snapshot = traffic_by_map.emplace(mission.map_id, runner_.assignment_traffic(*graph)).first;
-                    }
-                    traffic = &snapshot->second;
-                }
+                auto* traffic = !scoped && !ranked.empty() ? &snapshot_for_map() : nullptr;
 
                 for (const auto& [lower_bound, i] : ranked) {
                     if (lower_bound >= best_time) break;
@@ -307,7 +314,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
         std::span<Mission* const> remaining(cursor, queue.end());
         const auto cohort = assignment::ready_pair_cohort(remaining);
         const auto turn = turns_.get(oldest);
-        if (!scoped && checked_maps.insert(oldest.map_id).second && cohort.size() >= 2) {
+        if (!scoped && checked_maps.insert(oldest.map_id).second) {
             std::vector<std::size_t> on_map;
             for (std::size_t i = 0; i < free.size(); ++i) {
                 if (free[i].map_id == oldest.map_id && !leaving.contains(free[i].robot_id) &&
@@ -316,7 +323,39 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
             const auto open_approach = [&](const Mission& mission, std::size_t robot, double limit) {
                 return evaluate(mission, limit, true, robot);
             };
-            if (on_map.size() == 1) {
+            // Сравниваем только старшие заявки по порядку. Все строки
+            // соответствуют свободным роботам. Прогнозные старты сюда не входят.
+            const auto count = std::min(on_map.size(), cohort.size());
+            const auto jobs = cohort.first(count);
+            const auto deadline = batches_.until(oldest, Clock::now(), cohort.size(), on_map.size());
+            std::vector<std::string> joint;
+            if (count >= 2 || deadline) {
+                std::vector<assignment::Start> starts;
+                starts.reserve(on_map.size());
+                for (auto i : on_map)
+                    starts.push_back({free[i].robot_id, *graph->find_node(free[i].last_node_id)});
+                if (assignment::can_group(*graph, cohort, starts, turns_)) {
+                    // Не задерживаем другие типы заявок, в том числе ручную.
+                    if (deadline && cohort.size() == remaining.size()) {
+                        deferred_maps.insert(oldest.map_id);
+                        next_deadline = next_deadline ? std::min(*next_deadline, *deadline) : *deadline;
+                        continue;
+                    }
+                    std::ranges::sort(starts, {}, &assignment::Start::robot);
+                    const auto plan = assignment::plan_group(*graph, router, snapshot_for_map(), jobs, starts,
+                        [&](const Mission& m, const assignment::Start& s) {
+                            return runner_.work_point_assignment(m, *graph, s.robot, s.node);
+                        });
+                    if (plan) {
+                        for (std::size_t j = 0; j < count; ++j)
+                            joint.push_back(starts[plan->jobs.robot[j]].robot);
+                        spdlog::info("[assigner] group from {} count={} finish_s={:.3f} approach_m={:.3f}",
+                                     oldest.id, count, plan->seconds, plan->jobs.metres);
+                    }
+                }
+            }
+
+            if (cohort.size() >= 2 && on_map.size() == 1) {
                 const auto deadline = assignment::ready_pair_deadline(
                     free_since_.at(free[on_map[0]].robot_id), Clock::now(), working_maps.contains(oldest.map_id), turn);
                 if (deadline && open_approach(oldest, on_map[0], kInf)) {
@@ -328,8 +367,8 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
 
             // Не ждём завершения чужой поездки. Для единственного IDLE
             // прогноз нужен только при решении о дополнительном пропуске.
-            const auto group = [&]() -> std::vector<std::string> {
-                if (!assignment::may_compare(turn, on_map.size()) ||
+            const auto local_group = [&]() -> std::vector<std::string> {
+                if (cohort.size() < 2 || !assignment::may_compare(turn, on_map.size()) ||
                     !assignment::comparable_move(oldest) || !assignment::comparable_move(*cohort[1]) ||
                     turns_.protected_job(*cohort[1]) || cohort[1]->steps.size() < 2) return {};
                 const auto target = graph->find_node(cohort[1]->steps.front().node_id);
@@ -402,8 +441,10 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
                         return runner_.allows_local_start(*graph, router,
                             {snapshot, remaining, starts, *head->route, *departure, normal, local, costs});
                     });
-            }();
+            };
 
+            const bool local_start = joint.empty();
+            const auto group = local_start ? local_group() : std::move(joint);
             if (!group.empty()) {
                 // После каждого назначения индексы free меняются. Перепроверяем
                 // маршрут по имени, с учётом уже записанных намерений.
@@ -413,9 +454,9 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
                     if (pos == free.end()) break;
                     const bool postpone = group.size() == 1;
                     auto selected = cursor + (postpone ? 1 : sent);
-                    auto candidate = open_approach(**selected, pos - free.begin(), kInf);
+                    auto candidate = evaluate(**selected, kInf, local_start, pos - free.begin());
                     if (!candidate || !candidate->clear || !candidate->route) break;
-                    if (postpone || sent == 1) {
+                    if (local_start && (postpone || sent == 1)) {
                         const auto from = graph->find_node(pos->last_node_id);
                         if (!from || !candidate->route->edges.empty() ||
                             !runner_.work_point_assignment(**selected, *graph, id, *from, nullptr, true)) break;

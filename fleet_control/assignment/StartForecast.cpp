@@ -44,6 +44,90 @@ std::size_t before_merge(const routing::Route& lead, const routing::Route& next)
 }
 } // namespace
 
+void StartBatches::expire(Time now) {
+    std::erase_if(starts_, [&](const auto& entry) { return entry.second.deadline <= now; });
+}
+
+void StartBatches::started(const Mission& job, Time now, std::int64_t wall_ms) {
+    // Старая очередь после освобождения робота не открывает новое окно.
+    if (!comparable_move(job) || job.steps.size() < 2 || job.priority > 1 ||
+        job.created_at_ms > wall_ms || wall_ms - job.created_at_ms >= kReadyPairWait.count()) return;
+    starts_.try_emplace(job.map_id, Start{now + kReadyPairWait, job.priority, job.created_at_ms});
+}
+
+std::optional<StartBatches::Time> StartBatches::until(
+    const Mission& head, Time now, std::size_t waiting, std::size_t idle) const {
+    if (!waiting || idle < 2 || waiting >= std::min(idle, kReadyMissionWindow)) return {};
+    const auto it = starts_.find(head.map_id);
+    if (it == starts_.end()) return {};
+    const auto& first = it->second;
+    if (now >= first.deadline || head.priority != first.priority || head.created_at_ms < first.created ||
+        head.created_at_ms - first.created > kReadyMissionAgeGapMs) return {};
+    return first.deadline;
+}
+
+bool can_group(const Graph& graph, std::span<Mission* const> jobs,
+               std::span<const Start> idle, const ReadyTurns& turns) {
+    if (idle.size() < 2 || jobs.empty() || jobs.size() > kReadyMissionWindow ||
+        ready_pair_cohort(jobs).size() != jobs.size()) return false;
+    for (const auto* job : jobs) {
+        if (!comparable_move(*job) || job->priority > 1 || job->steps.size() < 2 ||
+            turns.protected_job(*job)) return false;
+        const auto target = graph.find_node(job->steps.front().node_id);
+        if (!target) return false;
+        const auto arrivals = graph.arrival_nodes(*target);
+        if (arrivals.size() != 1 || std::ranges::contains(idle, arrivals.front(), &Start::node))
+            return false;
+    }
+    return true;
+}
+
+std::optional<GroupFinish> group_finish(std::vector<Costs> rows, std::span<const double> later) {
+    for (double t : later) if (!std::isfinite(t) || t < 0) return {};
+    // Сначала минимизируем время последнего финиша. Один общий рейтинг
+    // на промежуточном шаге потерял бы короткий путь при длинной последней миссии.
+    const auto limit = match_rows<double>(rows, later.size(), {},
+        [&](auto& best, double previous, const ApproachCost& c, std::size_t, std::size_t j) {
+            const double last = std::max(previous, c.seconds + later[j]);
+            if (std::isfinite(last) && (!best || last < *best)) best = last;
+        });
+    if (!limit) return {};
+    // При том же финише выбираем меньший порожний пробег по всей группе.
+    for (auto& row : rows)
+        for (std::size_t j = 0; j < later.size(); ++j)
+            if (row[j] && row[j]->seconds + later[j] > *limit) row[j].reset();
+    auto result = allocate(rows, later.size(), {}, true);
+    if (!result) return {};
+    return GroupFinish{*result, *limit};
+}
+
+std::optional<GroupFinish> plan_group(const Graph& graph, routing::Router& router,
+    const traffic::AssignmentTraffic& snapshot, std::span<Mission* const> jobs,
+    std::span<const Start> idle, const std::function<bool(const Mission&, const Start&)>& admitted) {
+    if (!admitted || jobs.size() < 2 || jobs.size() > idle.size() ||
+        jobs.size() > kReadyMissionWindow) return {};
+    std::vector<double> later;
+    std::vector<Costs> rows(idle.size());
+    for (std::size_t j = 0; j < jobs.size(); ++j) {
+        const auto& job = *jobs[j];
+        if (job.steps.size() < 2) return {};
+        const auto time = onward(graph, router, job);
+        if (!time) return {};
+        later.push_back(time->total());
+        const auto goal = graph.find_node(job.steps.front().node_id);
+        if (!goal) return {};
+        const auto targets = graph.arrival_nodes(*goal);
+        for (std::size_t r = 0; r < idle.size(); ++r) {
+            const auto& start = idle[r];
+            if (!admitted(job, start)) continue;
+            // Не навязываем объезд, если обычная оценка выбрала ожидание.
+            const auto path = snapshot.assess(router, start.robot, start.node, targets);
+            if (path && path->clear) rows[r][j] = cost(graph, path->route);
+        }
+    }
+    return group_finish(std::move(rows), later);
+}
+
 ForecastResult review_start(const Graph& graph, routing::Router& router,
     const GrantWindow& window, const work_point::DepartureTraffic& state,
     const StartForecast& plan, const std::function<bool(std::string_view, std::uint32_t)>& can_wait) {

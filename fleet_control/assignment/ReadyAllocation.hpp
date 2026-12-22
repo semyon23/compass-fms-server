@@ -36,17 +36,20 @@ struct Allocation {
     std::array<std::size_t, kReadyMissionWindow> robot{};
     double seconds = 0, metres = 0;
     std::size_t trips = 0;
-    auto rank() const { return std::tie(seconds, metres, trips, robot); }
+    auto rank(bool distance_first = false) const {
+        return std::tie(distance_first ? metres : seconds, distance_first ? seconds : metres, trips, robot);
+    }
 };
 
 // Бит j означает, что заявка j уже получила робота. Варианты с одинаковым
 // набором заявок отличаются ценой и исполнителями. Храним лучший из них.
 // Если задан fixed_job, робот 0 должен взять именно эту заявку.
-inline std::optional<Allocation> allocate(std::span<const Costs> rows, std::size_t count,
-                                          std::optional<std::size_t> fixed_job = {}) {
+template<class Value, class Relax>
+inline std::optional<Value> match_rows(std::span<const Costs> rows, std::size_t count,
+                                       std::optional<std::size_t> fixed_job, Relax relax) {
     if (!count || count > kReadyMissionWindow || count > rows.size() ||
         (fixed_job && *fixed_job >= count)) return {};
-    std::array<std::optional<Allocation>, 1u << kReadyMissionWindow> best{};
+    std::array<std::optional<Value>, 1u << kReadyMissionWindow> best{};
     best[0].emplace();
     const unsigned full = (1u << count) - 1;
     for (std::size_t r = 0; r < rows.size(); ++r) {
@@ -66,19 +69,27 @@ inline std::optional<Allocation> allocate(std::span<const Costs> rows, std::size
                 const auto j = std::countr_zero(bits);
                 const auto& prev = best[mask ^ (1u << j)];
                 if (!prev) continue;
-                const auto& c = *rows[r][j];
-                auto& target = best[mask];
-                if (target && prev->seconds + c.seconds > target->seconds) continue;
-                auto next = *prev;
-                next.robot[j] = r;
-                next.seconds += c.seconds;
-                next.metres += c.metres;
-                next.trips += !c.local;
-                if (!target || next.rank() < target->rank()) target = next;
+                relax(best[mask], *prev, *rows[r][j], r, static_cast<std::size_t>(j));
             }
         }
     }
     return best[full];
+}
+
+inline std::optional<Allocation> allocate(std::span<const Costs> rows, std::size_t count,
+                                          std::optional<std::size_t> fixed_job = {},
+                                          bool distance_first = false) {
+    return match_rows<Allocation>(rows, count, fixed_job,
+        [distance_first](auto& target, const Allocation& prev, const ApproachCost& c,
+                         std::size_t r, std::size_t j) {
+            if (!distance_first && target && prev.seconds + c.seconds > target->seconds) return;
+            auto next = prev;
+            next.robot[j] = r;
+            next.seconds += c.seconds;
+            next.metres += c.metres;
+            next.trips += !c.local;
+            if (!target || next.rank(distance_first) < target->rank(distance_first)) target = next;
+        });
 }
 
 // В группе только обычные поездки. Действия, зависимости и ручные

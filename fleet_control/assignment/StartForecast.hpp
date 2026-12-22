@@ -2,7 +2,42 @@
 
 #include "assignment/ReadyAllocation.hpp"
 
+#include <unordered_map>
+
 namespace assignment {
+
+// Первая заявка уезжает сразу. Срок для следующих заявок отсчитываем
+// один раз от её назначения. Новый State не продлевает срок.
+class StartBatches {
+public:
+    using Time = ReadyPairClock::time_point;
+    void expire(Time now);
+    void started(const Mission& job, Time now, std::int64_t wall_ms);
+    std::optional<Time> until(const Mission& head, Time now,
+                              std::size_t waiting, std::size_t idle) const;
+private:
+    struct Start {
+        Time deadline;
+        std::uint32_t priority;
+        std::int64_t created;
+    };
+    std::unordered_map<std::string, Start> starts_;
+};
+
+struct GroupFinish {
+    Allocation jobs;
+    double seconds; // Оценка до конца последней миссии без будущих задержек.
+};
+
+// Возвращаемся к обычной очереди при защищённой заявке или старте на месте.
+bool can_group(const Graph& graph, std::span<Mission* const> jobs,
+               std::span<const Start> idle, const ReadyTurns& turns);
+
+std::optional<GroupFinish> group_finish(std::vector<Costs> rows, std::span<const double> onward);
+
+std::optional<GroupFinish> plan_group(const Graph& graph, routing::Router& router,
+    const traffic::AssignmentTraffic& snapshot, std::span<Mission* const> jobs,
+    std::span<const Start> idle, const std::function<bool(const Mission&, const Start&)>& admitted);
 
 // Сравниваем два назначения одного IDLE на одном снимке, до записи в БД.
 struct StartForecast {

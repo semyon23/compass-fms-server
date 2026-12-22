@@ -12240,3 +12240,118 @@ TEST_CASE("A new job can start at the completed visit before through traffic cle
         }
     }
 }
+
+TEST_CASE("B10 and B11 compare the first available group and the later start at n066",
+          "[group-finish][decision-replay]") {
+    using namespace assignment;
+    using namespace std::chrono;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_fork_followers.json")).at("map");
+    const auto graph = read_map(map);
+    routing::Router router(graph, map.at("speed").get<double>());
+    const auto frames = json::parse(std::ifstream(dir / "v10_group_finish.json"));
+    REQUIRE(frames.size() == 2);
+    for (const auto& frame : frames) {
+        CAPTURE(frame.at("run"), frame.at("line5"), frame.at("line11"));
+        const auto created = frame.at("arrival").get<std::vector<std::int64_t>>();
+        const auto assigned = frame.at("assigned").get<std::vector<std::int64_t>>();
+        const auto recorded = frame.at("robots").get<std::vector<std::string>>();
+        REQUIRE(assigned.at(1) < created.at(4));
+        REQUIRE(assigned.at(4) < created.at(10));
+        auto make = [&](std::size_t i) {
+            Mission m{.id = std::to_string(i + 1), .map_id = graph.map_id, .created_at_ms = created.at(i)};
+            for (const auto& step : frame.at("targets").at(i)) m.steps.push_back({step.get<std::string>()});
+            return m;
+        };
+        // Реконструкция альтернативы: №1 уже отправлена. №2–6 ещё можно
+        // распределить. Разрешение №1 берём из order, старты — из начального State.
+        const auto fleet = frame.at("ready").get<std::vector<TrafficOccupant>>();
+        const auto base = frame.at("firstBase").get<ProtectedRoute>();
+        REQUIRE(base.robot == recorded[0]);
+        AssignmentTraffic snapshot(graph, fleet, {{base.robot, base}});
+        std::vector<Start> starts;
+        for (const auto& o : fleet) {
+            if (!o.has_mission && o.stationary)
+                starts.push_back({o.robot, graph.node_index.at(o.node)});
+        }
+        std::ranges::sort(starts, {}, &Start::robot);
+        REQUIRE(starts.size() == 5);
+        std::array jobs{make(1), make(2), make(3), make(4), make(5)};
+        std::vector<Mission*> queue;
+        StartBatches batches;
+        const auto t = ReadyPairClock::time_point{};
+        batches.started(make(0), t + milliseconds(assigned[0]), assigned[0]);
+        for (auto& m : jobs) {
+            queue.push_back(&m);
+            REQUIRE(can_group(graph, queue, starts, ReadyTurns{}));
+            const auto deadline = batches.until(*queue.front(), t + milliseconds(m.created_at_ms),
+                                                queue.size(), starts.size());
+            CHECK(deadline.has_value() == (queue.size() < starts.size()));
+        }
+        const auto approach = [&](std::size_t r, std::size_t j) {
+            const auto v = graph.node_index.at(jobs.at(j).steps.front().node_id);
+            const auto& start = starts.at(r);
+            return snapshot.assess(router, start.robot, start.node, graph.arrival_nodes(v), false);
+        };
+        const auto allow = [](const Mission&, const Start&) { return true; };
+        REQUIRE_FALSE(plan_group(graph, router, snapshot, queue, starts,
+            [](const Mission& m, const Start&) { return m.id != "5"; }));
+        const auto other = plan_group(graph, router, snapshot, queue, starts,
+            [](const Mission& m, const Start& s) { return m.id != "5" || s.robot != "amr-02"; });
+        REQUIRE(other);
+        CHECK(starts.at(other->jobs.robot[3]).robot != "amr-02");
+        const auto plan = plan_group(graph, router, snapshot, queue, starts, allow);
+        REQUIRE(plan);
+        const std::array expected{"amr-06", "amr-04", "amr-01", "amr-02", "amr-05"};
+        double old_distance = 0, old_finish = 0;
+        for (std::size_t j = 0; j < jobs.size(); ++j) {
+            auto pos = std::ranges::find(starts, recorded.at(j + 1), &Start::robot);
+            REQUIRE(pos != starts.end());
+            const auto a = approach(pos - starts.begin(), j);
+            REQUIRE(a);
+            REQUIRE(a->clear);
+            const auto leg = router.route(a->route.nodes.back(),
+                graph.arrival_nodes(graph.node_index.at(jobs[j].steps.back().node_id)));
+            REQUIRE(leg);
+            old_distance += cost(graph, a->route).metres;
+            old_finish = std::max(old_finish, a->route.seconds + leg->seconds);
+        }
+        CHECK(std::abs(old_finish - 97.319) < .001);
+        CHECK(std::abs(old_distance - 143.641) < .001);
+        CHECK(std::abs(plan->seconds - 74.009) < .001);
+        CHECK(std::abs(plan->jobs.metres - 68.627) < .001);
+        for (std::size_t j = 0; j < jobs.size(); ++j) {
+            const auto r = plan->jobs.robot[j];
+            REQUIRE(starts.at(r).robot == expected[j]);
+            const auto a = approach(r, j);
+            REQUIRE(a);
+            REQUIRE(a->clear);
+            if (j == 3) CHECK(std::abs(cost(graph, a->route).metres - 9.920) < .001);
+            snapshot.note_intent(starts[r].robot, a->route, 1);
+        }
+
+        // Это уже фактическая очередь обоих заездов, без переноса прогноза
+        // в будущее. №11 можно назначить только после закрытия №5.
+        REQUIRE(frame.at("completed5").get<std::int64_t>() < assigned[10]);
+        REQUIRE(recorded[4] == recorded[10]);
+        const auto late = frame.at("idle").get<std::vector<TrafficOccupant>>();
+        std::map<std::string, ProtectedRoute> others;
+        for (const auto& peer : frame.at("others").get<std::vector<ProtectedRoute>>())
+            others.emplace(peer.robot, peer);
+        AssignmentTraffic final_snapshot(graph, late, others);
+        std::vector<Start> idle;
+        for (const auto& o : late)
+            if (o.stationary && !o.has_mission) idle.push_back({o.robot, graph.node_index.at(o.node)});
+        REQUIRE(idle.size() == 1);
+        CHECK(idle[0].robot == "amr-05");
+        const auto last = make(10);
+        const auto at = graph.node_index.at(last.steps.front().node_id);
+        REQUIRE(idle.front().node == at);
+        CHECK(graph.nodes[at].id == "n066");
+        const auto local = final_snapshot.assess(router, idle.front().robot, at, graph.arrival_nodes(at), false);
+        REQUIRE(local);
+        CHECK(local->clear);
+        CHECK(local->route.edges.empty());
+        CHECK_FALSE(batches.until(last, t + milliseconds(assigned[10]), 1, 1));
+    }
+}
