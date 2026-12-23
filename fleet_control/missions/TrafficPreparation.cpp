@@ -1,9 +1,13 @@
 #include "missions/MissionRunner.hpp"
+#include "missions/BaseLog.hpp"
+#include "missions/PassHistory.hpp"
+#include "missions/TrafficPreparation.hpp"
 
 #include <algorithm>
 #include <format>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 std::vector<const Mission*> MissionRunner::sync_traffic_bases(std::span<Mission* const> active) {
     std::set<std::string> owners;
@@ -148,4 +152,63 @@ void MissionRunner::track_traffic(const Mission& mission, const Plan& plan, std:
     base_manager_.track(*graph, {mission.id, mission.robot_id, journal_attempt(mission.id), step,
         plan.progress[step], plan.routes[step], plan.edges[step], step + 1 == plan.routes.size(),
         next_moving_step(plan, step) == plan.routes.size()}, completed);
+}
+
+// Обновляем сведения о миссиях до проверки готовности. Таймер ожидания не перезапускаем.
+traffic::PassHistory::Approaches MissionRunner::begin_traffic_pass(
+    std::span<Mission* const> active, traffic::PassHistory& history) {
+    refresh_drop_documents(active);
+    const auto running = [&](const std::string& id) {
+        const auto* mission = missions_.find(id);
+        return mission && mission->state == "RUNNING";
+    };
+    passage_order_.begin(mission_stream_epoch_, running);
+    const auto inactive = [&](const auto& entry) { return !running(entry.first); };
+    std::erase_if(traffic_wait_reason_, inactive);
+    std::erase_if(detour_waits_, inactive);
+    return history.begin(running);
+}
+
+const fms::v1::RobotStatus* MissionRunner::live_traffic_state(const std::string& robot) const {
+    return traffic_availability_->live_status(robot, mission_stream_instance_);
+}
+
+void MissionRunner::recover_traffic_pass(std::span<Mission* const> active, std::int64_t now) {
+    const traffic::GroupTurnPause pause{waiting_plans_, traffic_routes_, mission_stream_epoch_,
+                                        traffic::GrantClock::now()};
+    const bool closing = !passage_order_.empty() && !checkpoint_jobs_.empty() &&
+                         traffic_inputs_ready({}) && uncertain_.empty();
+    const auto held_keys = passage_order_.pause(pause, closing, checkpoint_jobs_,
+        [&](const auto& id) { return journal_attempt(id); },
+        [&](const auto& id) { return traffic::TrafficSnapshot::usable_at(live_traffic_state(id), now).has_value(); });
+    for (auto& [mission_id, plan] : plans_) plan.grant_block.reset();
+    traffic::recover_one(active, traffic_routes_, held_keys,
+        [&](const Mission& m) { return queue_recovery_extension(m); });
+}
+
+MissionRunner::TrafficPass MissionRunner::prepare_traffic_pass(
+    std::span<Mission* const> active, std::int64_t now, traffic::PassHistory& history) {
+    auto transit = sync_traffic_bases(active);
+    auto snapshot = history.start_snapshot(mission_stream_epoch_, now,
+        traffic_availability_->traffic_occupants(), traffic_routes_,
+        [&](const auto& id) { return live_traffic_state(id); });
+
+    // Все заявки получают одну отметку времени. Индексы строим после сортировки.
+    const auto tick = traffic::GrantWait::Clock::now();
+    auto ordered = grant_candidates(active, tick);
+    auto requests = index_requests(ordered);
+    auto opposing = opposing_requests(active, ordered);
+    passage_order_.sync(traffic_routes_);
+    return {std::move(transit), std::move(snapshot), tick, std::move(ordered),
+            std::move(requests), std::move(opposing)};
+}
+
+void MissionRunner::publish_waits(std::span<const GrantCandidate> ordered) const {
+    // После пробного отказа другая ветвь этого же прохода могла установить резерв.
+    const auto now = traffic::GrantClock::now();
+    for (const auto& c : ordered) {
+        if (!c.plan->base_wait.active()) continue;
+        if (extensions_.contains(c.mission->id)) c.plan->base_wait.note("queued");
+        c.plan->base_wait.publish(now, traffic::wait_log(c.mission->id, c.mission->robot_id));
+    }
 }

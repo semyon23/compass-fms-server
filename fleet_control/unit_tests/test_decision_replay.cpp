@@ -11,6 +11,7 @@
 #include "missions/ExitConfirmation.hpp"
 #include "missions/GroupTurnPause.hpp"
 #include "missions/PassageOrder.hpp"
+#include "missions/PassHistory.hpp"
 #include "traffic/ClearBeforeDetour.hpp"
 #include "traffic/ForkReview.hpp"
 #include "missions/WorkPoint.hpp"
@@ -1419,6 +1420,7 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
     if (!path) SKIP("set FMS_TRAFFIC_REPLAY_LOG to a captured control.log");
     std::ifstream log(path);
     REQUIRE(log.is_open());
+    PassHistory history;
     Graph graph;
     std::optional<routing::Router> router;
     std::optional<TimedDetourPlanner> planner;
@@ -1441,7 +1443,8 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
             const auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
             TrafficSnapshot::Bases bases;
             for (const auto& route : held) bases.emplace(route.robot, route);
-            const TrafficSnapshot snapshot(f.at("at_ms").get<std::int64_t>(), fleet, bases,
+            // Кадры одного файла проверяем в одном условном сеансе. Полного State в них нет.
+            const auto snapshot = history.start_snapshot(1, f.at("at_ms").get<std::int64_t>(), fleet, bases,
                 [](const auto&) { return nullptr; });
             REQUIRE(snapshot.held() == held);
             REQUIRE(snapshot.occupants() == fleet);
@@ -7783,8 +7786,17 @@ TEST_CASE("Only a verified wait can survive the next planning cycle",
     REQUIRE(o.moving_order);
     std::optional<WaitContinuity::Evidence> state{{100, 101, 2, 1, *o.moving_order, o.confirmed_exit_edges, true, 1}};
     const auto evidence = [&](const ProtectedRoute&) { return state; };
-    WaitContinuity memory;
-    memory.begin(1, held, fleet);
+    PassHistory history;
+    auto& memory = history.continuity;
+    const auto observe = [&](std::uint64_t epoch) {
+        TrafficSnapshot::Bases bases;
+        for (const auto& route : held) bases.emplace(route.robot, route);
+        // Проверяем перенос решения с теми же резервами, что в начале прохода.
+        const auto snapshot = history.start_snapshot(epoch, 0, fleet, bases,
+            [](const auto&) { return nullptr; });
+        REQUIRE(snapshot.held() == held);
+    };
+    observe(1);
     auto ready = first.wait->queue;
     DetourTiming timing{planner, {}, Clock::time_point{} + 200ms, &*first.wait};
     timing.opposing_queue = [&] { return ready; };
@@ -7798,7 +7810,7 @@ TEST_CASE("Only a verified wait can survive the next planning cycle",
         memory.remember(path, first, held, fleet, evidence);
         for (auto time : {200ms, 10s + 1ms, 27'299ms}) {
             timing.tick = Clock::time_point{} + time;
-            memory.begin(1, held, fleet);
+            observe(1);
             const auto repeated = memory.repeat(path, timing, evidence);
             REQUIRE(repeated);
             REQUIRE(repeated->wait);
@@ -7806,7 +7818,7 @@ TEST_CASE("Only a verified wait can survive the next planning cycle",
             CHECK_FALSE(repeated->granted);
         }
         timing.tick = first.wait->until;
-        memory.begin(1, held, fleet);
+        observe(1);
         CHECK_FALSE(memory.repeat(path, timing, evidence));
         return;
     }
@@ -7830,13 +7842,14 @@ TEST_CASE("Only a verified wait can survive the next planning cycle",
         SECTION("waiting no longer admitted") { ready.reset(); }
         SECTION("changed queue") { ready->members.clear(); }
         SECTION("changed exit") { ready->members.begin()->second.edges.back() = 0; }
-        SECTION("interrupted cycle") { memory.begin(epoch, held, fleet); }
-        memory.begin(epoch, held, fleet);
+        SECTION("preparation paused") { history.pause(); }
+        SECTION("interrupted cycle") { observe(epoch); }
+        observe(epoch);
         CHECK_FALSE(memory.repeat(path, timing, evidence));
         return;
     }
     memory.remember(path, first, held, fleet, evidence);
-    memory.begin(1, held, fleet);
+    observe(1);
     CHECK_FALSE(memory.repeat(path, timing, evidence));
 }
 

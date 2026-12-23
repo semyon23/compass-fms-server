@@ -27,6 +27,7 @@
 #include "missions/RecoveryInventoryCache.hpp"
 #include "missions/BaseManager.hpp"
 #include "missions/PassTrace.hpp"
+#include "missions/TrafficWakeup.hpp"
 #include "missions/ControlCommandJournal.hpp"
 #include "services/Services.hpp"
 #include "fleet/AvailabilityTracker.hpp"
@@ -46,6 +47,7 @@
 #include "traffic/TransitYield.hpp"
 
 class AlarmEngine;
+namespace traffic { class PassHistory; }
 namespace assignment { struct StartForecast; class CandidateEvaluator; }
 
 // Исполнение миссий (M-3c): назначенную миссию — в dispatch, статусы из dispatch — в документ миссии.
@@ -202,11 +204,25 @@ private:
     };
     using WaitingGoals = std::multimap<std::pair<std::string_view, std::string_view>, const GrantCandidate*>;
     struct RequestIndex {
+        // Адреса в waiting_goals относятся только к исходному списку заявок.
+        RequestIndex() = default;
+        RequestIndex(const RequestIndex&) = delete;
+        RequestIndex(RequestIndex&&) = default;
+
         traffic::IntersectionRequests intersections;
         WaitingGoals waiting_goals;
     };
     using OpposingKey = std::tuple<std::string_view, std::string_view, std::string_view>;
     using OpposingRequests = std::multimap<OpposingKey, GrantCandidate>;
+    // Данные одного синхронного расчёта. Индекс ссылается на элементы ordered.
+    struct TrafficPass {
+        std::vector<const Mission*> transit_moves;
+        traffic::TrafficSnapshot snapshot;
+        traffic::GrantWait::Clock::time_point tick;
+        std::vector<GrantCandidate> ordered;
+        RequestIndex requests;
+        OpposingRequests opposing;
+    };
     struct OpposingLane {
         bool shared = false;
         const GrantCandidate* peer = nullptr;
@@ -299,6 +315,13 @@ private:
     std::vector<const Mission*> sync_traffic_bases(std::span<Mission* const> active);
     std::vector<GrantCandidate> grant_candidates(
         std::span<Mission* const> active, traffic::GrantWait::Clock::time_point tick);
+    std::map<std::string, traffic::JointApproach> begin_traffic_pass(
+        std::span<Mission* const> active, traffic::PassHistory& history);
+    const fms::v1::RobotStatus* live_traffic_state(const std::string& robot) const;
+    void recover_traffic_pass(std::span<Mission* const> active, std::int64_t now);
+    TrafficPass prepare_traffic_pass(std::span<Mission* const> active, std::int64_t now,
+                                     traffic::PassHistory& history);
+    void publish_waits(std::span<const GrantCandidate> ordered) const;
     static RequestIndex index_requests(std::span<const GrantCandidate> ordered);
     traffic::TrafficPassages traffic_passages(std::span<Mission* const> active) const;
     bool ready_to_cross(const Mission& mission, const Plan& plan, std::size_t step,
@@ -499,7 +522,7 @@ private:
     std::map<std::string, traffic::DetourWait> detour_waits_;
     traffic::JointCycle joint_cycle_;
     traffic::PassageOrder passage_order_;
-    std::map<std::string, std::chrono::steady_clock::time_point> detour_state_deadlines_;
+    traffic::TrafficWakeup traffic_wakeup_;
     std::map<std::string, Mission> drop_documents_;
     std::map<std::string, std::chrono::steady_clock::time_point> drop_lookup_due_;
     std::set<std::string> drop_lookups_;
