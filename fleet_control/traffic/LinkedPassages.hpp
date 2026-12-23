@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -40,10 +41,16 @@ struct FutureOpposition {
     bool operator==(const FutureOpposition&) const = default;
 };
 
+// Один сосед может встретиться несколько раз. Сохраняем самое строгое основание.
+enum class PassageClaim { Base, Horizon, NextStep };
+using PassageNeighbors = std::map<std::string, PassageClaim>;
+
 struct LinkedPassages {
     std::vector<SharedSection> sections; // Ближайший участок и следующий на этом же шаге.
     std::vector<FutureOpposition> future; // Следующий шаг соседа не занимает дорогу.
     std::size_t approach_edges = 0;      // Новые рёбра до входа. Это ещё не разрешение.
+    // first — абсолютный индекс в плане. Встречи до него уже учтены.
+    [[nodiscard]] PassageNeighbors neighbors_from(std::size_t first) const;
     bool operator==(const LinkedPassages&) const = default;
 };
 
@@ -53,5 +60,14 @@ using PassageSnapshot = std::map<std::string, LinkedPassages>;
 // что общих узлов нет. Габариты и возможность остановки проверяем отдельно.
 [[nodiscard]] std::optional<PassageSnapshot> linked_passages(
     const Graph& graph, std::span<const PassageRoute> routes);
+
+struct PassageGroup {
+    std::set<std::string> members; // Только текущие шаги, включая одиночные маршруты.
+    std::set<std::string> future;  // Встречные заявки извне. Они не соединяют группы.
+    bool operator==(const PassageGroup&) const = default;
+};
+
+// Один вариант пути на снимок linked_passages. Состав группы не даёт разрешения ехать.
+[[nodiscard]] std::vector<PassageGroup> passage_groups(const PassageSnapshot& snapshot);
 
 } // namespace traffic

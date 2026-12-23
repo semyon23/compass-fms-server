@@ -57,11 +57,12 @@ inline void replay_continuation(const Graph& graph, std::span<const TrafficOccup
     REQUIRE(gate_record(gate,tick) == row.at("before"));
     REQUIRE(gate.free_nodes == row.at("free_nodes"));
     RouteContinuation choice;
-    for (auto action : {A::Follow,A::Approach,A::WaitForExit,A::WaitForBoundary,A::ReplaceTail})
+    for (auto action : {A::Follow,A::Approach,A::WaitForExit,A::WaitForBoundary,A::ReplaceTail,A::TurnToStop})
         if (row.at("action") == action_name(action)) choice.action = action;
     REQUIRE(choice.action != A::Recheck);
     row.at("edges").get_to(choice.edges);
     row.at("waiting_for").get_to(choice.waiting_for);
+    if (gate.detour && row.contains("passage")) choice.offered_edges = gate.detour->edges;
     if (const auto p=row.find("path"); p!=row.end()) {
         auto& path = choice.shortcut.emplace();
         p->at("edges").get_to(path.edges);

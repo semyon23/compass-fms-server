@@ -1,6 +1,6 @@
 #include "traffic/RouteContinuation.hpp"
 #include "traffic/ClearBeforeDetour.hpp"
-#include "traffic/RouteTail.hpp"
+#include "traffic/RouteInspection.hpp"
 
 #include <algorithm>
 #include <set>
@@ -11,21 +11,9 @@ namespace {
 using Path = std::span<const std::uint32_t>;
 using Tail = ContinuationRequest::Tail;
 using Action = RouteContinuation::Action;
+} // namespace
 
-struct Review {
-    const RouteScene& scene;
-    const ContinuationRequest& request;
-    const ProtectedRoute& base;
-    std::span<const ProtectedRoute> held;
-};
-
-struct Option {
-    std::size_t clear{}; // Физически свободные рёбра после конца base.
-    std::size_t stop{};  // Из них доступны до проверенной остановки.
-    std::optional<std::size_t> following_from; // Индекс первого общего попутного ребра.
-    std::optional<Time> release; // Прогноз. Отсутствие прогноза сохраняет резерв.
-    std::string blocker;
-};
+namespace inspection {
 
 bool valid_request(const Review& r) {
     const auto& [s, q, base, held] = r;
@@ -73,7 +61,7 @@ std::optional<Time> release_time(const Review& r, const ProtectedRoute& path,
 // Сначала ограничиваем предложение перекрёстком, затем проверяем общие выезды.
 // Если выход занят, не обрезаем разрешение внутри перекрёстка.
 std::size_t safe_prefix(const Review& r, const ProtectedRoute& path, std::size_t clear,
-                        std::optional<std::size_t> following_from) {
+                        std::optional<std::size_t> following_from, std::span<const ProtectedRoute> fixed) {
     if (!clear) return 0;
     const auto& s = r.scene;
     const auto at = r.base.edges.size();
@@ -101,15 +89,15 @@ std::size_t safe_prefix(const Review& r, const ProtectedRoute& path, std::size_t
     trial.terminal_parking &= at + *end == path.edges.size();
     trial.edges.resize(at + *end);
     trial.nodes.resize(trial.edges.size() + 1);
-    const auto safe = longest_safe_base(s.graph, s.router, s.fleet, s.held, {}, trial, s.exits, can_stop);
+    const auto safe = longest_safe_base(s.graph, s.router, s.fleet, s.held, fixed, trial, s.exits, can_stop);
     return safe ? safe->edges.size() - at : 0;
 }
 
 void inspect_blocker(const Review& r, const ProtectedRoute& path, const GateResult& gate, Option& option) {
     const auto peer = r.scene.held.find(gate.blocking_robot);
+    option.blocker = gate.blocking_robot;
     if (peer == r.scene.held.end() || !r.request.observe) return;
     const auto& leader = peer->second;
-    option.blocker = leader.robot;
     const auto state = r.request.observe(leader);
     if (!state.fresh || !state.moving_order || state.moving_order->map_version != path.version ||
         !state.confirmed_exit_edges || state.confirmed_exit_edges > leader.edges.size() - leader.reached)
@@ -158,16 +146,20 @@ std::optional<RouteScore> score(const Review& r, const TailCost& cost, const Opt
 }
 
 // Обратные рёбра входят во время движения. Их цена служит порогом смены пути.
-bool improves(const Review& r, const routing::Route& via, const RouteContinuation& out) {
-    if (!out.scores[1] || select_route_score(out.scores) != 1) return false;
+bool return_pays_off(const Review& r, const routing::Route& via, const RouteScore& old,
+                     const RouteScore& next) {
     const auto nodes = Path(r.request.plan.nodes).subspan(r.base.edges.size());
     const auto back = extra_return_edges(r.base, nodes, via);
-    if (back.empty() || !out.scores[0]) return true;
-    const auto& old = *out.scores[0];
-    const auto& next = *out.scores[1];
+    if (back.empty()) return true;
     const auto gain = old.finish + old.penalty - (next.finish + next.penalty);
     return gain > std::min(r.scene.router.path_seconds(back) * 1000., double(DetourTiming::max_exit_wait));
 }
+
+} // namespace inspection
+
+namespace {
+using inspection::Review;
+using inspection::Option;
 
 void compare_shortcut(const Review& r, const routing::Route& via, const TailCost& cost,
                       const Option& current, RouteContinuation& out) {
@@ -186,19 +178,16 @@ void compare_shortcut(const Review& r, const routing::Route& via, const TailCost
     // Срок идёт и во время подъезда. Вычитаем поездку только из оценки простоя.
     if (blocked && out.scores[1] && *alternative.release > q.wait_left)
         out.scores[1]->usable = false;
-    if (!improves(r, via, out)) return;
+    if (!out.scores[1] || select_route_score(out.scores) != 1) return;
+    if (out.scores[0] && !return_pays_off(r, via, *out.scores[0], *out.scores[1])) return;
 
     // На ходу сохраняем выданный поворот. До подтверждения можно продлить
     // только одинаковые направленные рёбра обоих продолжений.
-    if (!blocked && q.tail == Tail::Confirmed && alternative.stop > common) {
-        out.action = Action::ReplaceTail;
-        out.edges = alternative.stop;
-    } else if (shared) {
+    if (shared) {
         out.action = Action::Approach;
         out.edges = shared;
     } else {
-        if (s.window.is_junction(base.nodes.back()) || !s.can_stop(q.plan, base.edges.size(), {}) ||
-            (!blocked && q.tail == Tail::Confirmed)) return;
+        if (s.window.is_junction(base.nodes.back()) || !s.can_stop(q.plan, base.edges.size(), {})) return;
         out.action = blocked ? Action::WaitForExit : Action::WaitForBoundary;
         out.edges = 0;
     }
@@ -212,13 +201,33 @@ const std::optional<routing::Route>& ShortcutSearch::find(
     const Key key{router.network_id(), from, goal};
     if (key_ != key) {
         path_ = router.route(from, std::span(&goal, 1), {}, RouteAlternatives::limit);
+        other_.reset();
+        tried_other_ = false;
         key_ = key;
     }
     return path_;
 }
 
+const std::optional<routing::Route>& ShortcutSearch::other_exit(
+    const Graph& graph, routing::Router& router, std::uint32_t from, std::uint32_t goal) {
+    const auto& direct = find(router, from, goal);
+    if (!tried_other_ && direct && direct->nodes.size() > 1) {
+        // Исключаем только первый поворот. Дальше пути могут снова соединиться.
+        const auto first = direct->nodes[1];
+        other_ = router.route(from, std::span(&goal, 1), [&](auto edge, auto to) {
+            return graph.edges[edge].from != from || to != first;
+        }, RouteAlternatives::limit);
+        tried_other_ = true;
+    }
+    return other_;
+}
+
 RouteContinuation review_continuation(const RouteScene& scene, const ContinuationRequest& request,
                                       ShortcutSearch* search) {
+    ShortcutSearch local;
+    auto& geometry = search ? *search : local;
+    // На границе сравниваем группу один раз. На ходу сохраняем поворот из base.
+    if (request.tail == Tail::Confirmed) return review_passage(scene, request, geometry);
     const auto& plan = request.plan;
     const auto it = scene.held.find(plan.robot);
     if (it == scene.held.end()) return {};
@@ -242,8 +251,7 @@ RouteContinuation review_continuation(const RouteScene& scene, const Continuatio
     if (request.tail == Tail::Locked) return out;
 
     // Одна ограниченная попытка поиска от конца base до прежней цели шага.
-    ShortcutSearch local;
-    const auto& via = (search ? *search : local).find(scene.router, nodes.front(), nodes.back());
+    const auto& via = geometry.find(scene.router, nodes.front(), nodes.back());
     if (!via || std::ranges::equal(edges, via->edges)) return out;
     const auto shorter = tail_cost(scene.graph, scene.window, via->nodes, via->edges);
     if (shorter && shorter->drive + shorter->penalty < cost->drive + cost->penalty)

@@ -5,6 +5,7 @@
 #include <set>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace traffic {
 namespace {
@@ -93,6 +94,75 @@ std::optional<PassageSnapshot> linked_passages(const Graph& graph, std::span<con
             out.approach_edges = out.sections.front().first - base.nodes.size();
     }
     return result;
+}
+
+PassageNeighbors LinkedPassages::neighbors_from(std::size_t first) const {
+    PassageNeighbors result;
+    for (const auto& section : sections) {
+        for (const auto& c : section.contacts) {
+            if (c.at < first) continue;
+            if (c.peer_held) result.insert_or_assign(c.peer, PassageClaim::Base);
+            else result.try_emplace(c.peer, PassageClaim::Horizon);
+        }
+    }
+    for (const auto& next : future)
+        if (next.edge >= first) result.try_emplace(next.peer, PassageClaim::NextStep);
+    return result;
+}
+
+namespace {
+
+using PassageLinks = std::map<std::string, std::set<std::string>>;
+
+bool links_groups(const PassageContact& contact, const LinkedPassages& peer) {
+    // Если сосед уже получил этот узел, его дальность не имеет значения.
+    if (contact.peer_held) return true;
+    if (contact.held) return false; // Связь добавит сосед, когда ему понадобится этот узел.
+
+    // Два horizon связывают группы только при одном и том же визите с обеих сторон.
+    return std::ranges::any_of(peer.sections, [&](const auto& section) {
+        return section.first <= contact.peer_at && contact.peer_at <= section.last;
+    });
+}
+
+PassageLinks passage_links(const PassageSnapshot& snapshot) {
+    PassageLinks links;
+    for (const auto& [id, view] : snapshot) {
+        auto& neighbors = links[id]; // Сохраняем и тех, кто может ехать независимо.
+        for (const auto& section : view.sections) {
+            for (const auto& contact : section.contacts) {
+                if (!links_groups(contact, snapshot.at(contact.peer))) continue;
+                neighbors.insert(contact.peer);
+                links[contact.peer].insert(id);
+            }
+        }
+    }
+    return links;
+}
+
+} // namespace
+
+std::vector<PassageGroup> passage_groups(const PassageSnapshot& snapshot) {
+    const auto links = passage_links(snapshot);
+    std::vector<PassageGroup> groups;
+    std::set<std::string> seen;
+    // Обходим цепочки без рекурсии. Каждый робот входит ровно в одну группу.
+    for (const auto& [id, neighbors] : links) {
+        if (!seen.insert(id).second) continue;
+        auto& group = groups.emplace_back();
+        std::vector<std::string> pending{id};
+        while (!pending.empty()) {
+            auto robot = std::move(pending.back());
+            pending.pop_back();
+            group.members.insert(robot);
+            for (const auto& next : snapshot.at(robot).future) group.future.insert(next.peer);
+            for (const auto& peer : links.at(robot))
+                if (seen.insert(peer).second) pending.push_back(peer);
+        }
+        // Будущий шаг участника своей группы не является внешней заявкой.
+        for (const auto& member : group.members) group.future.erase(member);
+    }
+    return groups;
 }
 
 } // namespace traffic

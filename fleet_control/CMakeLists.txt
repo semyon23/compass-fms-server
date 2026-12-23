@@ -54,6 +54,8 @@ add_executable(fleet_control fc_main.cpp
         traffic/RouteAlternatives.cpp
         traffic/RouteEvaluation.cpp
         traffic/RouteContinuation.cpp
+        traffic/PassageChoice.cpp
+        traffic/PassageReview.cpp
         traffic/RouteReview.cpp
         traffic/TurnRoutes.cpp
         traffic/PointPassage.cpp
@@ -112,6 +114,8 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_point_passage.cpp
             unit_tests/test_decision_replay.cpp
             unit_tests/test_group_passage.cpp
+            unit_tests/test_passage_groups.cpp
+            unit_tests/test_passage_choice.cpp
             unit_tests/test_route_alternatives.cpp
             unit_tests/test_route_selection.cpp
             unit_tests/test_route_continuation.cpp
@@ -145,6 +149,8 @@ if(FMS_BUILD_TESTS)
             traffic/RouteAlternatives.cpp
             traffic/RouteEvaluation.cpp
             traffic/RouteContinuation.cpp
+            traffic/PassageChoice.cpp
+            traffic/PassageReview.cpp
             traffic/RouteReview.cpp
             traffic/TurnRoutes.cpp
             traffic/PointPassage.cpp

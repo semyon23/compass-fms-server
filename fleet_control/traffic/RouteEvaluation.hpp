@@ -29,6 +29,10 @@ struct RouteScene {
     std::function<bool(const ProtectedRoute&, std::size_t, std::string_view)> can_stop;
 };
 
+// Сверяем маршруты и резервы одной карты до сравнения очередей или ветвей.
+[[nodiscard]] std::optional<PassageSnapshot> checked_passages(
+    const RouteScene&, std::span<const PassageRoute>);
+
 struct LinkedOrder {
     // Новые рёбра, допустимые сейчас. Нули означают, что вариант закрыт.
     std::array<std::size_t, 2> edges{};

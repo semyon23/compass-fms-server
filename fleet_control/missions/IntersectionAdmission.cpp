@@ -119,6 +119,48 @@ traffic::ProtectedRoute MissionRunner::requested_path(
     return path;
 }
 
+// У очереди и выбора пути один источник планов. Ссылки действуют только внутри visit.
+bool MissionRunner::with_passage_routes(const Graph& graph, const OpposingRequests& opposing,
+    const std::map<std::string_view, const GrantCandidate*>& candidates,
+    const std::function<bool(std::span<const traffic::PassageRoute>)>& visit) const {
+    const auto& map = graph.map_id;
+    std::map<std::string, std::vector<std::uint32_t>> future;
+    for (const auto& [lane, c] : opposing) {
+        const auto& m = *c.mission;
+        if (m.map_id != map || !m.current_step || c.step != static_cast<std::size_t>(*m.current_step) + 1 ||
+            extensions_.contains(m.id) || future.contains(m.robot_id)) continue;
+        // Только подтверждённая заявка следующего шага. Это не резерв.
+        if (c.plan->traffic_version != graph.version || c.step >= c.plan->edges.size()) return false;
+        const auto& edges = c.plan->edges[c.step];
+        const auto n = std::min(edges.size(), traffic::GrantWindow::intersection_lookahead);
+        auto& next = future[m.robot_id];
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto edge = graph.edge_index.find(edges[k]);
+            if (edge == graph.edge_index.end()) return false;
+            next.push_back(edge->second);
+        }
+    }
+    std::map<std::string, traffic::ProtectedRoute> plans;
+    std::vector<traffic::PassageRoute> routes;
+    for (const auto& [id, base] : traffic_routes_) {
+        if (base.map != map) continue;
+        const auto it = candidates.find(id);
+        if (it == candidates.end() || extensions_.contains(it->second->mission->id)) {
+            routes.push_back({base, base, future[id]});
+            continue;
+        }
+        const auto& c = *it->second;
+        const auto& state = c.plan->progress[c.step];
+        if (c.plan->traffic_version != graph.version || c.plan->status_instance != mission_stream_instance_ ||
+            base.nodes.size() != state.released_nodes() || base.reached != state.last_node_index())
+            return false;
+        auto& path = plans.emplace(id, requested_path(graph, c, base)).first->second;
+        path.terminal_parking = next_moving_step(*c.plan, c.step) == c.plan->routes.size();
+        routes.push_back({base, path});
+    }
+    return visit(routes);
+}
+
 bool MissionRunner::has_ready_opposing(const Graph& graph, const Mission& mission, const OpposingRequests& requests,
                                        std::span<const std::uint32_t> path, std::int64_t now,
                                        std::vector<traffic::ReadyPassage>* group) const {

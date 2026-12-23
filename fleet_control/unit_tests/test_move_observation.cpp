@@ -98,6 +98,13 @@ TEST_CASE("Only aligned streams confirm a stop for a new tail", "[move-observati
     CHECK(stop != old);
     CHECK_FALSE(m.read().renewal(planner));
     CHECK(m.read().motion(planner.forecast,100).boundary_state_ms == 100);
+    // Возраст прогноза соседа и срок подтверждённой остановки — разные условия.
+    // Стоящий робот не обязан повторять запрос на каждом такте control.
+    m.progress.set_base_requested(false);
+    CHECK(m.read(29'999).revision(12,0) == stop);
+    CHECK(m.read(30'000).revision(12,0) == stop);
+    CHECK_FALSE(m.read(30'001).revision(12,0));
+    CHECK_FALSE(m.read(29'999).motion(planner.forecast,100).fresh);
     m.state.set_driving(true);
     CHECK_FALSE(m.read().revision(12,0));
 }

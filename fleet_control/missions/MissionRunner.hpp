@@ -297,6 +297,9 @@ private:
     bool has_ready_opposing(const Graph& graph, const Mission& mission, const OpposingRequests& requests,
                             std::span<const std::uint32_t> path, std::int64_t now,
                             std::vector<traffic::ReadyPassage>* group = nullptr) const;
+    bool with_passage_routes(const Graph&, const OpposingRequests&,
+        const std::map<std::string_view, const GrantCandidate*>&,
+        const std::function<bool(std::span<const traffic::PassageRoute>)>& visit) const;
     static traffic::ProtectedRoute requested_path(const Graph&, const GrantCandidate&,
                                                   const traffic::ProtectedRoute&);
     struct GroupPassage {

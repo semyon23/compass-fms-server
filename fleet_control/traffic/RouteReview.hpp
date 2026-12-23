@@ -8,6 +8,10 @@ namespace traffic {
 
 [[nodiscard]] std::string_view action_name(RouteContinuation::Action action);
 
+// Частичное разрешение может защищать выезд. Сравниваем только полный объезд
+// или продолжение ранее изменённого пути.
+[[nodiscard]] bool can_review_passage(const GateResult&, std::size_t issued_nodes, bool on_detour);
+
 // На один план миссии. Решение и разрешения не переживают снимок.
 // Храним геометрию поиска и срок первого ожидания на выбранной развилке.
 class RouteReview {

@@ -112,6 +112,17 @@ inline json continuation_record(const RouteContinuation& choice, const GateResul
         record["before"] = gate_record(original, tick);
         record["free_nodes"] = original.free_nodes;
     }
+    if (choice.passage) {
+        const auto& group = *choice.passage;
+        auto& comparison = record["passage"];
+        comparison["selected"] = group.selected ? json(*group.selected) : json(nullptr);
+        comparison["options"] = json::array();
+        for (const auto& option : group.options)
+            comparison["options"].push_back({{"result", passage_result_name(option.result)},
+                {"metres", option.metres}, {"clear", option.clear}, {"edges", option.edges},
+                {"blocker", option.blocker}, {"delayed", option.delayed},
+                {"release_ms", option.release ? json(*option.release) : json(nullptr)}});
+    }
     if (choice.shortcut) {
         const auto& via = *choice.shortcut;
         record["path"] = {{"nodes", via.nodes}, {"edges", via.edges}, {"seconds", via.seconds}};

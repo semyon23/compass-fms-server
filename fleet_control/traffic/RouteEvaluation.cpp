@@ -323,9 +323,11 @@ std::optional<Time> detour_wait(const RouteScene& s, const ProtectedRoute& a,
     if (ready == kForever) return {};
     return std::max<Time>(0, ready - arrival);
 }
+} // namespace
+
 std::optional<PassageSnapshot> checked_passages(
     const RouteScene& s, std::span<const PassageRoute> routes) {
-    if (routes.size() < 2 || !s.can_stop) return {};
+    if (routes.empty() || !s.can_stop) return {};
     auto snapshot = linked_passages(s.graph, routes);
     if (!snapshot) return {};
 
@@ -339,6 +341,7 @@ std::optional<PassageSnapshot> checked_passages(
     return snapshot;
 }
 
+namespace {
 LinkedChoice compare_pair(const RouteScene& s, std::span<const PassageRoute> routes,
                           const PassageSnapshot& snapshot) {
     using Pick = LinkedChoice::Pick;
@@ -384,13 +387,10 @@ LinkedChoice compare_pair(const RouteScene& s, std::span<const PassageRoute> rou
         approach[i] = through(plan, base.reached + count);
         schedule.drive[i] = s.window.remaining_time(Path(exit[i].edges).subspan(base.reached), {0, 1.});
 
-        // Чужой горизонт не закрывает проезд. Без времени освобождения
-        // следующего участка не переносим туда очередь ради местного выигрыша.
-        for (const auto& part : view.sections)
-            for (const auto& c : part.contacts)
-                if (c.peer != peer && c.at >= last) out.downstream.insert(c.peer);
-        for (const auto& next : view.future)
-            if (next.edge >= last) out.downstream.insert(next.peer);
+        // Напарника уже учли. Остальных учитываем от последнего общего узла пары.
+        // Наличие чужого horizon само по себе не запрещает проезд.
+        for (const auto& [id, claim] : view.neighbors_from(last))
+            if (id != peer) out.downstream.insert(id);
     }
 
     // Два подъезда проверяем вместе. У каждого должен быть свой новый участок.
@@ -452,7 +452,7 @@ LinkedChoice compare_pair(const RouteScene& s, std::span<const PassageRoute> rou
 
 LinkedChoice compare_linked_orders(const RouteScene& s, std::span<const PassageRoute> routes) {
     const auto snapshot = checked_passages(s, routes);
-    return snapshot ? compare_pair(s, routes.first(2), *snapshot) : LinkedChoice{};
+    return snapshot && routes.size() >= 2 ? compare_pair(s, routes.first(2), *snapshot) : LinkedChoice{};
 }
 
 bool LinkedTurn::fits(const ProtectedRoute& offer) const {

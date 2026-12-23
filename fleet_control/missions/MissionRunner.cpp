@@ -3049,44 +3049,16 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (!planner) continue;
                 // Пустой идентификатор сохраняет защиту выездов обоих участников.
                 with_scene(graph, planner->grant_window, {}, [&](const auto& scene) {
-                    std::map<std::string, std::vector<std::uint32_t>> future;
-                    for (const auto& [lane, c] : opposing) {
-                        const auto& m = *c.mission;
-                        if (m.map_id != map || !m.current_step || c.step != static_cast<std::size_t>(*m.current_step) + 1 ||
-                            extensions_.contains(m.id) || future.contains(m.robot_id)) continue;
-                        // Только подтверждённая заявка следующего шага. Это не резерв.
-                        if (c.plan->traffic_version != graph.version || c.step >= c.plan->edges.size()) return false;
-                        const auto& edges = c.plan->edges[c.step];
-                        const auto n = std::min(edges.size(), traffic::GrantWindow::intersection_lookahead);
-                        auto& next = future[m.robot_id];
-                        for (std::size_t k = 0; k < n; ++k) {
-                            const auto edge = graph.edge_index.find(edges[k]);
-                            if (edge == graph.edge_index.end()) return false;
-                            next.push_back(edge->second);
-                        }
-                    }
-                    std::map<std::string, traffic::ProtectedRoute> plans;
-                    std::vector<traffic::PassageRoute> routes;
-                    for (const auto& [id, base] : traffic_routes_) {
-                        if (base.map != map) continue;
-                        const auto it = candidates.find(id);
-                        if (it == candidates.end() || extensions_.contains(it->second->mission->id)) {
-                            routes.push_back({base, base, future[id]});
-                            continue;
-                        }
-                        const auto& c = *it->second;
-                        const auto& state = c.plan->progress[c.step];
-                        if (c.plan->traffic_version != graph.version || c.plan->status_instance != mission_stream_instance_ ||
-                            base.nodes.size() != state.released_nodes() || base.reached != state.last_node_index())
-                            return false;
-                        auto& path = plans.emplace(id, requested_path(graph, c, base)).first->second;
-                        path.terminal_parking = next_moving_step(*c.plan, c.step) == c.plan->routes.size();
-                        routes.push_back({base, path});
-                    }
-                    linked.merge(traffic::linked_turns(scene, routes, ready));
-                    return true;
+                    return with_passage_routes(graph, opposing, candidates, [&](auto routes) {
+                        linked.merge(traffic::linked_turns(scene, routes, ready));
+                        return true;
+                    });
                 });
             }
+            // Сохраняем выбранные выезды до установки первого реального резерва.
+            std::map<std::string, std::vector<traffic::ProtectedRoute>> earlier_by_map;
+            for (const auto& [id, prior] : linked)
+                if (prior.moves()) earlier_by_map[prior.limit.map].push_back(prior.limit);
             const auto select_pair = [&](const GrantCandidate& c, const Graph& graph,
                                          const traffic::ProtectedRoute& path, const traffic::GateResult& gate,
                                          const traffic::DetourTiming& timing) -> std::optional<Turn> {
@@ -3334,26 +3306,40 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const bool independent = candidate.step_attempt == 1 && !stage_first_base && !turn && !plan.detour_review &&
                     !timing.transit_clearance && !timing.waiting && !group_holds_.contains(mission->id) &&
                     branches.allows(*mission, step, wanted, plan.service_turn);
-                const auto review = [&](Tail mode) {
+                const auto review = [&](Tail mode, const routing::Route* detour = nullptr) {
                     checked = revision_of(candidate);
                     if (!checked) return false;
-                    return with_scene(*graph, timed->grant_window, mission->robot_id, [&](const auto& scene) {
-                        constexpr auto budget = traffic::DetourTiming::max_exit_wait;
-                        const auto left = budget - std::min<std::uint64_t>(budget, candidate.rank.wait_ms);
-                        choice = plan.route_review.evaluate(scene, {wanted, mode, remaining,
+                    constexpr auto budget = traffic::DetourTiming::max_exit_wait;
+                    const auto left = budget - std::min<std::uint64_t>(budget, candidate.rank.wait_ms);
+                    std::span<const traffic::ProtectedRoute> earlier;
+                    if (mode == Tail::Confirmed && grants == linked_at && !linked.empty())
+                        earlier = earlier_by_map[mission->map_id];
+                    const auto evaluate = [&](const auto& scene, const auto& path,
+                                              std::span<const traffic::PassageRoute> routes = {}) {
+                        choice = plan.route_review.evaluate(scene, {path, mode, remaining,
                             static_cast<traffic::Time>(left), timing.observe,
-                            [&](const auto& path, auto i) { return same_direction(path.nodes, i); }}, decision_tick);
+                            [&](const auto& p, auto i) { return same_direction(p.nodes, i); },
+                            routes, earlier, detour}, decision_tick);
                         return choice.action != Action::Recheck;
+                    };
+                    return with_scene(*graph, timed->grant_window, mission->robot_id, [&](const auto& scene) {
+                        if (mode != Tail::Confirmed) return evaluate(scene, wanted);
+                        return with_passage_routes(*graph, opposing, candidates, [&](auto routes) {
+                            // Берём тот же план с признаком конечной стоянки, что и для очереди.
+                            for (const auto& r : routes)
+                                if (r.base.robot == mission->robot_id) return evaluate(scene, r.plan, routes);
+                            return false;
+                        });
                     });
                 };
                 // Пересчёт на ходу не разрешает replace_tail. Циклический выезд из
                 // рабочей точки и проезд группы сохраняют свои ограничения.
                 const bool changed_path = independent && plan.traffic_detours[step] && !local_departure;
-                if (changed_path && !review(at_boundary ? Tail::Confirmed : Tail::Review)) {
+                if (changed_path && !at_boundary && !review(Tail::Review)) {
                     plan.base_wait.note("recheck");
                     continue;
                 }
-                const bool compare_tail = changed_path && (choice.shortcut || choice.scores[0]);
+                const bool compare_tail = changed_path && (at_boundary || choice.shortcut || choice.scores[0]);
                 if (compare_tail) recheck_clear_tail = false;
                 // При занятой общей цели нельзя оценить весь путь. Тогда проверяем
                 // только подъезд к последней развилке по прежнему правилу.
@@ -3458,6 +3444,15 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (kept) capture.observe([](json& f) { f["wait_reused"] = true; });
                 else if (stable_boundary && allowed.wait)
                     continuity.remember(wanted, allowed, held, occupants, evidence);
+                // Сначала проверяем физический проход. На остановке сравниваем
+                // найденный объезд с остальными путями до формирования заявки.
+                auto detour_group = choose_detour_group(allowed);
+                if (independent && at_boundary && !local_departure && !detour_group &&
+                    traffic::can_review_passage(allowed, old_size, changed_path) &&
+                    !review(Tail::Confirmed, allowed.detour ? &*allowed.detour : nullptr)) {
+                    plan.base_wait.note("recheck");
+                    if (!choice.passage || choice.action != Action::Recheck) continue;
+                }
                 // Если путь не менялся, проверяем попутный подъезд только у живого ведущего.
                 if (independent && !changed_path && !allowed.wait && !allowed.detour &&
                     allowed.free_nodes > old_size && traffic_routes_.contains(allowed.blocking_robot) &&
@@ -3469,10 +3464,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 const bool contested = choice.shortcut && (timing.ready_opposing(direct) ||
                                                             timing.ready_opposing(choice.shortcut->nodes));
                 // Не копируем найденные объезды и решения SIPP в обычном проходе.
-                const auto original = checked && !allowed.wait && !allowed.detour ? allowed : traffic::GateResult{};
+                const auto original = checked && !allowed.wait ? allowed : traffic::GateResult{};
                 bool reviewed = checked && !contested &&
                     traffic::apply_continuation(choice, current, wanted, allowed);
-                auto detour_group = choose_detour_group(allowed);
+                if (reviewed) detour_group = choose_detour_group(allowed);
                 if (reviewed && detour_group) {
                     // Участок попал в общую очередь. Выбор одного робота её не меняет.
                     allowed = original;
@@ -3498,7 +3493,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         reviewed = false;
                         // Если выход с новой ветки закрыт очередью или стоянкой,
                         // перепроверяем исходный подъезд без повторного выбора той же ветки.
-                        if (allowed.free_nodes) detour_router = nullptr;
+                        if (allowed.free_nodes || choice.passage) detour_router = nullptr;
                         recheck_clear_tail = false;
                         recheck_cyclic_approach = false;
                         timing.fork.reset();
@@ -3509,11 +3504,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     }
                 }
 
+                const bool recheck = choice.passage && choice.action == Action::Recheck;
                 const bool hold = reviewed && !choice.edges;
                 if (checked) capture.continuation(choice, original, reviewed, decision_tick);
                 const auto unreleased = std::span(plan.routes[step]).subspan(old_size - 1);
                 std::optional<GroupPassage> entry_group;
-                if (!hold && !allowed.granted && !allowed.detour && !allowed.wait &&
+                if (!hold && !recheck && !allowed.granted && !allowed.detour && !allowed.wait &&
                     !wait_for_step_confirmation && progress.waiting_for_release() &&
                     at_opposing_entry(opposing, *mission, unreleased) &&
                     ready_to_cross(*mission, plan, step, *graph, current)) {
@@ -3535,6 +3531,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 }
                 capture.gate(allowed, timing, entry_group, stage_first_base, recheck_departure,
                              recheck_clear_tail, recheck_cyclic_approach, detour_router, wait_for_step_confirmation);
+                if (recheck) {
+                    capture.finish(*graph, direct, opposing, mission->robot_id);
+                    continue;
+                }
                 if (hold) {
                     plan.base_wait.note("review", choice.waiting_for);
                     // При выезде соседа пересчитаем путь сразу по State.

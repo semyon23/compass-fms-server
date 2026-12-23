@@ -65,6 +65,10 @@ struct Road {
             const auto it=observations.find(r.robot);
             return it==observations.end() ? DetourObservation{} : it->second;
         },[&](const auto&,auto){return follow;}};
+        std::vector<PassageRoute> routes;
+        for (const auto& [id, base] : held)
+            routes.push_back({base, id == plan.robot ? plan : base});
+        request.routes = routes;
         return review ? review->evaluate(scene,request,now) : review_continuation(scene,request);
     }
 };
@@ -417,8 +421,11 @@ TEST_CASE("Saved B15 and A keep each issued edge at the fork and behind the lead
         const auto saved = held;
         const auto mode = f.at("run")=="A" ? Tail::Locked : moving ? Tail::Review : Tail::Confirmed;
         const RouteScene scene{graph,router,window,fleet,held,{},can_stop};
+        std::vector<PassageRoute> plans;
+        for (const auto& [id, saved_base] : held)
+            plans.push_back({saved_base, id == plan.robot ? plan : saved_base});
         const ContinuationRequest request{plan,mode,f.at("remaining").get<Time>(),
-                                          DetourTiming::max_exit_wait,observe,follow};
+                                          DetourTiming::max_exit_wait,observe,follow,plans};
         const auto answer = reviews[plan.key].evaluate(scene,request,{});
         CHECK(review_continuation(scene,request).action == answer.action);
         const auto routes = f.at("held").get<std::vector<ProtectedRoute>>();

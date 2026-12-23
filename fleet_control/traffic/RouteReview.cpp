@@ -20,9 +20,18 @@ std::string_view action_name(RouteContinuation::Action action) {
     case Action::WaitForExit: return "wait_exit";
     case Action::WaitForBoundary: return "wait_boundary";
     case Action::ReplaceTail: return "replace_tail";
+    case Action::TurnToStop: return "turn_to_stop";
     case Action::Recheck: return "recheck";
     }
     return "recheck";
+}
+
+bool can_review_passage(const GateResult& gate, std::size_t issued_nodes, bool on_detour) {
+    if (gate.wait || gate.review_at_fork || gate.first_approach || gate.shorter_tail) return false;
+    if (!gate.detour) return on_detour;
+    return gate.granted && !gate.detour->edges.empty() &&
+        gate.detour->nodes.size() == gate.detour->edges.size() + 1 &&
+        gate.released_nodes == issued_nodes + gate.detour->edges.size();
 }
 
 RouteContinuation RouteReview::evaluate(
@@ -42,7 +51,9 @@ RouteContinuation RouteReview::evaluate(
     }
     auto result = review_continuation(scene, request, &search_);
     if (!result.waiting_for.empty() && result.shortcut) {
-        const auto fork = at + common_edges(Path(path.edges).subspan(at), result.shortcut->edges);
+        // После поворота на подъезд сохраняем исходный срок до его конца.
+        const auto fork = at + std::max(result.edges,
+            common_edges(Path(path.edges).subspan(at), result.shortcut->edges));
         const auto limit = now + milliseconds(request.wait_left);
         wait_ = Wait{path.key, path.version, fork, wait_ ? std::min(limit, wait_->until) : limit};
     }
@@ -51,8 +62,13 @@ RouteContinuation RouteReview::evaluate(
 
 bool apply_continuation(const RouteContinuation& choice, const ProtectedRoute& base,
                         const ProtectedRoute& plan, GateResult& gate) {
-    // Не подменяем согласованное ожидание, первый подъезд и объезд препятствия.
-    if (gate.wait || gate.first_approach || gate.detour || gate.review_at_fork ||
+    // Учитываем только тот свободный объезд, который проверили на этом снимке.
+    // Чужое решение, согласованное ожидание и первый подъезд не меняем.
+    if (gate.wait || gate.first_approach || gate.review_at_fork ||
+        gate.detour.has_value() != !choice.offered_edges.empty() ||
+        (gate.detour && (!can_review_passage(gate, base.nodes.size(), false) ||
+            gate.detour->edges != choice.offered_edges ||
+            base.reached != base.edges.size())) ||
         base.nodes.empty() || base.nodes.size() != base.edges.size() + 1 ||
         base.key != plan.key || base.robot != plan.robot || base.map != plan.map ||
         base.version != plan.version || base.reached != plan.reached ||
@@ -69,17 +85,36 @@ bool apply_continuation(const RouteContinuation& choice, const ProtectedRoute& b
         via->nodes.front() != base.nodes.back() || via->nodes.back() != plan.nodes.back())) return false;
 
     switch (choice.action) {
+    case Action::TurnToStop:
     case Action::ReplaceTail:
-        if (!via || !count || !choice.waiting_for.empty() || count > via->edges.size() ||
+        if (!via || !count || count > via->edges.size() ||
+            (choice.action == Action::ReplaceTail && !choice.waiting_for.empty()) ||
+            (choice.action == Action::TurnToStop && (choice.waiting_for.empty() || count == via->edges.size())) ||
             (!gate.granted && !gate.free_nodes) || base.reached != base.edges.size() ||
             count <= common_edges(tail, via->edges)) return false;
-        gate = {.granted = true, .reason = "shorter continuation after confirmed stop",
+        if (gate.detour && gate.detour->edges == via->edges) {
+            // Сохраняем сведения о препятствии для проверки встречной очереди.
+            if (gate.detour->nodes != via->nodes) return false;
+            gate.released_nodes = issued + count;
+            return true;
+        }
+        gate = {.granted = true, .reason = choice.action == Action::TurnToStop
+                    ? "approach before occupied passage" : "shorter continuation after confirmed stop",
                 .released_nodes = issued + count, .detour = via, .shorter_tail = true, .branch_change = true};
         return true;
     case Action::Approach:
     case Action::Follow:
         if (choice.action == Action::Approach && (!via || count > common_edges(tail, via->edges))) return false;
-        if (!count || count >= tail.size() || issued + count > std::max(gate.free_nodes, gate.released_nodes))
+        if (!count || count > tail.size()) return false;
+        if (gate.detour) {
+            // Число рёбер предложенного объезда не ограничивает длину
+            // независимо проверенного подъезда на прежнем пути.
+            if (choice.action != Action::Approach) return false;
+            gate = {.granted = true, .reason = "keep checked approach before detour",
+                    .released_nodes = issued + count};
+            return true;
+        }
+        if (count == tail.size() || issued + count > std::max(gate.free_nodes, gate.released_nodes))
             return false;
         // Для отказа на попутном пути остаётся отдельная очередь подъездов.
         if (choice.action == Action::Follow && !gate.granted) return false;
