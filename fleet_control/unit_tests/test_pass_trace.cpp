@@ -1,4 +1,5 @@
 #include "missions/PassReservations.hpp"
+#include "traffic/BaseBoundary.hpp"
 #include "ReplayScene.hpp"
 #include "missions/PassTrace.hpp"
 #include "traffic/GroupPassage.hpp"
@@ -111,7 +112,8 @@ std::size_t approach_limit(const StoppedPassage& s, const StoppedPassage& leader
     return at == s.nodes.begin() ? 0 : std::size_t(at - s.nodes.begin() - 1);
 }
 
-TEST_CASE("B19 computes the departure order before reserving the first base", "[traffic-pass][decision-replay]") {
+TEST_CASE("B19 computes the departure order before reserving the first base",
+          "[traffic-pass][decision-replay][base-boundary]") {
     Sample sample("B19");
     const auto snapshot = sample.snapshot();
     PassReservations work(snapshot);
@@ -164,9 +166,29 @@ TEST_CASE("B19 computes the departure order before reserving the first base", "[
         CHECK(gate.released_nodes == expected.at("free"));
         const auto cap = i == lead ? result->edges : approach_limit(s, group.stops[lead], result->edges);
         CHECK(cap == expected.at("limit"));
-        // №3 может продвинуться на одно ребро по условию группы, но там нельзя ждать.
-        const auto count = GrantWindow::last_usable_stop(cap, [&](auto end) { return safe(i, end); });
-        CHECK(count == expected.at("window"));
+        // Берём предел из вычисленной очереди. У №3 он равен одному ребру,
+        // но ждать в этой точке нельзя. Проверяем тот же расчёт, что в MissionRunner.
+        const auto base = snapshot.base(wanted[i].robot);
+        const auto nodes = std::span(wanted[i].nodes).subspan(base.edges.size());
+        const auto edges = std::span(wanted[i].edges).subspan(base.edges.size());
+        const auto common = i == lead ? result->shared : GrantWindow::PassageEdges{};
+        const BoundaryOrder limit{BoundaryOrder::Limit{i == lead,cap,common},
+                                  common.any() || sample.window.is_junction(nodes[1])};
+        const auto clear = limit.checked_edges(base.nodes.size(),gate.released_nodes-base.nodes.size(),
+                                                gate.free_nodes,gate.detour.has_value());
+        const BoundaryRequest request{.issued=std::span(base.nodes).subspan(base.reached),
+            .path={nodes,edges,0}, .clear=clear, .order=limit,
+            .waiting_for_release=true, .at_boundary=true};
+        const auto boundary = choose_boundary(sample.window,request,{
+            .can_wait=[&](std::uint32_t node) { return waits.at(std::to_string(node)).get<bool>(); },
+            .parking=[&](auto end) { return safe(i,end); },
+            .opposing=[&](auto edge) { return edge < s.shared.size() && s.shared[edge]; },
+            .following=[](auto) { return false; },
+            .ready=[] { return true; }});
+        CHECK(boundary.edges == expected.at("window"));
+        CHECK(boundary.edges <= cap);
+        CHECK(boundary.shared == common);
+        CHECK(snapshot.base(wanted[i].robot) == base);
     }
 
     const auto before = snapshot.base(wanted[lead].robot);

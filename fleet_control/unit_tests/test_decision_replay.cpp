@@ -18,6 +18,7 @@
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/TrafficSnapshot.hpp"
 #include "traffic/TrafficDecision.hpp"
+#include "traffic/BaseBoundary.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/EarlyPassage.hpp"
 #include "traffic/ParkingExit.hpp"
@@ -79,7 +80,8 @@ std::optional<DetourWait> read_detour_wait(const json& frame, Clock::time_point 
 
 GateResult replay_inputs(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
                          const json& frame, const std::vector<ProtectedRoute>& held,
-                         const std::vector<TrafficOccupant>& occupants, bool compare_history, Clock::time_point tick) {
+                         const std::vector<TrafficOccupant>& occupants, bool compare_history, Clock::time_point tick,
+                         std::size_t* boundary_count = nullptr) {
     const auto wanted = frame.at("wanted").get<ProtectedRoute>();
     REQUIRE(wanted.map == graph.map_id);
     REQUIRE(wanted.version == graph.version);
@@ -295,81 +297,84 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
     if (!has_window) return actual;
     const auto nodes = actual.detour ? std::span(actual.detour->nodes) : std::span(wanted.nodes).subspan(old - 1);
     const auto edges = actual.detour ? std::span(actual.detour->edges) : std::span(wanted.edges).subspan(old - 1);
-    const bool at_entry = opposing_entry || clearance ||
-        (frame.value("stage_junction", false) && planner.grant_window.is_junction(nodes[1]));
-    const auto free_nodes = at_entry && !actual.detour ? actual.free_nodes : 0;
-    const auto clear = std::max(actual.released_nodes, free_nodes) - old;
+    // Для раннего выезда группа появилась после проверки обычной границы.
+    // Сначала повторяем эту проверку без ещё не выбранной группы.
+    const bool early = frame.value("early_clearance", false);
+    const bool junctions = frame.value("stage_junction",false);
+    BoundaryOrder order{.at_entry = opposing_entry || (clearance && !early) ||
+                            (junctions && planner.grant_window.is_junction(nodes[1])),
+                        .clears_future = frame.at("clears_future").get<bool>()};
+    const GrantWindow::PassageEdges mask{frame.value("shared_edges", frame.value("winner_edges", 0ULL))};
+    if (group != frame.end() && !early) {
+        order.group = {group->at("first").get<bool>(),group->at("edge_limit").get<std::size_t>(),
+                       clearance ? mask : GrantWindow::PassageEdges{}};
+    }
+    const auto clear = order.checked_edges(old,actual.released_nodes-old,actual.free_nodes,actual.detour.has_value());
     REQUIRE(clear <= edges.size());
     REQUIRE(clear < nodes.size());
-    const auto shared = [&](std::size_t i) {
+    const BoundaryTest shared = [&](std::size_t i) {
         return std::ranges::any_of(frame.at("opposing"), [&](const auto& claim) {
             return claim.at("edge_index") == i;
         });
     };
-    const auto stop = [&](std::size_t i) {
-        const bool clears = frame.at("clears_future").get<bool>() && i == clear;
-        bool first = false;
-        if (group != frame.end()) {
-            first = group->at("first").get<bool>();
-            const auto limit = group->at("edge_limit").get<std::size_t>();
-            if (i > limit || (first && (!at_entry || clearance) && i != limit)) return false;
-        }
-        return (first || GrantWindow::opposing_stop_allowed(i, edges.size(), clears, shared)) &&
-               frame.at("parking").at(std::to_string(i)).get<bool>();
+    const auto parking = [&](std::size_t i) {
+        return frame.at("parking").at(std::to_string(i)).get<bool>();
     };
-    const bool following_allowed = !actual.detour && (!actual.first_approach || allow_following_approach);
-    const auto safe_stop = [&](std::size_t i) {
-        return (i + 1 == nodes.size() || can_wait(nodes[i]) ||
-                (following_allowed && same_direction(nodes, i))) && stop(i);
-    };
-    std::optional<std::size_t> boundary;
-    if (clearance) {
-        const auto exit = group->at("edge_limit").get<std::size_t>();
-        boundary = exit <= clear && safe_stop(exit) ? exit : 0;
-    } else if (frame.value("stage_junction", false)) {
-        boundary = planner.grant_window.junction_end(std::span(owner->nodes).subspan(owner->reached),
-            nodes, clear, true, safe_stop,
-            GrantWindow::PassageEdges{frame.value("shared_edges", frame.value("winner_edges", 0ULL))});
-    }
-    if (frame.value("through_passage", false)) {
-        // Проверяем решение и повторную проверку с той же границей перед журналом.
-        REQUIRE(group == frame.end());
-        const auto pass = planner.grant_window.through_passage(nodes, clear, shared,
-            [&](auto i) { return can_wait(nodes[i]) && stop(i); });
-        REQUIRE(pass);
-        REQUIRE(pass->end == boundary);
-        REQUIRE(pass->edges.to_ullong() == frame.at("shared_edges"));
-    }
-    if (frame.value("rolling_candidate", false)) {
-        REQUIRE(boundary == 0);
-        boundary = planner.grant_window.rolling_junction_end(std::span(owner->nodes).subspan(owner->reached),
-            nodes, clear, safe_stop, [&](auto i) { return can_wait(nodes[i]); }, shared, [&](std::size_t i) {
-                // В старых кадрах нет подтверждения попутного проезда.
+    const auto stop = [&](std::size_t i) { return order.allows(i,edges.size(),clear,shared) && parking(i); };
+    const auto remaining = frame.at("remaining").get<Time>();
+    std::size_t result = 0;
+    if (junctions) {
+        const auto issued = std::span(owner->nodes).subspan(owner->reached);
+        // Старые кадры не содержат весь State, список соседних заявок и данные допуска
+        // рабочей точки. Повторяем вызовы этих внешних проверок по записанным ответам.
+        const bool rolling = frame.value("rolling_candidate",false);
+        const bool staged = frame.value("staged_before_group",false);
+        const bool through = frame.value("through_passage",false);
+        const bool waiting = frame.value("base_request",false) || staged || through || early;
+        const BoundaryRequest request{
+            .issued=issued, .path={nodes,edges,remaining}, .clear=clear, .order=order,
+            .detour=actual.detour.has_value(), .first_approach=actual.first_approach,
+            .allow_following_approach=allow_following_approach, .waiting_for_release=waiting,
+            .at_boundary=early || through, .allow_through=through};
+        const auto chosen = choose_boundary(planner.grant_window,request,{
+            .can_wait=can_wait, .parking=parking, .opposing=shared,
+            .following=[&](auto i){ return same_direction(nodes,i); },
+            .ready=[&]{ return issued.size()>1 ? rolling : waiting; },
+            .only_followers=[&](std::size_t i) {
                 return frame.contains("rolling_followers") &&
                     frame.at("rolling_followers").at(std::to_string(i)).get<bool>();
-            });
-        if (frame.value("rolling_point", false)) {
-            // Журнал хранит отдельный допуск общей цели после отказа обычной очереди.
-            REQUIRE(boundary == 0);
-            REQUIRE(owner->nodes.size() == owner->reached + 2);
-            REQUIRE(clear == edges.size());
-            REQUIRE_FALSE(frame.at("parking").at(std::to_string(clear)).get<bool>());
-            for (std::size_t i = 0; i < clear; ++i) REQUIRE_FALSE(shared(i));
-            boundary = clear;
+            },
+            .shared_node=[&](auto i) {
+                return !early && !through && i < mask.size() && mask[i-1] && mask[i];
+            },
+            .rolling_goal=[&]{ return frame.value("rolling_point",false); },
+            .early_exit=[&](const BoundaryTest& safe) -> std::optional<GrantWindow::Passage> {
+                if (!early) return {};
+                REQUIRE(clearance);
+                const auto exit = group->at("edge_limit").get<std::size_t>();
+                REQUIRE(exit <= clear);
+                REQUIRE(safe(exit));
+                return GrantWindow::Passage{exit,mask};
+            }});
+        if (boundary_count) ++*boundary_count;
+        result = chosen.edges;
+        REQUIRE(chosen.rolling_checked == rolling);
+        REQUIRE((chosen.kind == BaseBoundary::Kind::RollingGoal) == frame.value("rolling_point",false));
+        REQUIRE((chosen.kind == BaseBoundary::Kind::Early) == early);
+        REQUIRE((chosen.kind == BaseBoundary::Kind::Through) == through);
+        REQUIRE((chosen.kind == BaseBoundary::Kind::Staged) == staged);
+        if (staged) {
+            REQUIRE_FALSE(group->at("first").get<bool>());
+            REQUIRE(chosen.before_conflict == frame.value("staging_limit",order.group->edges));
         }
+        REQUIRE(chosen.shared == mask);
+    } else {
+        // Исторический формат до ввода проверки перекрёстков.
+        result = actual.first_approach ? GrantWindow::last_usable_stop(clear,[&](auto i) {
+            return (i+1==nodes.size() || can_wait(nodes[i]) ||
+                    (!actual.detour && allow_following_approach && same_direction(nodes,i))) && stop(i);
+        }) : planner.grant_window.limit(nodes.first(clear+1),edges.first(clear),remaining,can_wait,stop);
     }
-    if (frame.value("staged_before_group", false)) {
-        REQUIRE(boundary == 0);
-        REQUIRE_FALSE(frame.at("group_stop").at("first").get<bool>());
-        const auto cap = frame.value("staging_limit", frame.at("group_stop").at("edge_limit").get<std::size_t>());
-        boundary = planner.grant_window.stage_before_group(std::span(owner->nodes).subspan(owner->reached),
-            nodes, clear, cap, [&](auto i) { return can_wait(nodes[i]) && stop(i); });
-        REQUIRE(boundary.value() > 0);
-    }
-    auto result = boundary ? *boundary : actual.first_approach
-        ? GrantWindow::last_usable_stop(clear, safe_stop)
-        : planner.grant_window.limit(nodes.first(clear + 1), edges.first(clear),
-                                     frame.at("remaining").get<Time>(), can_wait, stop);
     if (frame.value("check_common_approach", false)) {
         REQUIRE(result == 0);
         REQUIRE(group == frame.end());
@@ -1425,7 +1430,7 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
     Graph graph;
     std::optional<routing::Router> router;
     std::optional<TimedDetourPlanner> planner;
-    std::size_t count = 0;
+    std::size_t count = 0, calculated = 0, recorded = 0;
     constexpr std::string_view header = "[traffic-replay-map] ", entry = "[traffic-replay] ";
     for (std::string line; std::getline(log, line);) {
         if (auto pos = line.find(header); pos != line.npos) {
@@ -1449,7 +1454,9 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
                 [](const auto&) { return nullptr; });
             REQUIRE(snapshot.held() == held);
             REQUIRE(snapshot.occupants() == fleet);
-            const auto gate = replay_inputs(graph, *router, *planner, f, snapshot.held(), snapshot.occupants(), true, {});
+            if (f.contains("window_edges") && f.value("stage_junction",false)) ++recorded;
+            const auto gate = replay_inputs(graph, *router, *planner, f, snapshot.held(), snapshot.occupants(),
+                                            true, {}, &calculated);
             // Проверяем переход от рассчитанного допуска к действию. В старом кадре
             // нет полного State. Наличие роутера подтверждает остановку, обратное неверно.
             const auto path = f.at("wanted").get<ProtectedRoute>();
@@ -1482,6 +1489,7 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
     }
     REQUIRE(log.eof());
     REQUIRE(count > 0);
+    REQUIRE(calculated == recorded);
 }
 
 TEST_CASE("v10 crosses n050 while the next claimant is still on its released approach",

@@ -11,6 +11,7 @@
 #include "traffic/StepIntent.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/TrafficDecision.hpp"
+#include "traffic/BaseBoundary.hpp"
 #include "missions/DecisionCapture.hpp"
 #include "missions/ExitConfirmation.hpp"
 #include "missions/PassHistory.hpp"
@@ -2514,10 +2515,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     group = choose_group();
                 bool group_exit = group && group->first && group->shared.any();
                 bool at_entry = ordinary_entry || group_exit;
-                // За X может быть несколько точек до следующего перекрёстка.
-                // Проверяем их до первого физически занятого ресурса.
-                const auto free_nodes = at_entry && !detour ? allowed.free_nodes : 0;
-                auto clear = std::max(old_size + movement.edges, free_nodes) - old_size;
+                const auto order_limit = [&](bool clears_future) {
+                    traffic::BoundaryOrder order{.at_entry = at_entry, .clears_future = clears_future};
+                    if (group) order.group = {group->first, group->edge_limit, group->shared};
+                    return order;
+                };
+                auto boundary_order = order_limit(false);
+                auto clear = boundary_order.checked_edges(old_size, movement.edges, allowed.free_nodes, movement.replace_tail);
                 const auto opposite = [&](std::size_t edge) {
                     return opposing_lane(opposing, graph->map_id, graph->nodes[next_nodes[edge]].id,
                                          graph->nodes[next_nodes[edge + 1]].id, mission->robot_id);
@@ -2535,143 +2539,74 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     }
                     return peer;
                 }();
-                std::optional<std::size_t> first_denied_stop;
-                const auto can_stop = [&](std::size_t index) {
-                    // Берём соседей из полного маршрута, даже когда свободный
-                    // резерв заканчивается прямо перед занятым ребром.
-                    if (group && (index > group->edge_limit ||
-                        (group->first && (!at_entry || group_exit) && index != group->edge_limit))) return false;
-                    const bool clears_first = distant_opponent && index == clear;
-                    // Победитель получает весь проверенный проезд до выхода. Проигравшим
-                    // оставляем только подход вне общего участка.
-                    if ((!group || !group->first) &&
-                        !traffic::GrantWindow::opposing_stop_allowed(index, next_edges.size(), clears_first,
-                            [&](std::size_t i) { return opposite(i).shared; })) return false;
-                    const bool admitted = stop_admitted(*mission, plan, step, next_nodes[index],
-                                                        index + 1 == next_nodes.size(), false);
-                    capture.observe([&](json& f) { f["parking"][std::to_string(index)] = admitted; });
-                    if (!admitted && !first_denied_stop) first_denied_stop = index;
-                    return admitted;
-                };
-                // Ищем границу только внутри участка, уже проверенного по жёстким резервам.
-                // Если остановка перед X закрывает чужой выезд, пробуем точку раньше.
-                // Здесь доступны и встречные заявки, и защищённые выезды других роботов.
-                const bool following_allowed = !detour && (!allowed.first_approach || allow_following_approach);
-                const auto safe_stop = [&](std::size_t i) {
-                    return (i + 1 == next_nodes.size() || can_wait(next_nodes[i]) ||
-                            (following_allowed && same_direction(next_nodes, i))) && can_stop(i);
-                };
                 const auto issued = std::span(current.nodes).subspan(current.reached);
-                std::optional<std::size_t> boundary;
-                traffic::GrantWindow::PassageEdges shared;
-                std::size_t before_conflict = 0;
-                bool rolling_junction = false;
-                if (group_exit) {
-                    // Решение группы относится к одной точке и к одному снимку резервов.
-                    const auto exit = group->edge_limit;
-                    boundary = exit <= clear && safe_stop(exit) ? exit : 0;
-                    if (*boundary) shared = group->shared;
-                } else {
-                    boundary = window.junction_end(issued, next_nodes, clear, true, safe_stop);
-                }
-                const bool rolling_candidate = boundary == 0 && at_entry && issued.size() > 1 && !group &&
-                    !detour && !allowed.first_approach && ready_to_cross(*mission, plan, step, *graph, current);
-                if (rolling_candidate) {
-                    // State подтверждает движение к концу base. Сверяем въезд
-                    // попутных роботов на подходе и на каждом общем узле.
-                    const auto followers = [&](std::size_t i) {
-                        const auto from = i ? next_nodes[i - 1] : issued[issued.size() - 2];
-                        const auto holder = i ? std::string_view{} : std::string_view{mission->robot_id};
-                        const bool ok = passages && passages->only_followers(mission->map_id,
-                            graph->nodes[next_nodes[i]].id, graph->nodes[from].id, holder);
-                        capture.observe([&](json& f) { f["rolling_followers"][std::to_string(i)] = ok; });
-                        return ok;
-                    };
-                    const auto end = window.rolling_junction_end(issued, next_nodes, clear, safe_stop,
-                        [&](auto i) { return can_wait(next_nodes[i]); },
-                        [&](auto i) { return opposite(i).shared; }, followers);
-                    if (end) {
-                        boundary = end;
-                        rolling_junction = true;
-                    } else if (issued.size() == 2 && clear == next_edges.size() &&
-                               first_denied_stop == clear && work_point::move_only(*mission) &&
-                               std::ranges::none_of(std::views::iota(std::size_t{0}, clear),
-                                   [&](auto i) { return opposite(i).shared; }) &&
-                               stop_admitted(*mission, plan, step, next_nodes.back(), true,
-                                             false, nullptr, PointCheck::Rolling)) {
-                        // Разрешаем только весь въезд. Частичная выдача оставит
-                        // лидера внутри перекрёстка перед общей целью.
-                        boundary = clear;
-                        rolling_junction = true;
-                        capture.observe([](json& f) { f["rolling_point"] = true; });
-                    }
-                }
-                if (!group_exit && boundary == 0 && (at_entry || (group && !group->first)) &&
-                    issued.size() == 1 && !detour && !allowed.first_approach &&
-                    progress.waiting_for_release() && ready_to_cross(*mission, plan, step, *graph, current)) {
-                    if (group && group->first) {
-                        for (std::size_t i = 0; i < std::min(shared.size(), next_edges.size()); ++i)
-                            shared.set(i, opposite(i).shared);
-                        if (shared.any()) boundary = window.junction_end(issued, next_nodes, clear, true, safe_stop, shared);
-                    } else if (group) {
-                        auto cap = std::min(clear, group->edge_limit);
-                        // Подъезд уступающего не захватывает ни одно встречное ребро.
-                        for (std::size_t i = 0; i < cap; ++i) {
-                            if (!opposite(i).shared) continue;
-                            cap = i;
-                            break;
-                        }
-                        if (const auto stop = window.stage_before_group(issued, next_nodes, clear, cap,
-                                [&](auto i) { return can_wait(next_nodes[i]) && can_stop(i); })) {
-                            boundary = stop;
-                            before_conflict = cap;
-                        }
-                    } else {
-                        // Проверяем общий попутный проезд, когда остановка внутри
-                        // перекрыла бы выезд. Выбор из допустимых заявок — в junction_order.
-                        const auto shared_node = [&](std::size_t i) {
-                            if (can_wait(next_nodes[i])) return false; // Чужой заявки нет.
-                            return passages->can_wait_following(graph->map_id, graph->nodes[next_nodes[i]].id,
-                                mission->robot_id, {graph->nodes[next_nodes[i - 1]].id, graph->nodes[next_nodes[i + 1]].id});
-                        };
-                        const auto pass = window.following_passage(next_nodes, clear, shared_node,
-                            [&](auto i) { return opposite(i).shared; },
-                            [&](auto i) { return can_wait(next_nodes[i]) && can_stop(i); });
-                        if (pass) {
-                            boundary = pass->end;
-                            shared = pass->edges;
-                        }
-                    }
-                }
-                auto grant_edges = boundary ? *boundary :
-                    window.limit(next_nodes.first(clear + 1), next_edges.first(clear), remaining, can_wait, can_stop);
-                if (!grant_edges && at_boundary && !group && !detour && !allowed.first_approach &&
-                    progress.waiting_for_release() && ready_to_cross(*mission, plan, step, *graph, current)) {
-                    // Сравниваем проезд до открытого выхода с самым ранним
-                    // подходом соседей, включая заявки за пределом встречного индекса.
+                boundary_order.clears_future = distant_opponent != nullptr;
+                const auto parking = [&](std::size_t i) {
+                    const bool ok = stop_admitted(*mission, plan, step, next_nodes[i], i + 1 == next_nodes.size(), false);
+                    capture.observe([&](json& f) { f["parking"][std::to_string(i)] = ok; });
+                    return ok;
+                };
+                const auto followers = [&](std::size_t i) {
+                    const auto from = i ? next_nodes[i - 1] : issued[issued.size() - 2];
+                    const auto holder = i ? std::string_view{} : std::string_view{mission->robot_id};
+                    const bool ok = passages && passages->only_followers(mission->map_id,
+                        graph->nodes[next_nodes[i]].id, graph->nodes[from].id, holder);
+                    capture.observe([&](json& f) { f["rolling_followers"][std::to_string(i)] = ok; });
+                    return ok;
+                };
+                const auto shared_node = [&](std::size_t i) {
+                    return passages && passages->can_wait_following(graph->map_id, graph->nodes[next_nodes[i]].id,
+                        mission->robot_id, {graph->nodes[next_nodes[i - 1]].id, graph->nodes[next_nodes[i + 1]].id});
+                };
+                const auto rolling_goal = [&] {
+                    return work_point::move_only(*mission) && stop_admitted(*mission, plan, step,
+                        next_nodes.back(), true, false, nullptr, PointCheck::Rolling);
+                };
+                // Полная заявка остаётся здесь. Расчёту границы нужны только выход и общие рёбра.
+                const auto early_exit = [&](const traffic::BoundaryTest& safe) -> std::optional<traffic::GrantWindow::Passage> {
                     if (!passages) passages.emplace(traffic_passages(active));
                     group = early_passage(*graph, *timed, candidate, {next_nodes, next_edges, 0},
-                                          clear, *passages, occupants, held, opposing, safe_stop, now);
-                    if (group) {
-                        grant_edges = group->edge_limit;
-                        shared = group->shared;
-                        group_exit = at_entry = true;
-                        capture.observe([&](json& f) {
-                            f["early_clearance"] = true;
-                            if (group->peer_stop) f["peer_stop"] = graph->nodes[*group->peer_stop].id;
-                        });
-                    } else if (at_entry && issued.size() == 1 && !mission->transit_yield && mission->yield_from.empty()) {
-                        // Резервы уже ограничили clear. Запрет остановки внутри
-                        // участка не отменяет проверку проезда и стоянки на выходе.
-                        if (auto pass = window.through_passage(next_nodes, clear,
-                                [&](auto i) { return opposite(i).shared; },
-                                [&](auto i) { return can_wait(next_nodes[i]) && can_stop(i); })) {
-                            grant_edges = pass->end;
-                            shared = pass->edges;
-                            capture.observe([](json& f) { f["through_passage"] = true; });
-                        }
+                                          clear, *passages, occupants, held, opposing, safe, now);
+                    if (!group) return {};
+                    return traffic::GrantWindow::Passage{group->edge_limit, group->shared};
+                };
+                const traffic::BoundaryTest opposing_edge = [&](auto i) { return opposite(i).shared; };
+                const auto ready_for_entry = [&] { return ready_to_cross(*mission, plan, step, *graph, current); };
+                const traffic::BoundaryRequest request{
+                    .issued = issued, .path = {next_nodes, next_edges, remaining}, .clear = clear, .order = boundary_order,
+                    .detour = detour.has_value(), .first_approach = allowed.first_approach,
+                    .allow_following_approach = allow_following_approach,
+                    .waiting_for_release = progress.waiting_for_release(), .at_boundary = at_boundary,
+                    .allow_through = !mission->transit_yield && mission->yield_from.empty()};
+                const auto boundary = traffic::choose_boundary(window, request, {
+                    .can_wait = std::cref(can_wait), .parking = std::cref(parking), .opposing = opposing_edge,
+                    .following = [&](auto i) { return same_direction(next_nodes, i); },
+                    .ready = std::cref(ready_for_entry), .only_followers = std::cref(followers),
+                    .shared_node = std::cref(shared_node), .rolling_goal = std::cref(rolling_goal),
+                    .early_exit = std::cref(early_exit)});
+                using BoundaryKind = traffic::BaseBoundary::Kind;
+                if (boundary.kind == BoundaryKind::Early) group_exit = at_entry = true;
+                capture.observe([&](json& f) {
+                    if (boundary.kind == BoundaryKind::RollingGoal) f["rolling_point"] = true;
+                    if (boundary.kind == BoundaryKind::Through) f["through_passage"] = true;
+                    if (boundary.kind == BoundaryKind::Early) {
+                        f["early_clearance"] = true;
+                        if (group->peer_stop) f["peer_stop"] = graph->nodes[*group->peer_stop].id;
                     }
-                }
+                });
+                auto grant_edges = boundary.edges;
+                auto shared = boundary.shared;
+                auto before_conflict = boundary.before_conflict;
+                auto rolling_junction = boundary.rolling();
+                auto first_denied_stop = boundary.first_denied_stop;
+                const bool following_allowed = request.following_allowed();
+                // После выбора раннего выезда или возврата с объезда путь и очередь могли измениться.
+                const auto can_stop = [&](std::size_t i) {
+                    if (!order_limit(distant_opponent != nullptr).allows(i, next_edges.size(), clear, opposing_edge)) return false;
+                    const bool ok = parking(i);
+                    if (!ok && !first_denied_stop) first_denied_stop = i;
+                    return ok;
+                };
                 bool common_approach = false;
                 if (!grant_edges && detour && !group && at_boundary && !mission->transit_yield) {
                     // Сначала обычная очередь. Только при нулевой выдаче проверяем,
@@ -2700,7 +2635,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         return (i + 1 == next_nodes.size() || can_wait(next_nodes[i])) && can_stop(i);
                     }));
                 capture.window(distant_opponent != nullptr, check_loop, hold_branch, hold_for_review ? 0 : grant_edges,
-                               shared, before_conflict, rolling_candidate, group, group_exit,
+                               shared, before_conflict, boundary.rolling_checked, group, group_exit,
                                detour ? timing.waiting : nullptr, departure_orders);
                 // Свободное ребро может вести на перекрёсток без выезда.
                 // Сохраняем очередь группы и запланированную проверку у развилки.
