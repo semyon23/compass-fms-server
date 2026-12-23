@@ -75,6 +75,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/PassageChoice.cpp
         traffic/PassageReview.cpp
         traffic/RouteReview.cpp
+        traffic/TrafficDecision.cpp
         traffic/TurnRoutes.cpp
         traffic/PointPassage.cpp
         traffic/ParkingExit.cpp
@@ -151,6 +152,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_route_alternatives.cpp
             unit_tests/test_route_selection.cpp
             unit_tests/test_route_continuation.cpp
+            unit_tests/test_traffic_decision.cpp
             unit_tests/test_move_observation.cpp
             unit_tests/test_deadlock.cpp
             unit_tests/test_parking_exit.cpp
@@ -189,6 +191,7 @@ if(FMS_BUILD_TESTS)
             traffic/PassageChoice.cpp
             traffic/PassageReview.cpp
             traffic/RouteReview.cpp
+            traffic/TrafficDecision.cpp
             traffic/TurnRoutes.cpp
             traffic/PointPassage.cpp
             traffic/Deadlock.cpp

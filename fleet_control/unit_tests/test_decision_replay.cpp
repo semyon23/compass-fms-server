@@ -17,6 +17,7 @@
 #include "missions/WorkPoint.hpp"
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/TrafficSnapshot.hpp"
+#include "traffic/TrafficDecision.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/EarlyPassage.hpp"
 #include "traffic/ParkingExit.hpp"
@@ -1448,7 +1449,34 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
                 [](const auto&) { return nullptr; });
             REQUIRE(snapshot.held() == held);
             REQUIRE(snapshot.occupants() == fleet);
-            replay_inputs(graph, *router, *planner, f, snapshot.held(), snapshot.occupants(), true, {});
+            const auto gate = replay_inputs(graph, *router, *planner, f, snapshot.held(), snapshot.occupants(), true, {});
+            // Проверяем переход от рассчитанного допуска к действию. В старом кадре
+            // нет полного State. Наличие роутера подтверждает остановку, обратное неверно.
+            const auto path = f.at("wanted").get<ProtectedRoute>();
+            const auto& base = snapshot.base(path.robot);
+            const DetourTiming timing{*planner, {}, {}};
+            const bool confirmed = f.value("router",false);
+            const ContinuationPlanner p({base,path,bases,timing,false,confirmed,false,false});
+            const auto decision = p.decide(gate);
+            using Action = TrafficDecision::Action;
+            if (decision.action == Action::RequestYield) {
+                REQUIRE(confirmed);
+                REQUIRE_FALSE(gate.wait);
+                REQUIRE_FALSE(gate.shorter_tail);
+                REQUIRE(decision.edges == 0);
+            }
+            // При отказе в уступке используем тот же проверенный вариант.
+            const auto move = decision.action == Action::RequestYield ? p.travel(gate) : decision;
+            const auto issued = base.nodes.size();
+            if (!gate.granted || gate.released_nodes <= issued) {
+                REQUIRE(move.action == Action::Wait);
+                REQUIRE(move.edges == 0);
+            } else {
+                REQUIRE(move.edges == gate.released_nodes - issued);
+                REQUIRE(move.replace_tail == gate.detour.has_value());
+                if (gate.detour) REQUIRE(move.edges <= gate.detour->edges.size());
+                else REQUIRE(gate.released_nodes <= path.nodes.size());
+            }
             ++count;
         }
     }

@@ -1,5 +1,6 @@
 #include "ReplayScene.hpp"
 #include "traffic/RouteReview.hpp"
+#include "traffic/TrafficDecision.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -387,7 +388,7 @@ TEST_CASE("A short turn needs both a safe stop and permission to exit", "[route-
 }
 
 TEST_CASE("Saved B15 and A keep each issued edge at the fork and behind the leader",
-          "[route-continuation][continuation-replay][decision-replay][route-review]") {
+          "[route-continuation][continuation-replay][decision-replay][route-review][traffic-decision]") {
     const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
     const auto map = replay::json::parse(std::ifstream(dir/"v10_fork_followers.json")).at("map");
     const auto graph = replay::read_map(map);
@@ -397,6 +398,8 @@ TEST_CASE("Saved B15 and A keep each issued edge at the fork and behind the lead
     const auto rows = replay::json::parse(std::ifstream(dir/"v10_continuation.json"));
     REQUIRE(rows.size() == 7);
     std::map<std::string,RouteReview> reviews;
+    std::map<std::string,RouteReview> planner_reviews;
+    const TimedDetourPlanner timed(graph,speed);
     for (const auto& f : rows) {
         const auto line = f.at("line").get<int>();
         CAPTURE(line);
@@ -434,6 +437,26 @@ TEST_CASE("Saved B15 and A keep each issued edge at the fork and behind the lead
             false,&window,false,[&](auto i){return follow(plan,i);});
         auto original = gate;
         const bool applied = apply_continuation(answer,base,plan,gate);
+        // Эталон выше задаёт режим явно. Здесь его выбирает рабочий планировщик.
+        // Фиксируем свободную встречную очередь. Сравниваем только выбор одного робота.
+        const DetourTiming timing{timed,observe,{},nullptr,[](auto) { return false; }};
+        ContinuationPlanner planner({base,plan,held,timing,true,!moving,f.at("run")=="B15",false});
+        auto actual = original;
+        const auto evaluate = [&](Tail selected, const routing::Route* proposed) {
+            CHECK(selected == mode);
+            CHECK_FALSE(proposed);
+            auto input = request;
+            input.tail = selected;
+            return planner_reviews[plan.key].evaluate(scene,input,{});
+        };
+        REQUIRE(planner.prepare(evaluate) != ContinuationPlanner::Check::Recheck);
+        REQUIRE(planner.review(actual,false,evaluate));
+        CHECK(planner.applied() == applied);
+        CHECK(replay::gate_record(actual,{}) == replay::gate_record(gate,{}));
+        if (applied) {
+            CHECK(planner.choice().action == answer.action);
+            CHECK(planner.choice().edges == answer.edges);
+        }
         const auto record = replay::continuation_record(answer,original,applied,{});
         if (applied) {
             replay::replay_continuation(graph,fleet,routes,base,plan,record,{},original);
@@ -477,5 +500,77 @@ TEST_CASE("Saved B15 and A keep each issued edge at the fork and behind the lead
             CHECK(graph.nodes.at(plan.nodes[at+2]).id == "n050");
         }
     }
+}
+
+TEST_CASE("One fork before and after the robot confirms its stop", "[traffic-decision][route-review]") {
+    Road r;
+    r.place("R","UP",0);
+    using Decision = TrafficDecision::Action;
+    using Check = ContinuationPlanner::Check;
+    RouteReview memory;
+    TimedDetourPlanner timed(r.g,1.);
+    const DetourTiming timing{timed, {}, {}, nullptr, [](auto) { return false; }};
+    const auto run = [&](bool confirmed, Time eta) {
+        const auto& base = r.held.at("R");
+        const auto path = r.path("UPKXDG",base.reached);
+        const auto held = r.held;
+        ContinuationPlanner p({base,path,r.held,timing,true,confirmed,true,false});
+        const auto check = [&](Tail mode, const routing::Route* detour) {
+            REQUIRE_FALSE(detour);
+            REQUIRE(mode == (confirmed ? Tail::Confirmed : Tail::Review));
+            return r.evaluate(path,mode,eta,3000,&memory);
+        };
+        REQUIRE(p.prepare(check)==Check::Compare);
+        GateResult gate{.granted=true,.released_nodes=6,.free_nodes=6};
+        REQUIRE(p.review(gate,false,check));
+        CHECK(r.held==held);
+        const auto stop = p.stop(memory.deadline());
+        const auto decision = stop ? *stop : p.decide(gate);
+        CHECK(decision.edges + base.nodes.size()==gate.released_nodes);
+        if (confirmed) {
+            REQUIRE(gate.detour);
+            CHECK(gate.detour->nodes==r.path("KXBG",0).nodes);
+        } else CHECK_FALSE(gate.detour);
+        return decision;
+    };
+    // Есть общий участок до K. Подъезжаем к нему по прежнему пути.
+    const auto approach=run(false,3000);
+    CHECK(approach.action==Decision::Approach);
+    CHECK(approach.edges==1);
+    CHECK_FALSE(approach.replace_tail);
+    r.held["R"]=r.path("UPK",1);
+    r.fleet.front().node="P";
+    // Разрешение до K уже выдано. До подтверждения K поворот не меняем.
+    const auto wait=run(false,1000);
+    CHECK(wait.action==Decision::Wait);
+    CHECK(wait.reason==TrafficDecision::Reason::Boundary);
+    CHECK_FALSE(wait.replace_tail);
+    r.held["R"].reached=2;
+    r.fleet.front().node="K";
+    const auto turn=run(true,0);
+    CHECK(turn.action==Decision::Detour);
+    CHECK(turn.replace_tail);
+    CHECK(turn.edges>=2);
+}
+
+TEST_CASE("An issued turn stays in the base even when a shorter route exists behind it",
+          "[traffic-decision][route-review]") {
+    Road r;
+    r.place("R","UPKXD",0);
+    const auto path=r.path("UPKXDG",0);
+    const auto before=r.held;
+    TimedDetourPlanner timed(r.g,1.);
+    const DetourTiming timing{timed, {}, {}, nullptr, [](auto){return false;}};
+    ContinuationPlanner p({r.held.at("R"),path,r.held,timing,true,false,true,false});
+    const auto evaluate=[&](Tail mode,auto){ return r.evaluate(path,mode,2000); };
+    REQUIRE(p.prepare(evaluate)==ContinuationPlanner::Check::Compare);
+    GateResult gate{.granted=true,.released_nodes=6};
+    REQUIRE(p.review(gate,false,evaluate));
+    const auto decision=p.decide(gate);
+    CHECK(decision.action==TrafficDecision::Action::Extend);
+    CHECK(decision.edges==1);
+    CHECK_FALSE(decision.replace_tail);
+    CHECK_FALSE(gate.detour);
+    CHECK(r.held==before);
 }
 } // namespace
