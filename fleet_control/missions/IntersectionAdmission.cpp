@@ -44,46 +44,6 @@ bool MissionRunner::stopped_for_passage(const Mission& mission, const Plan& plan
         ready_to_cross(mission, plan, step, graph, base);
 }
 
-MissionRunner::OpposingRequests MissionRunner::opposing_requests(
-    std::span<Mission* const> active, std::span<const GrantCandidate> ordered) {
-    OpposingRequests requests;
-    const auto add = [&](const GrantCandidate& entry, std::size_t anchor) {
-        const auto& path = entry.plan->routes[entry.step];
-        for (auto index = anchor; index + 1 < path.size() &&
-             index - anchor < traffic::GrantWindow::intersection_lookahead; ++index) {
-            requests.emplace(OpposingKey{entry.mission->map_id, path[index], path[index + 1]}, entry);
-        }
-    };
-
-    // Индексируем направление каждого ближайшего ребра по карте.
-    for (const auto& entry : ordered) {
-        const auto released = entry.plan->progress[entry.step].released_nodes();
-        if (released && entry.plan->status_instance == mission_stream_instance_) add(entry, released - 1);
-    }
-
-    for (auto* mission : active) {
-        if (mission->state != "RUNNING" || !mission->current_step ||
-            extensions_.contains(mission->id)) continue;
-        auto& plan = plans_.at(mission->id);
-        const auto step = static_cast<std::size_t>(*mission->current_step);
-        const auto next = step + 1;
-        if (plan.status_instance != mission_stream_instance_ || next >= plan.routes.size() ||
-            plan.routes[next].size() < 2 || !mission->steps[step].actions.empty()) continue;
-
-        const auto& progress = plan.progress[step];
-        const auto& base = traffic_routes_.at(mission->robot_id);
-        if (progress.revision() != progress.confirmed_revision() || !progress.update_rejected().empty() ||
-            progress.released_nodes() != base.nodes.size() || !reaches_step_end(plan, step, base) ||
-            plan.routes[step].back() != plan.routes[next].front()) continue;
-
-        // Текущий base доводит робота до начала следующего шага.
-        // У будущей заявки пока нет своей попытки и времени ожидания.
-        add({mission, &plan, next, 0, {mission->priority, 0},
-             mission->assigned_at_ms.value_or(mission->created_at_ms)}, 0);
-    }
-    return requests;
-}
-
 MissionRunner::OpposingLane MissionRunner::opposing_lane(
     const OpposingRequests& requests, std::string_view map, std::string_view from,
     std::string_view to, std::string_view robot) {
@@ -984,14 +944,8 @@ std::optional<MissionRunner::IntersectionDecision> MissionRunner::admit_intersec
     // обычный проход повторно проверит выезд и текущие резервы.
     if (defer) return IntersectionDecision{*order, false};
 
-    const auto& progress = plan.progress[peer.step];
-    fms::dispatch::v1::ExtendMissionRequest request;
-    request.set_mission_id(mission.id);
-    request.set_move_node_id(std::format("s{}", peer.step));
-    request.set_revision(progress.revision() + 1);
-    request.set_released_nodes(static_cast<std::uint32_t>(granted.nodes.size()));
     const auto decision = traffic::grant_decision(traffic::GrantKind::Extension, started, peer.rank.wait_ms,
                                                   peer.step_attempt, plan.grant_block.sample());
-    if (!queue_extension(request, std::move(granted), decision)) return std::nullopt;
+    if (!queue_extension(peer, std::move(granted), decision)) return std::nullopt;
     return IntersectionDecision{*order, true};
 }

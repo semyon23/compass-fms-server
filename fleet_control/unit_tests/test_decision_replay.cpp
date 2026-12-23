@@ -10,10 +10,12 @@
 #include "traffic/TurnRoutes.hpp"
 #include "missions/ExitConfirmation.hpp"
 #include "missions/GroupTurnPause.hpp"
+#include "missions/PassageOrder.hpp"
 #include "traffic/ClearBeforeDetour.hpp"
 #include "traffic/ForkReview.hpp"
 #include "missions/WorkPoint.hpp"
 #include "traffic/DecisionRecord.hpp"
+#include "traffic/TrafficSnapshot.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/EarlyPassage.hpp"
 #include "traffic/ParkingExit.hpp"
@@ -73,11 +75,10 @@ std::optional<DetourWait> read_detour_wait(const json& frame, Clock::time_point 
     return wait;
 }
 
-GateResult replay_frame(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
-                        const json& frame, bool compare_history = true, Clock::time_point tick = {}) {
+GateResult replay_inputs(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
+                         const json& frame, const std::vector<ProtectedRoute>& held,
+                         const std::vector<TrafficOccupant>& occupants, bool compare_history, Clock::time_point tick) {
     const auto wanted = frame.at("wanted").get<ProtectedRoute>();
-    const auto held = frame.at("held").get<std::vector<ProtectedRoute>>();
-    const auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
     REQUIRE(wanted.map == graph.map_id);
     REQUIRE(wanted.version == graph.version);
     // Время воспроизведения заморожено. Срок ожидания отсчитывается от этого кадра.
@@ -392,6 +393,12 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
         REQUIRE(TransitYield::should_check(actual, old, result));
     }
     return actual;
+}
+
+GateResult replay_frame(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
+                        const json& frame, bool compare_history = true, Clock::time_point tick = {}) {
+    return replay_inputs(graph, router, planner, frame, frame.at("held").get<std::vector<ProtectedRoute>>(),
+                         frame.at("occupants").get<std::vector<TrafficOccupant>>(), compare_history, tick);
 }
 } // namespace
 
@@ -1428,7 +1435,17 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
             REQUIRE(planner.has_value());
             const auto f = json::parse(line.substr(pos + entry.size()));
             CAPTURE(count, f.at("mission").dump(), f.at("at_ms").dump());
-            replay_frame(graph, *router, *planner, f);
+            // В журнале есть позиции и резервы, но нет полного RobotStatus.
+            // Решение проверяем на данных, которые прошли через новый снимок.
+            const auto held = f.at("held").get<std::vector<ProtectedRoute>>();
+            const auto fleet = f.at("occupants").get<std::vector<TrafficOccupant>>();
+            TrafficSnapshot::Bases bases;
+            for (const auto& route : held) bases.emplace(route.robot, route);
+            const TrafficSnapshot snapshot(f.at("at_ms").get<std::int64_t>(), fleet, bases,
+                [](const auto&) { return nullptr; });
+            REQUIRE(snapshot.held() == held);
+            REQUIRE(snapshot.occupants() == fleet);
+            replay_inputs(graph, *router, *planner, f, snapshot.held(), snapshot.occupants(), true, {});
             ++count;
         }
     }
@@ -8514,7 +8531,7 @@ TEST_CASE("Compare two checked departures in the v10 queue at n071",
 }
 
 TEST_CASE("A separate journal close keeps the issued departure order",
-          "[departure-pause][departure-wait][group-passage][decision-replay]") {
+          "[passage-order][departure-pause][departure-wait][group-passage][decision-replay]") {
     using namespace std::chrono_literals;
     const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
     const auto saved = json::parse(std::ifstream(dir / "departure_pause.json"));
@@ -8529,8 +8546,12 @@ TEST_CASE("A separate journal close keeps the issued departure order",
     for (const auto& e : saved.at("calculated"))
         order.sequence.push_back({e.at("robot"), e.at("key"), e.at("anchor"), e.at("edges")});
     REQUIRE(order.issued(bases.at("amr-06")));
-    GroupTurnPause::Orders orders{{"amr-06", order}};
-    std::map<std::string, GroupTurn> turns;
+    PassageOrder passage;
+    passage.begin(8, [](const auto&) { return true; });
+    REQUIRE(passage.issued(order, bases.at("amr-06"), 1));
+    const auto view = passage.view();
+    const auto& orders = view.orders;
+    const auto& turns = view.turns;
 
     // Между выдачей и развилкой закончилась clear. Её резерв ещё в таблице.
     std::map<std::string, int> jobs{{"clear", 0}};
@@ -8546,7 +8567,7 @@ TEST_CASE("A separate journal close keeps the issued departure order",
     bool ready = true;
     std::string offline;
     const auto hold = [&] {
-        return pause.hold(turns, orders, ready, jobs, [&](const auto& id) { return jobs.at(id); },
+        return passage.pause(pause, ready, jobs, [&](const auto& id) { return jobs.at(id); },
             [&](const auto& robot) { return robot != offline; });
     };
 
@@ -8598,8 +8619,10 @@ TEST_CASE("A separate journal close keeps the issued departure order",
 
         // Повторная пауза сохраняет остаток срока и удерживает обе заявки.
         for (const auto& r : held) bases.at(r.robot) = r;
-        turn->epoch = pause.epoch;
-        turns.emplace("main", *turn);
+        REQUIRE(passage.consider("main", *turn, [&](const auto&, auto& proposed) {
+            return proposed.review(graph, f.at("occupants").get<std::vector<TrafficOccupant>>(),
+                                   held, motion, {});
+        }));
         pause.now += 100ms;
         CHECK(hold() == std::set<std::string>{self.path.key, peers.front().path.key});
         CHECK_FALSE(turns.at("main").closing_leader);

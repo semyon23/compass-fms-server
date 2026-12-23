@@ -32,6 +32,12 @@ add_executable(fleet_control fc_main.cpp
         assignment/CandidateEvaluation.cpp
         assignment/StartForecast.cpp
         missions/MissionRunner.cpp
+        missions/TrafficPreparation.cpp
+        missions/PassageOrder.cpp
+        missions/PassageCheck.cpp
+        missions/PassageRanking.cpp
+        missions/BaseAdmission.cpp
+        missions/BaseDispatch.cpp
         missions/ParkingAdmission.cpp
         missions/TransitAdmission.cpp
         missions/WorkPointAdmission.cpp
@@ -53,8 +59,12 @@ add_executable(fleet_control fc_main.cpp
         traffic/BaseGuard.cpp
         traffic/BasePlanner.cpp
         missions/ExtensionCommand.cpp
+        missions/BaseGrant.cpp
+        missions/BaseManager.cpp
+        missions/BaseTracking.cpp
         missions/MoveObservation.cpp
         traffic/FixedRouteGate.cpp
+        traffic/TrafficSnapshot.cpp
         traffic/GroupDetour.cpp
         traffic/RouteAlternatives.cpp
         traffic/RouteEvaluation.cpp
@@ -113,6 +123,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_base_planner.cpp
             unit_tests/test_base_wait.cpp
             unit_tests/test_extension_command.cpp
+            unit_tests/test_base_manager.cpp
             unit_tests/test_execution_recovery.cpp
             unit_tests/test_scoped_progress.cpp
             unit_tests/test_recovery_assessment.cpp
@@ -120,6 +131,9 @@ if(FMS_BUILD_TESTS)
             missions/RecoveryAssessment.cpp
             missions/ExecutionRecovery.cpp
             unit_tests/test_fixed_route_gate.cpp
+            unit_tests/test_traffic_snapshot.cpp
+            unit_tests/test_passage_order.cpp
+            missions/PassageOrder.cpp
             unit_tests/test_branch_choice.cpp
             unit_tests/test_point_passage.cpp
             unit_tests/test_decision_replay.cpp
@@ -153,8 +167,12 @@ if(FMS_BUILD_TESTS)
             traffic/BaseGuard.cpp
             traffic/BasePlanner.cpp
             missions/ExtensionCommand.cpp
+            missions/BaseGrant.cpp
+            missions/BaseManager.cpp
+            missions/BaseTracking.cpp
             missions/MoveObservation.cpp
             traffic/FixedRouteGate.cpp
+            traffic/TrafficSnapshot.cpp
             traffic/GroupDetour.cpp
             traffic/RouteAlternatives.cpp
             traffic/RouteEvaluation.cpp

@@ -8,7 +8,7 @@
 #include <utility>
 
 // Один исполнитель. На миссию приходится не более одного срока отправки.
-// Работает с идентификаторами; команда и её резерв живут у MissionRunner.
+// Работает с идентификаторами; командой и её резервом управляет BaseManager.
 class ExtensionSchedule {
 public:
     using Clock = std::chrono::steady_clock;

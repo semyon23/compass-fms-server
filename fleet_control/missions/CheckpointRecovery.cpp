@@ -390,7 +390,7 @@ asio::awaitable<void> MissionRunner::recover_checkpoint(std::string id, Job job,
     if (known_step < 0 || static_cast<std::size_t>(known_step) >= auth->steps.size()) co_return;
     if (!refresh_only && !traffic_routes_.contains(doc.robot_id)) {
         const auto& base = auth->steps[known_step].base;
-        traffic_routes_.emplace(doc.robot_id, base);
+        base_manager_.restore_missing(base);
     }
 
     types::GetExecutionCheckpointRequest request;
@@ -463,32 +463,7 @@ asio::awaitable<void> MissionRunner::recover_checkpoint(std::string id, Job job,
         co_return;
     }
     const auto& base = *decision.held;
-    auto held = traffic_routes_.find(doc.robot_id);
-    if (held == traffic_routes_.end()) {
-        traffic_routes_.emplace(doc.robot_id, base);
-    } else if (held->second.key == base.key) {
-        auto& old = held->second;
-        if (old.version != base.version || old.map != base.map || old.nodes.size() > base.nodes.size() ||
-            old.edges.size() > base.edges.size() ||
-            !std::equal(old.nodes.begin(), old.nodes.end(), base.nodes.begin()) ||
-            !std::equal(old.edges.begin(), old.edges.end(), base.edges.begin())) co_return;
-        const auto reached = std::max(old.reached, base.reached);
-        old = base;
-        old.reached = reached;
-    } else {
-        // The final stream event can skip an intermediate step already covered by this same Add.
-        const auto prior = std::ranges::find_if(auth->steps, [&](const auto& g) {
-            return g.base.key == held->second.key;
-        });
-        if (prior == auth->steps.end()) co_return;
-        const auto& old = held->second;
-        const auto& previous = prior->base;
-        if (old.map != previous.map || old.version != previous.version ||
-            old.nodes.size() > previous.nodes.size() || old.edges.size() > previous.edges.size() ||
-            !std::equal(old.nodes.begin(), old.nodes.end(), previous.nodes.begin()) ||
-            !std::equal(old.edges.begin(), old.edges.end(), previous.edges.begin())) co_return;
-        if (decision.preceding_steps_complete) held->second = base;
-    }
+    if (!base_manager_.restore_terminal(base, auth->steps, decision.preceding_steps_complete)) co_return;
 
     remember();
 
@@ -543,8 +518,7 @@ asio::awaitable<void> MissionRunner::handoff_checkpoint(std::string id, Job job,
     if (!status.ok() || !safe()) co_return;
     // No suspension between removing the corridor and enabling requests. The same
     // tracker supplies the occupied node to FixedRouteGate on its next check.
-    traffic_routes_.erase(base.robot);
-    extensions_.erase(id);
+    base_manager_.handoff(id, base.robot);
     waiting_plans_.erase(id);
     plans_.erase(id);
     uncertain_.erase(id);

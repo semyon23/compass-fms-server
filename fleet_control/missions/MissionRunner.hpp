@@ -25,8 +25,7 @@
 #include "missions/RecoveryAssessment.hpp"
 #include "missions/ExecutionRecovery.hpp"
 #include "missions/RecoveryInventoryCache.hpp"
-#include "missions/ExtensionCommand.hpp"
-#include "missions/ExtensionSchedule.hpp"
+#include "missions/BaseManager.hpp"
 #include "missions/ControlCommandJournal.hpp"
 #include "services/Services.hpp"
 #include "fleet/AvailabilityTracker.hpp"
@@ -34,6 +33,8 @@
 #include "traffic/GroupDetour.hpp"
 #include "traffic/AssignmentTraffic.hpp"
 #include "traffic/GrantWait.hpp"
+#include "traffic/TrafficSnapshot.hpp"
+#include "missions/PassageOrder.hpp"
 #include "missions/BaseWait.hpp"
 #include "traffic/ForkReview.hpp"
 #include "traffic/TrafficPassages.hpp"
@@ -186,6 +187,9 @@ private:
             return {step, attempt, progress.at(step).last_node_index()};
         }
     };
+    struct PassageCheck;
+    struct PendingGrant;
+    struct PassageRanking;
     struct GrantCandidate {
         Mission* mission;
         Plan* plan;
@@ -193,8 +197,13 @@ private:
         std::uint32_t step_attempt;
         traffic::GrantRank rank;
         std::int64_t assigned_at;
+        traffic::StepSnapshot progress_at_start{};
     };
     using WaitingGoals = std::multimap<std::pair<std::string_view, std::string_view>, const GrantCandidate*>;
+    struct RequestIndex {
+        traffic::IntersectionRequests intersections;
+        WaitingGoals waiting_goals;
+    };
     using OpposingKey = std::tuple<std::string_view, std::string_view, std::string_view>;
     using OpposingRequests = std::multimap<OpposingKey, GrantCandidate>;
     struct OpposingLane {
@@ -263,16 +272,16 @@ private:
     asio::awaitable<void> extension_loop();
     asio::awaitable<void> send_extension(const std::string& id);
     void schedule_extension(const std::string& id, ExtensionSchedule::Time due);
-    // Команда и проверенный резерв устанавливаются вместе до первого await.
-    bool queue_extension(fms::dispatch::v1::ExtendMissionRequest request,
-                         traffic::ProtectedRoute reserved, traffic::GrantDecision decision,
-                         const traffic::GrantWindow::PassageEdges& shared = {},
-                         std::size_t before_conflict = 0, bool rolling_junction = false,
-                         bool checked_exit_after_lookahead = false, bool allow_shorter = false,
-                         std::optional<std::uint32_t> approach_to = {});
-    bool queue_detour(const Mission& mission, const Plan& plan, std::size_t step, const Graph& graph,
-                      traffic::ProtectedRoute base, const routing::Route& route, std::size_t grant_edges,
-                      traffic::GrantDecision decision, const traffic::GrantWindow::PassageEdges& shared = {});
+    struct BaseAdmission;
+    struct BaseDispatch;
+    static void fill_scope(fms::dispatch::v1::MotionScope&, const Assessment&, const std::string& robot,
+                           std::uint32_t attempt, std::uint64_t robot_epoch);
+    bool queue_base(traffic::BaseGrant, traffic::GrantDecision, const traffic::BaseLimits& = {});
+    bool queue_extension(const GrantCandidate&, traffic::ProtectedRoute, traffic::GrantDecision,
+                         const traffic::BaseLimits& = {});
+    bool queue_detour(const GrantCandidate&, const Graph&, traffic::ProtectedRoute, const routing::Route&,
+                      std::size_t edges, traffic::GrantDecision, const traffic::GrantWindow::PassageEdges& = {},
+                      std::optional<traffic::MergeGuard> guard = {});
     bool at_tail_boundary(const Mission& mission, const Plan& plan, std::size_t step,
                           const Graph& graph) const;
     traffic::ForkReview::Peer fork_peer(const Graph& graph, const traffic::ProtectedRoute& peer,
@@ -285,6 +294,10 @@ private:
         const traffic::DetourReview* review = nullptr) const;
     bool detour_ready(const Mission& mission, const Plan& plan,
                       const fms::dispatch::v1::ExtendMissionRequest& request) const;
+    std::vector<const Mission*> sync_traffic_bases(std::span<Mission* const> active);
+    std::vector<GrantCandidate> grant_candidates(
+        std::span<Mission* const> active, traffic::GrantWait::Clock::time_point tick);
+    static RequestIndex index_requests(std::span<const GrantCandidate> ordered);
     traffic::TrafficPassages traffic_passages(std::span<Mission* const> active) const;
     bool ready_to_cross(const Mission& mission, const Plan& plan, std::size_t step,
                         const Graph& graph, const traffic::ProtectedRoute& base) const;
@@ -418,8 +431,6 @@ private:
     const Mission* drop_document(const std::string& id);
     void refresh_drop_documents(std::span<Mission* const> active);
     asio::awaitable<void> read_drop_document(std::string id);
-    void discard_unstaged_detour(const Mission& mission,
-                                const fms::dispatch::v1::ExtendMissionRequest& request);
 
     void observe_extension(const fms::v1::MissionStatus& status);
 
@@ -461,14 +472,13 @@ private:
     asio::steady_timer restore_timer_;
     std::set<std::string> uncertain_;
     asio::steady_timer uncertain_timer_;
-    std::map<std::string, ExtensionCommand> extensions_;
-    ExtensionSchedule extension_schedule_;
+    traffic::BaseManager base_manager_;
+    // Только чтение. В обеих таблицах видны изменения текущего прохода.
+    const traffic::BaseManager::Commands& extensions_ = base_manager_.commands();
+    const traffic::BaseManager::Routes& traffic_routes_ = base_manager_.routes();
     asio::steady_timer extension_timer_;
 
-    void track_traffic(
-    Mission& mission,
-    Plan& plan,
-    std::size_t step);
+    void track_traffic(const Mission&, const Plan&, std::size_t step, traffic::BaseManager::History completed = {});
 
     asio::awaitable<void> traffic_loop();
 
@@ -482,11 +492,10 @@ private:
 
     std::string traffic_error_;
     std::set<std::string> traffic_editing_;
-    std::map<std::string, traffic::ProtectedRoute> traffic_routes_;
     std::map<std::string, std::string> traffic_wait_reason_;
     std::map<std::string, traffic::DetourWait> detour_waits_;
     traffic::JointCycle joint_cycle_;
-    std::set<std::string> group_holds_; // Запрет вторичной выдачи в этом проходе.
+    traffic::PassageOrder passage_order_;
     std::map<std::string, std::chrono::steady_clock::time_point> detour_state_deadlines_;
     std::map<std::string, Mission> drop_documents_;
     std::map<std::string, std::chrono::steady_clock::time_point> drop_lookup_due_;
