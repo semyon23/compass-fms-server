@@ -25,6 +25,11 @@ add_executable(fleet_control fc_main.cpp
         missions/CheckpointRecovery.cpp
         api/MissionApi.cpp
         assignment/MissionAssigner.cpp
+        assignment/StartAdmission.cpp
+        missions/AssignmentScene.cpp
+        assignment/AssignmentChoice.cpp
+        assignment/AssignmentRound.cpp
+        assignment/CandidateEvaluation.cpp
         assignment/StartForecast.cpp
         missions/MissionRunner.cpp
         missions/ParkingAdmission.cpp
@@ -89,7 +94,12 @@ if(FMS_BUILD_TESTS)
     add_executable(fleet_control_unit
             unit_tests/test_router.cpp
             unit_tests/test_mission.cpp
+            unit_tests/test_assignment_choice.cpp
+            unit_tests/test_candidate_evaluation.cpp
             unit_tests/test_ready_mission_selection.cpp
+            assignment/AssignmentChoice.cpp
+            assignment/AssignmentRound.cpp
+            assignment/CandidateEvaluation.cpp
             assignment/StartForecast.cpp
             unit_tests/test_alarm_rules.cpp
             unit_tests/test_robot_events.cpp

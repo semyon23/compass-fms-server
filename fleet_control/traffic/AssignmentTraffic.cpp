@@ -32,7 +32,11 @@ AssignmentTraffic::AssignmentTraffic(const Graph& graph, std::span<const Traffic
         }
         issued.push_back(&base);
         // В прогноз попадает только проверенный остаток защищённого участка.
-        if (timing) bases.push_back({id, nodes, edges, timing->observe(base).progress});
+        if (timing) {
+            auto& observed = observations_[robot];
+            if (timing->observe) observed = timing->observe(base);
+            bases.push_back({id, nodes, edges, observed.progress});
+        }
     }
 
     for (const auto& occupant : occupants) {
@@ -60,6 +64,11 @@ AssignmentTraffic::AssignmentTraffic(const Graph& graph, std::span<const Traffic
         forecast_ = &timing->planner.forecast;
         table_ = forecast_->build(DetourTiming::now, bases, DetourTiming::limits);
     }
+}
+
+DetourObservation AssignmentTraffic::observation(const std::string& robot) const {
+    const auto it = observations_.find(robot);
+    return it == observations_.end() ? DetourObservation{} : it->second;
 }
 
 void AssignmentTraffic::note_intent(std::string_view robot, const routing::Route& path,

@@ -27,6 +27,9 @@ namespace traffic {
                           const std::map<std::string, ProtectedRoute>& held,
                           const DetourTiming* timing = nullptr);
 
+        // Прогноз и оценка выезда используют один и тот же State каждого робота.
+        DetourObservation observation(const std::string& robot) const;
+
         // Проверяет путь за выданной границей, пока робот ещё может ехать к ней.
         void note_intent(std::string_view robot, const routing::Route& path, std::size_t released);
 
@@ -48,6 +51,7 @@ namespace traffic {
     private:
         RobotId register_robot(const std::string& robot);
 
+        std::map<std::string, DetourObservation> observations_;
         BaseGuard guard_;
         std::optional<PointPassage> geometry_;
         bool valid_ = true;

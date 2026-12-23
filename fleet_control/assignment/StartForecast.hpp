@@ -15,6 +15,9 @@ struct ArrivalWait {
     Time deadline;
     std::optional<Time> sync_until{};
 
+    // Синхронизация может приблизить проверку, но не сдвинуть исходный срок.
+    Time wake_at() const { return sync_until.value_or(deadline); }
+
     static bool eligible(const Mission& job) {
         return job.priority <= 1 && job.steps.size() >= 2 && comparable_move(job);
     }

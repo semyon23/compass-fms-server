@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <boost/asio/experimental/channel.hpp>
-#include "assignment/StartForecast.hpp"
+#include "assignment/AssignmentRound.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "maps/MapStore.hpp"
 #include "missions/MissionStore.hpp"
@@ -39,15 +39,14 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
-    std::optional<Clock::time_point> arrival_deadline(const Mission& job, const Graph& graph,
-        routing::Router& router, double approach, const MissionRunner::Finishing* peer,
+    assignment::AssignmentPlan plan_automatic(
+        const Graph&, routing::Router&, const traffic::AssignmentTraffic&,
+        std::span<Mission* const>, std::span<const assignment::AdmittedStart>,
         const std::unordered_set<std::string>& requested);
     std::optional<Clock::time_point> assign();
     asio::awaitable<void> loop();
 
     using Signal = asio::experimental::channel<void(boost::system::error_code)>;
-    // Миссия назначена роботу (ASSIGNED) — MissionRunner строит маршруты и отправляет её в dispatch
-    std::function<void(Mission&, const std::string& start_node)> on_assigned ;
 
     asio::io_context& io_context_;
     MissionStore& missions_;

@@ -44,7 +44,7 @@
 #include "traffic/TransitYield.hpp"
 
 class AlarmEngine;
-namespace assignment { struct StartForecast; }
+namespace assignment { struct StartForecast; class CandidateEvaluator; }
 
 // Исполнение миссий (M-3c): назначенную миссию — в dispatch, статусы из dispatch — в документ миссии.
 //
@@ -80,6 +80,9 @@ public:
     std::optional<ExtensionCommand::State> extension_state(const std::string& mission_id) const;
 
     traffic::AssignmentTraffic assignment_traffic(const Graph& graph) const;
+    // Ссылки на маршруты и защищённые выезды действуют только внутри visit.
+    bool with_assignment_candidates(const Graph&, const traffic::AssignmentTraffic&,
+        const std::function<void(const assignment::CandidateEvaluator&)>& visit);
     bool work_point_assignment(const Mission& mission, const Graph& graph, const std::string& robot,
                                std::uint32_t from, std::optional<routing::Route>* follow_up = nullptr,
                                bool require_exit = false);

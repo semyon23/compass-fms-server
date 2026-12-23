@@ -231,59 +231,6 @@ void MissionRunner::stop() {
 
 // ==================================================================== отправка в dispatch
 
-traffic::AssignmentTraffic MissionRunner::assignment_traffic(const Graph& graph) const {
-    const auto occupants = traffic_availability_->traffic_occupants();
-    std::optional<traffic::DetourTiming> timing;
-    if (const auto* planner = maps_.timed_detour(graph.map_id)) {
-        timing.emplace(traffic::DetourTiming{
-            *planner,
-            [this, &graph, planner, now = now_ms()](const traffic::ProtectedRoute& peer) {
-                return detour_observation(graph, peer, planner->forecast, now);
-            },
-            std::chrono::steady_clock::now()});
-    }
-    traffic::AssignmentTraffic snapshot(graph, occupants, traffic_routes_, timing ? &*timing : nullptr);
-
-    for (const auto* mission : missions_.active()) {
-        if (mission->map_id != graph.map_id || mission->state == "QUEUED" ||
-            is_next(mission->id)) continue;
-
-        const auto saved = plans_.find(mission->id);
-        if (saved == plans_.end() || saved->second.traffic_version != graph.version) continue;
-
-        const auto step = static_cast<std::size_t>(mission->current_step.value_or(0));
-        const auto& plan = saved->second;
-        if (step >= plan.routes.size() || step >= plan.edges.size() ||
-            step >= plan.progress.size()) continue;
-
-        const auto& nodes = plan.routes[step];
-        const auto& edges = plan.edges[step];
-        std::size_t released = plan.progress[step].released_nodes();
-        if (const auto held = traffic_routes_.find(mission->robot_id);
-            held != traffic_routes_.end() &&
-            held->second.key == mission->id + "/" + std::to_string(journal_attempt(mission->id)) +
-                                "/s" + std::to_string(step)) {
-            released = std::max(released, held->second.nodes.size());
-        }
-        if (nodes.empty() || edges.size() != nodes.size() - 1 ||
-            !released || released >= nodes.size()) continue;
-
-        // Проверяем только участок от последнего уже выданного узла.
-        const auto start = graph.find_node(nodes[released - 1]);
-        if (!start) continue;
-        routing::Route tail{{*start}, {}, 0};
-        for (auto i = released; i < nodes.size(); ++i) {
-            const auto node = graph.find_node(nodes[i]);
-            const auto edge = graph.edge_index.find(edges[i - 1]);
-            if (!node || edge == graph.edge_index.end()) break;
-            tail.nodes.push_back(*node);
-            tail.edges.push_back(edge->second);
-        }
-        snapshot.note_intent(mission->robot_id, tail, 1);
-    }
-    return snapshot;
-}
-
 void MissionRunner::start_mission(Mission& mission, const std::string& start_node, bool scoped,
                                   std::optional<InitialRoute> initial) {
     if (!sending_.insert(mission.id).second) return;
