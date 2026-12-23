@@ -1,0 +1,418 @@
+#include "ReplayScene.hpp"
+#include "missions/PassTrace.hpp"
+#include "traffic/GroupPassage.hpp"
+#include "traffic/TrafficSnapshot.hpp"
+#include <catch2/generators/catch_generators.hpp>
+#include <filesystem>
+#include <fstream>
+
+namespace {
+using namespace traffic;
+using replay::json;
+
+json fixture(const std::string& name) {
+    std::ifstream in(std::filesystem::path(__FILE__).parent_path() / "fixtures" / name);
+    REQUIRE(in.good());
+    return json::parse(in);
+}
+
+// Реальные маршруты на входе в расчёт группы. Эталонные order храним отдельно.
+struct Sample {
+    const json data = fixture("traffic_pass_b19_a.json");
+    const json map = fixture(data.at("mapFile").get<std::string>()).at("map");
+    const Graph graph = replay::read_map(map);
+    const GrantWindow window{graph, map.at("speed").get<double>()};
+    const json& frame;
+    BaseManager manager;
+    replay::PassTrace trace;
+    std::vector<json> events;
+
+    explicit Sample(const char* series) : frame(data.at(series)) {
+        std::string ids;
+        for (const auto& row : frame.at("held")) {
+            const auto base = row.get<ProtectedRoute>();
+            manager.restore_missing(base);
+            ids += base.key.substr(0, base.key.find('/')) + ",";
+        }
+        trace.configure(ids, [&](const auto& s) { events.push_back(json::parse(s)); });
+        trace.begin();
+    }
+
+    TrafficSnapshot snapshot() const {
+        return {frame.at("at_ms").get<std::int64_t>(), frame.at("occupants").get<std::vector<TrafficOccupant>>(),
+                manager.routes(), [](const auto&) { return nullptr; }};
+    }
+
+    void check_order(const ProtectedRoute& before, const json& expected) const {
+        const auto& base = manager.routes().at(before.robot);
+        const auto& cmd = manager.commands().at(before.key.substr(0, before.key.find('/')));
+        const auto& request = cmd.request();
+        REQUIRE(cmd.state() == ExtensionCommand::State::DispatchPending);
+        CHECK(request.mission_id() + "-" + request.move_node_id() == expected.at("order").get<std::string>());
+        CHECK(request.revision() == expected.at("revision"));
+        REQUIRE(request.released_nodes() == base.nodes.size());
+        REQUIRE(base.nodes.size() > before.nodes.size());
+        REQUIRE(base.edges.size() > before.edges.size());
+        REQUIRE(std::equal(before.nodes.begin(), before.nodes.end(), base.nodes.begin()));
+        REQUIRE(std::equal(before.edges.begin(), before.edges.end(), base.edges.begin()));
+        CHECK(base.reached == before.reached);
+        std::vector<std::string> names;
+        for (auto v : std::span(base.nodes).subspan(before.edges.size())) names.push_back(graph.nodes.at(v).id);
+        CHECK(names == expected.at("released").get<std::vector<std::string>>());
+    }
+};
+
+BaseGrant::Progress progress(const ProtectedRoute& base, std::size_t total, unsigned revision) {
+    BaseGrant::Progress p;
+    p.set_revision(revision);
+    p.set_confirmed_revision(revision);
+    p.set_total_nodes(total);
+    p.set_released_nodes(base.nodes.size());
+    p.set_last_node_index(base.reached);
+    p.set_waiting_for_release(true);
+    return p;
+}
+
+struct Group {
+    std::vector<StoppedPassage> stops;
+    void index() {
+        for (auto& s : stops) {
+            s.first_common = s.edges.size();
+            for (const auto& other : stops) if (s.robot != other.robot) {
+                s.shared |= opposing_edges_for(s.nodes, other.nodes);
+                const auto p = std::ranges::find_first_of(s.nodes, other.nodes);
+                s.first_common = std::min(s.first_common, std::size_t(p - s.nodes.begin()));
+            }
+        }
+    }
+
+    bool outside(std::size_t i, std::size_t end) const {
+        const auto& s = stops.at(i);
+        return std::ranges::none_of(stops, [&](const auto& other) {
+            return s.robot != other.robot && std::ranges::contains(other.nodes, s.nodes[end]);
+        });
+    }
+
+    ProtectedRoute prefix(const TrafficSnapshot& snapshot, std::size_t i, std::size_t count) const {
+        const auto& s = stops.at(i);
+        auto base = snapshot.base(std::string(s.robot));
+        REQUIRE(s.nodes.front() == base.nodes.back());
+        REQUIRE(count <= s.edges.size());
+        base.nodes.insert(base.nodes.end(), s.nodes.begin() + 1, s.nodes.begin() + count + 1);
+        base.edges.insert(base.edges.end(), s.edges.begin(), s.edges.begin() + count);
+        return base;
+    }
+};
+
+std::size_t approach_limit(const StoppedPassage& s, const StoppedPassage& leader, std::size_t end) {
+    const auto at = std::ranges::find_first_of(s.nodes, leader.nodes.first(end + 1));
+    REQUIRE(at != s.nodes.end());
+    return at == s.nodes.begin() ? 0 : std::size_t(at - s.nodes.begin() - 1);
+}
+
+TEST_CASE("B19 computes the departure order before reserving the first base", "[traffic-pass][decision-replay]") {
+    Sample sample("B19");
+    auto snapshot = sample.snapshot();
+    const auto& frame = sample.frame;
+    const auto& rows = frame.at("members");
+    std::vector<ProtectedRoute> wanted;
+    for (const auto& row : rows) wanted.push_back(row.at("wanted").get<ProtectedRoute>());
+    Group group;
+    for (std::size_t i = 0; i < wanted.size(); ++i) {
+        const auto& r = wanted[i];
+        const auto& row = rows.at(i);
+        const auto& base = snapshot.base(r.robot);
+        REQUIRE(base.reached == base.edges.size());
+        REQUIRE(row.at("base_request").get<bool>());
+        const auto edges = std::span(r.edges).subspan(base.reached);
+        const auto count = std::min(edges.size(), GrantWindow::intersection_lookahead);
+        group.stops.push_back({std::span(r.nodes).subspan(base.reached, count + 1),
+            {row.at("rank"), row.at("wait_ms")}, {}, true, false, edges.first(count), 0,
+            count == edges.size(), r.robot});
+    }
+    group.index();
+    const auto safe = [&](std::size_t i, std::size_t end) {
+        return group.outside(i, end) && FixedRouteGate{}.check(sample.graph, snapshot.occupants(),
+            snapshot.held(), group.prefix(snapshot, i, end)).granted;
+    };
+    std::vector<PassageTiming> bids;
+    for (std::size_t i = 0; i < wanted.size(); ++i) {
+        const auto& s = group.stops[i];
+        bids.push_back({sample.window.remaining_time(s.edges.first(s.first_common), {0, 1}),
+                        sample.window.remaining_time(s.edges.subspan(s.first_common), {0, 1}), s.rank,
+                        s.ends_step && safe(i, s.edges.size()), PassageCredit{1, rows.at(i).at("passed_robots")}});
+    }
+    std::vector<std::size_t> order;
+    const auto result = plan_opposing_passage(sample.window, bids, group.stops, safe, {},
+        DepartureGeometry{sample.graph, snapshot.occupants()}, {}, &order);
+    REQUIRE(result);
+    std::vector<std::string> keys;
+    for (auto i : order) keys.push_back(wanted.at(i).key);
+    REQUIRE(keys == frame.at("planned").get<std::vector<std::string>>());
+    REQUIRE(result->member == order.front());
+    const auto lead = result->member;
+    for (std::size_t i = 0; i < wanted.size(); ++i) {
+        const auto& s = group.stops[i];
+        const auto& expected = frame.at("expected").at(i);
+        CAPTURE(i);
+        const auto& waits = rows.at(i).at("can_wait");
+        const auto gate = FixedRouteGate{}.plan_extension(sample.graph, snapshot.occupants(),
+            snapshot.held(), wanted[i], [&](std::uint32_t v) { return waits.at(std::to_string(v)).get<bool>(); });
+        CHECK(gate.granted == expected.at("gate"));
+        CHECK(gate.released_nodes == expected.at("free"));
+        const auto cap = i == lead ? result->edges : approach_limit(s, group.stops[lead], result->edges);
+        CHECK(cap == expected.at("limit"));
+        // №3 может продвинуться на одно ребро по условию группы, но там нельзя ждать.
+        const auto count = GrantWindow::last_usable_stop(cap, [&](auto end) { return safe(i, end); });
+        CHECK(count == expected.at("window"));
+    }
+
+    const auto before = snapshot.base(wanted[lead].robot);
+    const auto previous = progress(before, wanted[lead].nodes.size(), rows.at(lead).at("revision"));
+    const auto id = rows.at(lead).at("mission").get<std::string>();
+    auto grant = BaseGrant::extend(id, 1, previous, group.prefix(snapshot, lead, result->edges));
+    sample.trace.group(id, group.stops, *result, order, false);
+    sample.trace.ranked(id, grant.route, {}, 0, 0);
+    REQUIRE(sample.trace.attempt(grant, sample.manager, [&] {
+        return sample.manager.reserve(std::move(grant), previous, 0, {GrantKind::Extension}, {});
+    }));
+    snapshot.reflect_grant(sample.manager.routes().at(before.robot));
+    REQUIRE(sample.events.size() == 4);
+    CHECK(sample.events.at(0).at("type") == "group");
+    CHECK(sample.events.at(0).at("order") == json(order));
+    CHECK(sample.events.at(1).at("type") == "ranked");
+    CHECK(sample.events.at(2).at("type") == "proposal");
+    CHECK(sample.events.at(3).at("type") == "reserved");
+    CHECK(sample.events.at(3).at("held") == json(snapshot.base(before.robot)));
+    sample.check_order(before, frame.at("reserved"));
+    // №2 не может занять n081 после установки резерва №1.
+    const auto& second = snapshot.base("amr-06");
+    const auto blocked = FixedRouteGate{}.check(sample.graph, snapshot.occupants(), snapshot.held(), wanted.at(2));
+    CHECK_FALSE(blocked.granted);
+    CHECK(blocked.blocking_robot == before.robot);
+    CHECK(second == sample.manager.routes().at(second.robot));
+}
+
+// Для №8 в этом проходе нет своего кадра. Маршруты №2 и №8 взяты из
+// предыдущих order (382 и 406). Сначала проверяем геометрию, затем выдачу.
+struct Approach {
+    Sample sample{"A"};
+    TrafficSnapshot snapshot = sample.snapshot();
+    const json& row = sample.frame.at("review");
+    const json& peers = sample.frame.at("peers");
+    const json& expected = sample.frame.at("expected");
+    routing::Route detour;
+    std::vector<std::vector<std::uint32_t>> nodes, edges;
+    std::vector<std::string> robots;
+    Group group;
+
+    explicit Approach(GrantRank peer_rank = {1, 0}) {
+        const auto& route = sample.frame.at("detour");
+        detour = {route.at("nodes"), route.at("edges"), route.at("seconds")};
+        nodes.push_back(detour.nodes);
+        edges.push_back(detour.edges);
+        robots.push_back(row.at("wanted").at("robot"));
+        for (const auto& peer : peers) {
+            nodes.push_back(peer.at("nodes").get<std::vector<std::uint32_t>>());
+            edges.push_back(peer.at("edges").get<std::vector<std::uint32_t>>());
+            robots.push_back(peer.at("robot"));
+        }
+        for (std::size_t i = 0; i < robots.size(); ++i) {
+            const auto& base = snapshot.base(robots[i]);
+            const auto rank = i == 0 ? GrantRank{row.at("rank"), row.at("wait_ms")} : peer_rank;
+            group.stops.push_back({nodes[i], rank, {}, base.reached == base.edges.size(),
+                                   false, edges[i], 0, true, robots[i]});
+        }
+        group.index();
+    }
+
+    PassageExit choose() const {
+        const auto exit = plan_opposing_passage(sample.window, {}, group.stops, [&](auto i, auto end) {
+            return group.outside(i, end) && FixedRouteGate{}.check(sample.graph, snapshot.occupants(),
+                snapshot.held(), group.prefix(snapshot, i, end)).granted;
+        });
+        REQUIRE(exit);
+        return *exit;
+    }
+
+    bool can_wait(std::uint32_t node) const {
+        return sample.frame.at("can_wait").at(std::to_string(node)).get<bool>();
+    }
+
+    std::size_t approach(const PassageExit& exit) const {
+        const auto& s = group.stops.front();
+        const auto cap = approach_limit(s, group.stops.at(exit.member), exit.edges);
+        CHECK(cap == expected.at("gate"));
+        const auto& current = snapshot.base(robots.front());
+        const auto end = sample.window.junction_end(std::span(current.nodes).subspan(current.reached),
+            s.nodes, s.edges.size(), true, [&](auto i) {
+                return i <= cap && can_wait(s.nodes[i]) && group.outside(0, i);
+            });
+        REQUIRE(end);
+        CHECK(*end == expected.at("window"));
+        return *end;
+    }
+};
+
+TEST_CASE("A selects the exit independently of missing peer wait times", "[traffic-pass][decision-replay]") {
+    // В журнале нет точного времени ожидания №8. Проверяем оба порядка рангов.
+    const auto score = GENERATE(0u, 2u);
+    Approach a({score, 0});
+    const auto first = a.choose();
+    const auto proposed = a.group.prefix(a.snapshot, first.member, first.edges);
+    a.sample.trace.group(a.row.at("mission"), a.group.stops, first, {}, false);
+    REQUIRE(a.sample.events.size() == 1);
+    const auto& result = a.sample.events.front();
+    CHECK(result.at("first") == first.member);
+    CHECK(result.at("members").at(first.member).at("rank") == score);
+    CHECK(result.at("members").at(first.member).at("nodes") == json(a.nodes.at(first.member)));
+    CHECK(json(proposed) == a.expected.at("between"));
+    CHECK(a.approach(first) == 2);
+}
+
+TEST_CASE("A checks the approach against the actual earlier reservation", "[traffic-pass][decision-replay]") {
+    Approach a;
+    const auto& graph = a.sample.graph;
+    auto& manager = a.sample.manager;
+    auto& trace = a.sample.trace;
+    const auto& events = a.sample.events;
+    const auto first = a.choose();
+    const auto leader = a.snapshot.base(a.robots.at(first.member));
+    const auto current = a.snapshot.base(a.robots.front());
+    const auto after = leader.key.substr(0, leader.key.find('/'));
+    const auto mission = a.row.at("mission").get<std::string>();
+    const auto count = a.approach(first);
+    const auto& input = a.peers.at(first.member - 1);
+    const auto p = progress(leader, leader.edges.size() + input.at("nodes").size(), input.at("revision"));
+    auto offered = first.edges;
+    unsigned attempt = 0;
+    bool closed = false;
+    SECTION("recorded pass") {}
+    SECTION("synthetic: admission shortens the proposed extension before reservation") { ++offered; }
+    SECTION("synthetic: an obsolete attempt cannot change the base") { ++attempt; }
+    SECTION("synthetic: a new reservation closes the approach") { closed = true; }
+
+    auto grant = BaseGrant::extend(after, 1, p, a.group.prefix(a.snapshot, first.member, offered));
+    const auto proposal = grant.route;
+    const bool applied = trace.attempt(grant, manager, [&] {
+        if (offered > first.edges) grant.limit(leader.nodes.size() + first.edges);
+        return manager.reserve(std::move(grant), p, attempt, {GrantKind::Extension}, {});
+    });
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].at("type") == "proposal");
+    CHECK(events[0].at("route") == json(proposal));
+    CHECK(events[0].at("before") == json(leader));
+    REQUIRE(applied == (attempt == 0));
+    if (!applied) {
+        CHECK(events[1].at("type") == "refused");
+        CHECK_FALSE(events[1].contains("revision"));
+        CHECK(events[1].at("held") == json(leader));
+        CHECK(manager.routes().at(leader.robot) == leader);
+        CHECK(manager.commands().empty());
+        return;
+    }
+    REQUIRE(events[1].at("type") == "reserved");
+    REQUIRE(events[1].at("held") == a.expected.at("between"));
+    CHECK(events[1].at("revision") == 1);
+    REQUIRE(a.snapshot.base(leader.robot) == leader);
+    a.snapshot.reflect_grant(manager.routes().at(leader.robot));
+    a.sample.check_order(leader, a.expected.at("reserved").at(0));
+    // Проезд №8 уже защищён до n042, даже пока команда ждёт отправки.
+    // Разрешим остановку в любой точке и проверим именно конфликт резервов у n019.
+    const auto shared = approach_limit(a.group.stops.front(), a.group.stops.at(first.member), first.edges) + 1;
+    REQUIRE(graph.nodes.at(a.detour.nodes.at(shared)).id == "n019");
+    CHECK_FALSE(FixedRouteGate{}.detour_approach_clear(graph, a.snapshot.occupants(), a.snapshot.held(),
+        current, a.detour, shared, [](auto) { return true; }));
+    if (closed) {
+        // Синтетический встречный резерв с корректной геометрией n084 → n017.
+        const auto edge = graph.edge_index.at("n084_n017");
+        const auto& road = graph.edges.at(edge);
+        REQUIRE(road.to == a.detour.nodes.at(count));
+        manager.restore_missing({"other", "other/0/s0", graph.map_id, graph.version,
+                                 {road.from, road.to}, {edge}});
+        a.snapshot = a.sample.snapshot();
+    }
+
+    // До State первого робота второй может получить только совместимый подъезд.
+    const auto state = progress(current, a.row.at("wanted").at("nodes").size(), a.row.at("revision"));
+    auto next = BaseGrant::detour(mission, 1, state, graph, current, a.detour, count);
+    REQUIRE(next);
+    trace.ranked(mission, next->route, after, 0, 1);
+    const bool clear = FixedRouteGate{}.detour_approach_clear(graph, a.snapshot.occupants(),
+        a.snapshot.held(), current, a.detour, count, [&](auto node) { return a.can_wait(node); });
+    trace.approach(mission, after, a.snapshot.held(), clear);
+    REQUIRE(events.size() == 4);
+    CHECK(events[2].at("after").get<std::string>() == after);
+    CHECK(events[3].at("held") == json(a.snapshot.held()));
+    CHECK(events[3].at("clear") == !closed);
+    REQUIRE(clear == !closed);
+    if (!clear) {
+        CHECK(manager.commands().size() == 1);
+        CHECK(manager.routes().at(current.robot) == current);
+        return;
+    }
+    REQUIRE(trace.attempt(*next, manager, [&] {
+        return manager.reserve(std::move(*next), state, 0, {GrantKind::Detour}, {});
+    }));
+    a.sample.check_order(current, a.expected.at("reserved").at(1));
+    REQUIRE(events.size() == 6);
+    const std::array names{"proposal", "reserved", "ranked", "approach", "proposal", "reserved"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        CHECK(events[i].at("pass") == 1);
+        CHECK(events[i].at("event") == i + 1);
+        CHECK(events[i].at("type") == names[i]);
+        CHECK(events[i].at("mission").get<std::string>() == (i < 2 ? after : mission));
+    }
+    CHECK(events[4].at("detour") == true);
+    CHECK(events[5].at("revision") == 6);
+    // Оба order присутствуют в MQTT до первого из двух подтверждений.
+    const auto& orders = a.expected.at("reserved");
+    for (const auto& state_row : a.expected.at("states")) {
+        CHECK(state_row.at("line") > orders.at(1).at("line"));
+        CHECK(std::ranges::any_of(orders, [&](const json& o) {
+            return o.at("order") == state_row.at("order") && o.at("revision") == state_row.at("revision");
+        }));
+    }
+    CHECK(manager.commands().at(after).state() == ExtensionCommand::State::DispatchPending);
+}
+
+TEST_CASE("Trace selection, failures and pass numbering cannot control admission", "[traffic-pass]") {
+    replay::PassTrace trace;
+    BaseManager manager;
+    BaseGrant grant;
+    grant.request.set_mission_id("a");
+    std::vector<json> rows;
+    auto write = [&](const std::string& line) { rows.push_back(json::parse(line)); };
+    unsigned calls = 0;
+    auto refuse = [&] { ++calls; return false; };
+    trace.configure("", write);
+    CHECK_FALSE(trace.attempt(grant, manager, refuse));
+    trace.configure("b,c", write);
+    CHECK_FALSE(trace.attempt(grant, manager, refuse));
+    CHECK(rows.empty());
+    trace.configure("a,b", write);
+    for (unsigned i : {1, 2}) {
+        trace.begin();
+        CHECK_FALSE(trace.attempt(grant, manager, refuse));
+        CHECK(rows.back().at("pass") == i);
+        CHECK(rows.back().at("event") == 2);
+    }
+    trace.configure("a", [](const auto&) { throw std::runtime_error("diagnostic failed"); });
+    CHECK_FALSE(trace.attempt(grant, manager, refuse));
+    CHECK_FALSE(trace.selected("a"));
+    CHECK(calls == 5);
+    unsigned writes = 0;
+    trace.configure("a", [&](const auto&) {
+        if (++writes == 2) throw std::runtime_error("outcome write failed");
+    });
+    CHECK_FALSE(trace.attempt(grant, manager, refuse));
+    CHECK(writes == 2);
+    CHECK(calls == 6);
+    CHECK_FALSE(trace.selected("a"));
+    trace.configure("a", write);
+    CHECK_THROWS_AS(trace.attempt(grant, manager, []() -> bool {
+        throw std::logic_error("admission failed");
+    }), std::logic_error);
+}
+
+} // namespace

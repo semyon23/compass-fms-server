@@ -1,0 +1,541 @@
+{
+  "mapFile": "v10_fork_followers.json",
+  "B19": {
+    "at_ms": 1798024348818,
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n005",
+        "pose": {
+          "order": "gpu-v10-base19d3-B19-20261223-141116-4-s1",
+          "sequence": 10,
+          "x": 23.140426516717135,
+          "y": -9.243702613684835
+        },
+        "radius": 0.55,
+        "robot": "amr-01",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n027",
+        "pose": {
+          "order": "gpu-v10-base19d3-B19-20261223-141116-5-s1",
+          "sequence": 18,
+          "x": 20.008279458168737,
+          "y": -21.19886862159334
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n069",
+        "pose": {
+          "order": "gpu-v10-base19d3-B19-20261223-141116-1-s1",
+          "sequence": 4,
+          "x": 12.536801070118184,
+          "y": -28.828245883335917
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n071",
+        "pose": {
+          "order": "gpu-v10-base19d3-B19-20261223-141116-3-s1",
+          "sequence": 4,
+          "x": 33.73446699627744,
+          "y": -28.767502637960558
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n043",
+        "pose": {
+          "order": "gpu-v10-base19d3-B19-20261223-141116-6-s1",
+          "sequence": 8,
+          "x": 19.54186057429435,
+          "y": -14.94313071112887
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n080",
+        "pose": {
+          "order": "gpu-v10-base19d3-B19-20261223-141116-2-s1",
+          "sequence": 4,
+          "x": 43.500591049452346,
+          "y": -11.968415628810803
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ],
+    "held": [
+      {
+        "edges": [62,51,103,100,0,11,107,104],
+        "key": "gpu-v10-base19d3-B19-20261223-141116-4/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [42,0,34,54,1,2,15,55,16],
+        "reached": 5,
+        "robot": "amr-01",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [70,14,43,44,47,48,3,4,9,93,94],
+        "key": "gpu-v10-base19d3-B19-20261223-141116-5/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [46,17,11,32,2,33,3,9,4,14,52,19],
+        "reached": 9,
+        "robot": "amr-02",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [52,79],
+        "key": "gpu-v10-base19d3-B19-20261223-141116-1/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [35,29,47],
+        "reached": 2,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [56,81],
+        "key": "gpu-v10-base19d3-B19-20261223-141116-3/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [38,6,49],
+        "reached": 2,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [64,21,99,96],
+        "key": "gpu-v10-base19d3-B19-20261223-141116-6/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [43,10,20,53,21],
+        "reached": 4,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [60,117],
+        "key": "gpu-v10-base19d3-B19-20261223-141116-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [41,12,58],
+        "reached": 2,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "members": [
+      {
+        "line": 736,
+        "mission": "gpu-v10-base19d3-B19-20261223-141116-1",
+        "revision": 1,
+        "rank": 1,
+        "wait_ms": 22243,
+        "passed_robots": 0,
+        "wanted": {
+          "edges": [52,79,77,72,35,33,5,2,25,91,123,118],
+          "key": "gpu-v10-base19d3-B19-20261223-141116-1/0/s1",
+          "map": "map-sh47ao",
+          "nodes": [35,29,47,48,5,28,4,9,3,22,23,59,40],
+          "reached": 2,
+          "robot": "amr-03",
+          "terminal_parking": false,
+          "version": 10
+        },
+        "base_request": true,
+        "can_wait": {}
+      },
+      {
+        "line": 738,
+        "mission": "gpu-v10-base19d3-B19-20261223-141116-3",
+        "revision": 1,
+        "rank": 1,
+        "wait_ms": 21628,
+        "passed_robots": 0,
+        "wanted": {
+          "edges": [56,81,82,16,35,33,5,2,49,46,45,42,41,69],
+          "key": "gpu-v10-base19d3-B19-20261223-141116-3/0/s1",
+          "map": "map-sh47ao",
+          "nodes": [38,6,49,18,5,28,4,9,3,33,2,32,11,31,45],
+          "reached": 2,
+          "robot": "amr-04",
+          "terminal_parking": false,
+          "version": 10
+        },
+        "base_request": true,
+        "can_wait": {
+          "18": false,
+          "28": false,
+          "33": true
+        }
+      },
+      {
+        "line": 739,
+        "mission": "gpu-v10-base19d3-B19-20261223-141116-2",
+        "revision": 1,
+        "rank": 1,
+        "wait_ms": 11279,
+        "passed_robots": 0,
+        "wanted": {
+          "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+          "key": "gpu-v10-base19d3-B19-20261223-141116-2/0/s1",
+          "map": "map-sh47ao",
+          "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+          "reached": 2,
+          "robot": "amr-06",
+          "terminal_parking": false,
+          "version": 10
+        },
+        "base_request": true,
+        "can_wait": {
+          "22": false
+        }
+      },
+      {
+        "line": 740,
+        "mission": "gpu-v10-base19d3-B19-20261223-141116-6",
+        "revision": 2,
+        "rank": 1,
+        "wait_ms": 6480,
+        "passed_robots": 0,
+        "wanted": {
+          "edges": [64,21,99,96,22,3,4,32,34,17,55],
+          "key": "gpu-v10-base19d3-B19-20261223-141116-6/0/s1",
+          "map": "map-sh47ao",
+          "nodes": [43,10,20,53,21,3,9,4,28,5,18,37],
+          "reached": 4,
+          "robot": "amr-05",
+          "terminal_parking": false,
+          "version": 10
+        },
+        "base_request": true,
+        "can_wait": {
+          "9": false
+        }
+      }
+    ],
+    "expected": [
+      {
+        "limit": 10,
+        "window": 10,
+        "gate": true,
+        "free": 13
+      },
+      {
+        "limit": 1,
+        "window": 0,
+        "gate": true,
+        "free": 10
+      },
+      {
+        "limit": 0,
+        "window": 0,
+        "gate": true,
+        "free": 13
+      },
+      {
+        "limit": 0,
+        "window": 0,
+        "gate": true,
+        "free": 12
+      }
+    ],
+    "planned": [
+      "gpu-v10-base19d3-B19-20261223-141116-1/0/s1",
+      "gpu-v10-base19d3-B19-20261223-141116-6/0/s1",
+      "gpu-v10-base19d3-B19-20261223-141116-2/0/s1",
+      "gpu-v10-base19d3-B19-20261223-141116-3/0/s1"
+    ],
+    "reserved": {
+      "line": 158,
+      "order": "gpu-v10-base19d3-B19-20261223-141116-1-s1",
+      "revision": 2,
+      "released": [
+        "n069",
+        "n070",
+        "n008",
+        "n050",
+        "n007",
+        "n018",
+        "n006",
+        "n044",
+        "n045",
+        "n081",
+        "n062"
+      ]
+    }
+  },
+  "A": {
+    "at_ms": 1798024756338,
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n065",
+        "pose": {
+          "order": "gpu-v10-base19d3-A-20261223-141641-8-s1",
+          "sequence": 0,
+          "x": 0.9113057086941058,
+          "y": -15.113413862484457
+        },
+        "radius": 0.55,
+        "robot": "amr-01",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n044",
+        "pose": {
+          "order": "gpu-v10-base19d3-A-20261223-141641-1-s1",
+          "sequence": 22,
+          "x": 26.878322639775625,
+          "y": -14.820207681311265
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n061",
+        "pose": {
+          "order": "gpu-v10-base19d3-A-20261223-141641-4-s0",
+          "sequence": 0,
+          "x": 47.34140091952711,
+          "y": -20.94715331624021
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n069",
+        "pose": {
+          "order": "gpu-v10-base19d3-A-20261223-141641-9-s1",
+          "sequence": 16,
+          "x": 12.536979768930404,
+          "y": -28.828751186243576
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n040",
+        "pose": {
+          "order": "gpu-v10-base19d3-A-20261223-141641-2-s1",
+          "sequence": 6,
+          "x": 28.384200246438347,
+          "y": -28.73883764566771
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n074",
+        "pose": {
+          "order": "gpu-v10-base19d3-A-20261223-141641-10-s0",
+          "sequence": 6,
+          "x": 12.18995401514611,
+          "y": -21.24192420564525
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ],
+    "held": [
+      {
+        "edges": [],
+        "key": "gpu-v10-base19d3-A-20261223-141641-8/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [43],
+        "reached": 0,
+        "robot": "amr-01",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [52,36,133,134,139,136,21,99,96,22,25,91,123,120],
+        "key": "gpu-v10-base19d3-A-20261223-141641-1/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [35,29,8,62,7,63,10,20,53,21,3,22,23,59,58],
+        "reached": 11,
+        "robot": "amr-02",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [58,127],
+        "key": "gpu-v10-base19d3-A-20261223-141641-4/0/s0",
+        "map": "map-sh47ao",
+        "nodes": [39,27,60],
+        "reached": 0,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [75,76,78,36,133,132,37,79],
+        "key": "gpu-v10-base19d3-A-20261223-141641-9/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [36,48,47,29,8,62,8,29,47],
+        "reached": 8,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [56,81,82,16,35,33,5],
+        "key": "gpu-v10-base19d3-A-20261223-141641-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [38,6,49,18,5,28,4,9],
+        "reached": 3,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [66,19,95,92],
+        "key": "gpu-v10-base19d3-A-20261223-141641-10/0/s0",
+        "map": "map-sh47ao",
+        "nodes": [44,7,19,52,14],
+        "reached": 3,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "review": {
+      "line": 1450,
+      "mission": "gpu-v10-base19d3-A-20261223-141641-9",
+      "revision": 5,
+      "rank": 1,
+      "wait_ms": 1013,
+      "passed_robots": 0,
+      "wanted": {
+        "edges": [75,76,78,36,133,132,37,79,77,72,35,33,5,2,49,46,1,101,102,50,63],
+        "key": "gpu-v10-base19d3-A-20261223-141641-9/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [36,48,47,29,8,62,8,29,47,48,5,28,4,9,3,33,2,1,54,34,0,42],
+        "reached": 8,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      "base_request": true,
+      "can_wait": {
+        "8": true,
+        "48": true
+      }
+    },
+    "detour": {
+      "edges": [78,36,133,134,139,136,141,142,63],
+      "nodes": [47,29,8,62,7,63,10,64,0,42],
+      "seconds": 31.65396044789707
+    },
+    "can_wait": {
+      "8": true,
+      "48": true
+    },
+    "peers": [
+      {
+        "source": 382,
+        "robot": "amr-05",
+        "revision": 2,
+        "nodes": [9,3,33,2,1,54,34,0,64,10,43],
+        "edges": [2,49,46,1,101,102,50,143,140,65]
+      },
+      {
+        "source": 406,
+        "robot": "amr-01",
+        "revision": 0,
+        "nodes": [43,10,20,53,21,3,33,2,32,11,17,46],
+        "edges": [64,21,99,96,22,49,46,45,42,15,71]
+      }
+    ],
+    "expected": {
+      "between": {
+        "edges": [64,21],
+        "key": "gpu-v10-base19d3-A-20261223-141641-8/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [43,10,20],
+        "reached": 0,
+        "robot": "amr-01",
+        "terminal_parking": false,
+        "version": 10
+      },
+      "reserved": [
+        {
+          "line": 408,
+          "order": "gpu-v10-base19d3-A-20261223-141641-8-s1",
+          "revision": 1,
+          "released": [
+            "n065",
+            "n019",
+            "n042"
+          ]
+        },
+        {
+          "line": 409,
+          "order": "gpu-v10-base19d3-A-20261223-141641-9-s1",
+          "revision": 6,
+          "released": [
+            "n069",
+            "n051",
+            "n017"
+          ]
+        }
+      ],
+      "gate": 5,
+      "window": 2,
+      "states": [
+        {
+          "line": 410,
+          "order": "gpu-v10-base19d3-A-20261223-141641-9-s1",
+          "revision": 6
+        },
+        {
+          "line": 411,
+          "order": "gpu-v10-base19d3-A-20261223-141641-8-s1",
+          "revision": 1
+        }
+      ]
+    }
+  }
+}

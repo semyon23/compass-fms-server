@@ -1523,7 +1523,10 @@ void MissionRunner::on_traffic_state(const fms1::RobotStatus* before, const fms1
 }
 
 asio::awaitable<void> MissionRunner::traffic_loop() {
-    traffic::replay::DecisionCapture capture(env_or("FMS_TRAFFIC_REPLAY_MISSIONS", ""));
+    pass_trace_.configure(env_or("FMS_TRAFFIC_REPLAY_MISSIONS", ""), [](const std::string& row) {
+        spdlog::info("[traffic-pass] {}", row);
+    });
+    traffic::replay::DecisionCapture capture(pass_trace_);
     using Exit = traffic::ExitConfirmation;
     std::map<std::string, Exit> confirmations;
     traffic::RouteAlternatives route_search;
@@ -1542,6 +1545,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             asio::as_tuple(asio::use_awaitable));
 
         if (stopped_) co_return;
+        pass_trace_.begin();
         detour_state_deadlines_.clear();
         try {
             const auto active = missions_.active();
@@ -3339,6 +3343,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 auto& proposal = pending[i];
                 const auto& candidate = *proposal.candidate;
                 const auto& mission = *candidate.mission;
+                pass_trace_.ranked(mission.id, proposal.route, proposal.approach_after,
+                                   proposal.grants_when_checked, grants);
                 // Только успешно установленный резерв отменяет старый расчёт.
                 // В следующем проходе обычный планировщик заново проверит оба пути.
                 if (grants != proposal.grants_when_checked) candidate.plan->base_wait.note("recheck");
@@ -3383,8 +3389,10 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 if (!proposal.approach_after.empty()) {
                     // Сюда входят резерв победителя и все выдачи перед этим подходом.
                     const auto& current = traffic_routes_.at(mission.robot_id);
-                    if (!traffic_gate_.detour_approach_clear(*graph, occupants, held, current, *proposal.detour,
-                                                            count - current.nodes.size(), can_wait_now)) continue;
+                    const bool clear = traffic_gate_.detour_approach_clear(*graph, occupants, held, current,
+                        *proposal.detour, count - current.nodes.size(), can_wait_now);
+                    pass_trace_.approach(mission.id, proposal.approach_after, held, clear);
+                    if (!clear) continue;
                 } else if (grants != proposal.grants_when_checked || proposal.linked_first || proposal.linked_approach) {
                     if (const auto exit = proposal.following_approach_exit) {
                         // Перепроверяем выезд после чужой новой выдачи. В base

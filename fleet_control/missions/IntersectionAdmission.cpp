@@ -503,6 +503,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
                 return !first.granted && first.blocking_robot == leader;
             });
     }
+    pass_trace_.group(candidate.mission->id, stopped, *passage, selected, previous != nullptr);
     const auto& winner = group[passage->member];
     const auto granted = passage->edges;
     const auto& self = *std::ranges::find_if(group, [&](const Member& member) {

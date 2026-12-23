@@ -61,6 +61,7 @@ add_executable(fleet_control fc_main.cpp
         missions/ExtensionCommand.cpp
         missions/BaseGrant.cpp
         missions/BaseManager.cpp
+        missions/PassTrace.cpp
         missions/BaseTracking.cpp
         missions/MoveObservation.cpp
         traffic/FixedRouteGate.cpp
@@ -124,6 +125,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_base_wait.cpp
             unit_tests/test_extension_command.cpp
             unit_tests/test_base_manager.cpp
+            unit_tests/test_pass_trace.cpp
             unit_tests/test_execution_recovery.cpp
             unit_tests/test_scoped_progress.cpp
             unit_tests/test_recovery_assessment.cpp
@@ -169,6 +171,7 @@ if(FMS_BUILD_TESTS)
             missions/ExtensionCommand.cpp
             missions/BaseGrant.cpp
             missions/BaseManager.cpp
+            missions/PassTrace.cpp
             missions/BaseTracking.cpp
             missions/MoveObservation.cpp
             traffic/FixedRouteGate.cpp

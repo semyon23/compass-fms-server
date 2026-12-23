@@ -26,6 +26,7 @@
 #include "missions/ExecutionRecovery.hpp"
 #include "missions/RecoveryInventoryCache.hpp"
 #include "missions/BaseManager.hpp"
+#include "missions/PassTrace.hpp"
 #include "missions/ControlCommandJournal.hpp"
 #include "services/Services.hpp"
 #include "fleet/AvailabilityTracker.hpp"
@@ -277,6 +278,7 @@ private:
     static void fill_scope(fms::dispatch::v1::MotionScope&, const Assessment&, const std::string& robot,
                            std::uint32_t attempt, std::uint64_t robot_epoch);
     bool queue_base(traffic::BaseGrant, traffic::GrantDecision, const traffic::BaseLimits& = {});
+    bool try_queue_base(traffic::BaseGrant&, traffic::GrantDecision, const traffic::BaseLimits&);
     bool queue_extension(const GrantCandidate&, traffic::ProtectedRoute, traffic::GrantDecision,
                          const traffic::BaseLimits& = {});
     bool queue_detour(const GrantCandidate&, const Graph&, traffic::ProtectedRoute, const routing::Route&,
@@ -473,6 +475,7 @@ private:
     std::set<std::string> uncertain_;
     asio::steady_timer uncertain_timer_;
     traffic::BaseManager base_manager_;
+    traffic::replay::PassTrace pass_trace_;
     // Только чтение. В обеих таблицах видны изменения текущего прохода.
     const traffic::BaseManager::Commands& extensions_ = base_manager_.commands();
     const traffic::BaseManager::Routes& traffic_routes_ = base_manager_.routes();

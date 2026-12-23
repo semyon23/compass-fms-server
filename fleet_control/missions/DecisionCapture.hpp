@@ -1,8 +1,7 @@
 #pragma once
 
 #include "traffic/DecisionRecord.hpp"
-#include <set>
-#include <sstream>
+#include "missions/PassTrace.hpp"
 #include <spdlog/spdlog.h>
 
 namespace traffic::replay {
@@ -10,15 +9,11 @@ namespace traffic::replay {
 // Один кадр на расчёт выбранной миссии. Запись синхронна на потоке control.
 class DecisionCapture {
 public:
-    explicit DecisionCapture(const std::string& ids) {
-        std::istringstream input(ids);
-        for (std::string id; std::getline(input, id, ',');)
-            if (!id.empty()) missions_.insert(std::move(id));
-    }
+    explicit DecisionCapture(PassTrace& trace) : trace_(trace) {}
 
     void begin(const std::string& mission, const Graph& graph, double speed, auto fill) {
         frame_.reset();
-        if (!missions_.contains(mission)) return;
+        if (!trace_.selected(mission)) return;
         frame_.emplace();
         observe([&](json& f) {
             if (!map_ || map_->first != graph.map_id || map_->second != graph.version) {
@@ -26,6 +21,7 @@ public:
                 map_.emplace(graph.map_id, graph.version);
             }
             fill(f);
+            f["pass"] = trace_.id();
         });
     }
 
@@ -36,7 +32,7 @@ public:
         } catch (const std::exception& e) {
             // Ошибка диагностики не должна закрыть выдачу движения в traffic_loop.
             frame_.reset();
-            missions_.clear();
+            trace_.disable();
             spdlog::warn("[traffic] decision recording disabled: {}", e.what());
         }
     }
@@ -133,7 +129,7 @@ public:
     }
 
 private:
-    std::set<std::string> missions_;
+    PassTrace& trace_;
     std::optional<std::pair<std::string, std::uint32_t>> map_;
     std::optional<json> frame_;
 };

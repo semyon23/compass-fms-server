@@ -180,6 +180,11 @@ std::optional<std::vector<std::string>> MissionRunner::BaseAdmission::check() {
 
 bool MissionRunner::queue_base(traffic::BaseGrant grant, traffic::GrantDecision decision,
                                const traffic::BaseLimits& limits) {
+    return pass_trace_.attempt(grant, base_manager_, [&] { return try_queue_base(grant, decision, limits); });
+}
+
+bool MissionRunner::try_queue_base(traffic::BaseGrant& grant, traffic::GrantDecision decision,
+                                   const traffic::BaseLimits& limits) {
     const auto& request = grant.request;
     auto* job = missions_.find(request.mission_id());
     if (!job || job->state != "RUNNING" || sending_.contains(job->id) || extensions_.contains(job->id) ||
