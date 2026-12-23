@@ -34,6 +34,9 @@ public:
     const Routes& routes() const { return routes_; }
     const Commands& commands() const { return commands_; }
 
+    // Можно добавить только новые рёбра после всей уже выданной части того же шага.
+    static bool extends(const ProtectedRoute& old, const ProtectedRoute& next);
+
     // Устанавливаем команду, срок отправки и резерв до первого co_await.
     bool reserve(BaseGrant grant, const fms::v1::MoveProgress& previous, std::uint32_t attempt,
                  GrantDecision decision, std::vector<std::string> guards);

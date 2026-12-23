@@ -37,7 +37,7 @@ struct StepSnapshot {
         std::size_t candidate) const;
 };
 
-// Один синхронный проход. State берём из текущего сеанса dispatch.
+// Неизменные входные данные прохода. State берём из текущего сеанса dispatch.
 // Храним только время пригодного State, без ссылок на сообщения потока.
 class TrafficSnapshot {
 public:
@@ -57,13 +57,10 @@ public:
     const std::vector<ProtectedRoute>& held() const { return held_; }
     const ProtectedRoute& base(const std::string& robot) const;
 
-    // После успешного резервирования обновляем только рабочую копию.
-    // Соседи в этом же проходе должны видеть уже занятый участок.
-    void reflect_grant(const ProtectedRoute& reserved);
-
-private:
+    // В исходном снимке и рабочей копии робот занимает одно и то же место.
     [[nodiscard]] std::size_t base_index(const std::string& robot) const;
 
+private:
     std::vector<TrafficOccupant> fleet_;
     std::vector<ProtectedRoute> held_;
     std::map<std::string, std::int64_t> samples_;

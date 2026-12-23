@@ -11,7 +11,7 @@ bool MissionRunner::PassageCheck::valid_path(
     const GrantCandidate& entry, const traffic::ProtectedRoute& path,
     const Graph& graph, const traffic::TrafficPassages& passages) const {
     const auto& job = *entry.mission;
-    const auto& base = snapshot.base(job.robot_id);
+    const auto& base = reservations.base(job.robot_id);
     if (base.key != path.key || base.robot != path.robot || base.reached != path.reached ||
         base.edges.size() != path.reached || entry.plan->traffic_version != path.version) return false;
 
@@ -40,7 +40,7 @@ std::optional<MissionRunner::PassageCheck::Members> MissionRunner::PassageCheck:
     Members members{&owner, {}};
     for (const auto& key : turn.yielding) {
         const auto peer = std::ranges::find_if(ordered, [&](const auto& p) {
-            return snapshot.base(p.mission->robot_id).key == key;
+            return reservations.base(p.mission->robot_id).key == key;
         });
         if (peer == ordered.end() || !available(*peer->mission) ||
             !runner.confirmed_boundary(*peer->mission, *peer->plan, peer->step, graph)) return {};
@@ -59,7 +59,7 @@ bool MissionRunner::PassageCheck::same_group(
     const GrantCandidate& owner, const traffic::GroupTurn& turn, const Members& members,
     const Graph& graph, const traffic::TrafficPassages& passages) const {
     const auto& job = *owner.mission;
-    const auto& base = snapshot.base(job.robot_id);
+    const auto& base = reservations.base(job.robot_id);
     std::vector<traffic::ReadyPassage> ready;
     const auto collect = [&](const Mission& m, const traffic::ProtectedRoute& path) {
         runner.has_ready_opposing(graph, m, opposing, std::span(path.nodes).subspan(path.reached), now_ms, &ready);

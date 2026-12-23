@@ -35,6 +35,7 @@ add_executable(fleet_control fc_main.cpp
         missions/TrafficPreparation.cpp
         missions/PassageOrder.cpp
         missions/PassHistory.cpp
+        missions/PassReservations.cpp
         missions/PassageCheck.cpp
         missions/PassageRanking.cpp
         missions/BaseAdmission.cpp
@@ -136,9 +137,11 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_fixed_route_gate.cpp
             unit_tests/test_traffic_snapshot.cpp
             unit_tests/test_traffic_preparation.cpp
+            unit_tests/test_pass_reservations.cpp
             unit_tests/test_passage_order.cpp
             missions/PassageOrder.cpp
             missions/PassHistory.cpp
+            missions/PassReservations.cpp
             unit_tests/test_branch_choice.cpp
             unit_tests/test_point_passage.cpp
             unit_tests/test_decision_replay.cpp

@@ -2,11 +2,13 @@
 
 #include "missions/ExitConfirmation.hpp"
 #include "missions/MissionRunner.hpp"
+#include "missions/PassReservations.hpp"
 
 // Читает действующие планы. Результат живёт до конца текущего прохода.
 struct MissionRunner::PassageCheck {
     MissionRunner& runner;
     const traffic::TrafficSnapshot& snapshot;
+    const traffic::PassReservations& reservations;
     std::span<const GrantCandidate> ordered;
     const OpposingRequests& opposing;
     const std::map<std::string, traffic::ExitConfirmation>& confirmations;

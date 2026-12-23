@@ -1,6 +1,7 @@
 #pragma once
 
 #include "missions/MissionRunner.hpp"
+#include "missions/PassReservations.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/RouteEvaluation.hpp"
 
@@ -41,6 +42,7 @@ struct MissionRunner::PendingGrant {
 struct MissionRunner::PassageRanking {
     MissionRunner& runner;
     const traffic::TrafficSnapshot& snapshot;
+    const traffic::PassReservations& reservations;
     std::span<Mission* const> active;
     std::optional<traffic::TrafficPassages>& passages;
     const traffic::LinkedTurns& linked;

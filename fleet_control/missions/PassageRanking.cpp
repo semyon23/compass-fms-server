@@ -77,7 +77,7 @@ MissionRunner::PassageRanking::Preference MissionRunner::PassageRanking::step_pr
     const auto& turn = pending[first];
     const auto& exit = pending[other];
     const auto starts_step = [&](const auto& p) {
-        return p.candidate->step > 0 && snapshot.base(p.route.robot).edges.empty();
+        return p.candidate->step > 0 && reservations.base(p.route.robot).edges.empty();
     };
     if ((!starts_step(turn) && !starts_step(exit)) || !plain_exit(first) || !plain_exit(other))
         return Preference::Unresolved;
@@ -98,7 +98,7 @@ bool MissionRunner::PassageRanking::first_step(
     const auto& a = *start.mission;
     const auto& b = *exit.candidate;
     if (start.step != 0 || !start.plan->traffic_detours[0] ||
-        !snapshot.base(a.robot_id).edges.empty() || !snapshot.healthy(a.robot_id) ||
+        !reservations.base(a.robot_id).edges.empty() || !snapshot.healthy(a.robot_id) ||
         !snapshot.healthy(b.mission->robot_id) || b.mission->transit_yield) return false;
     const auto* graph = runner.maps_.find(a.map_id);
     const auto* planner = runner.maps_.timed_detour(a.map_id);
@@ -109,7 +109,7 @@ bool MissionRunner::PassageRanking::first_step(
         !passages->can_wait(a.map_id, graph->nodes[node].id, a.robot_id) ||
         !runner.stop_admitted(a, *start.plan, 0, node, false, false) ||
         !traffic::prefer_start_after_exit(*graph, router, planner->grant_window, snapshot.occupants(),
-            snapshot.held(), *turn.direct, exit.route, start.rank, b.rank)) return false;
+            reservations.held(), *turn.direct, exit.route, start.rank, b.rank)) return false;
     spdlog::info("[traffic] prefer exit of {} before first base of {}", b.mission->id, a.id);
     return true;
 }
@@ -123,7 +123,7 @@ bool MissionRunner::PassageRanking::before_detour(
     const auto* graph = runner.maps_.find(a.map_id);
     if (!graph || !exit.group_first || !exit.shared.any() ||
         !runner.confirmed_boundary(*b.mission, *b.plan, b.step, *graph)) return false;
-    const auto budget = traffic::clear_before_detour(*graph, router, snapshot.occupants(), snapshot.held(),
+    const auto budget = traffic::clear_before_detour(*graph, router, snapshot.occupants(), reservations.held(),
         *turn.direct, *turn.detour, exit.route, bids[first], bids[other]);
     if (!budget) return false;
     const auto prior = runner.detour_waits_.find(a.id);

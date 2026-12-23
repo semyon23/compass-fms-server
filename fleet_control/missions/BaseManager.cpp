@@ -14,6 +14,11 @@ bool BaseManager::prefix(const ProtectedRoute& old, const ProtectedRoute& next) 
            std::equal(old.edges.begin(), old.edges.end(), next.edges.begin());
 }
 
+bool BaseManager::extends(const ProtectedRoute& old, const ProtectedRoute& next) {
+    return old.nodes.size() < next.nodes.size() && old.reached == next.reached &&
+           next.nodes.size() == next.edges.size() + 1 && prefix(old, next);
+}
+
 bool BaseManager::reserve(BaseGrant grant, const fms::v1::MoveProgress& previous, std::uint32_t attempt,
                           GrantDecision decision, std::vector<std::string> guards) {
     const auto& request = grant.request;
@@ -25,8 +30,7 @@ bool BaseManager::reserve(BaseGrant grant, const fms::v1::MoveProgress& previous
 
     // Проверяем тот же шаг, ту же границу и все уже выданные рёбра.
     if (next.key != id + "/" + std::to_string(attempt) + "/" + request.move_node_id() ||
-        next.nodes.size() != request.released_nodes() || next.nodes.size() != next.edges.size() + 1 ||
-        next.nodes.size() <= old.nodes.size() || old.reached != next.reached || !prefix(old, next))
+        next.nodes.size() != request.released_nodes() || !extends(old, next))
         return false;
     if (request.has_replace_tail() && (decision.kind == GrantKind::Recovery ||
         request.replace_tail().from_index() + 1ULL != old.nodes.size())) return false;

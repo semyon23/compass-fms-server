@@ -322,6 +322,8 @@ private:
     TrafficPass prepare_traffic_pass(std::span<Mission* const> active, std::int64_t now,
                                      traffic::PassHistory& history);
     void publish_waits(std::span<const GrantCandidate> ordered) const;
+    void watch_extension(const GrantCandidate& leader, const traffic::ProtectedRoute& before,
+                         const traffic::ProtectedRoute& after, traffic::PassHistory& history);
     static RequestIndex index_requests(std::span<const GrantCandidate> ordered);
     traffic::TrafficPassages traffic_passages(std::span<Mission* const> active) const;
     bool ready_to_cross(const Mission& mission, const Plan& plan, std::size_t step,

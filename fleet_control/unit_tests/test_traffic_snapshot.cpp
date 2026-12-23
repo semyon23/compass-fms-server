@@ -1,3 +1,5 @@
+#include "missions/PassReservations.hpp"
+#include "missions/BaseManager.hpp"
 #include "traffic/TrafficSnapshot.hpp"
 
 #include "fms_types.pb.h"
@@ -95,19 +97,25 @@ TEST_CASE("One grant blocks a conflicting approach in the same pass", "[traffic-
     const std::vector<TrafficOccupant> fleet{{"B", "m", "R", true, true}, {"A", "m", "L", true, true}};
     const TrafficSnapshot::Bases bases{{"B", {"B", "b/s0", "m", 2, {1}, {}}},
                                        {"A", {"A", "a/s0", "m", 2, {0}, {}}}};
-    TrafficSnapshot snapshot(100, fleet, bases, [](const auto&) { return nullptr; });
-    const auto& held = snapshot.held();
-    const auto* first_slot = &snapshot.base("A");
-    const auto* second_slot = &snapshot.base("B");
+    const     TrafficSnapshot snapshot(100, fleet, bases, [](const auto&) { return nullptr; });
+    PassReservations work(snapshot);
+    const auto& held = work.held();
+    const auto* first_slot = &work.base("A");
+    const auto* second_slot = &work.base("B");
     const ProtectedRoute first{"A", "a/s0", "m", 2, {0, 2, 3}, {0, 2}};
     const ProtectedRoute second{"B", "b/s0", "m", 2, {1, 2, 4}, {1, 3}};
     const FixedRouteGate gate;
     REQUIRE(gate.check(g, snapshot.occupants(), held, first).granted);
     REQUIRE(gate.check(g, snapshot.occupants(), held, second).granted);
-    snapshot.reflect_grant(first);
+    BaseManager manager;
+    manager.restore_missing(first);
+    const auto change = work.record(manager, first.robot, 1);
+    CHECK(change.before == snapshot.base("A"));
+    CHECK(change.after == first);
+    CHECK(snapshot.held().front() == bases.at("A"));
     CHECK_FALSE(gate.check(g, snapshot.occupants(), held, second).granted);
-    CHECK(&snapshot.base("A") == first_slot);
-    CHECK(&snapshot.base("B") == second_slot);
+    CHECK(&work.base("A") == first_slot);
+    CHECK(&work.base("B") == second_slot);
     CHECK(*first_slot == first);
     CHECK(*second_slot == bases.at("B"));
     CHECK(bases.at("A").nodes.size() == 1);
@@ -116,13 +124,20 @@ TEST_CASE("One grant blocks a conflicting approach in the same pass", "[traffic-
 TEST_CASE("A reservation cannot change owners or steps within one pass", "[traffic-snapshot]") {
     TrafficSnapshot::Bases bases{{"R", {"R", "order/s0", "m", 2, {0}, {}}}};
     const auto no_state = [](const auto&) { return nullptr; };
-    TrafficSnapshot snapshot(0, {}, bases, no_state);
+    const TrafficSnapshot snapshot(0, {}, bases, no_state);
+    PassReservations work(snapshot);
     auto next = snapshot.base("R");
     SECTION("unknown robot") { next.robot = "X"; }
     SECTION("other step") { next.key = "order/s1"; }
     SECTION("other map") { next.map = "m2"; }
     SECTION("other version") { ++next.version; }
-    CHECK_THROWS_AS(snapshot.reflect_grant(next), std::logic_error);
+    next.nodes.push_back(1);
+    next.edges.push_back(0);
+    BaseManager manager;
+    manager.restore_missing(next);
+    CHECK_THROWS_AS(work.record(manager, next.robot, 0), std::logic_error);
+    CHECK(work.count() == 0);
+    CHECK(work.held() == snapshot.held());
     CHECK(snapshot.base("R") == bases.at("R"));
     bases.at("R").robot = "X";
     CHECK_THROWS_AS(TrafficSnapshot(0, {}, bases, no_state), std::logic_error);

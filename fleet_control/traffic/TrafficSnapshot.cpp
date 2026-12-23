@@ -84,12 +84,4 @@ const ProtectedRoute& TrafficSnapshot::base(const std::string& robot) const {
     return held_[base_index(robot)];
 }
 
-void TrafficSnapshot::reflect_grant(const ProtectedRoute& reserved) {
-    auto& old = held_[base_index(reserved.robot)];
-    if (old.key != reserved.key || old.map != reserved.map || old.version != reserved.version)
-        throw std::logic_error("traffic base changed during planning");
-    // Указатели на владельцев выданных участков используют проверки развилок.
-    old = reserved;
-}
-
 } // namespace traffic

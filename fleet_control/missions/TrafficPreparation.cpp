@@ -212,3 +212,25 @@ void MissionRunner::publish_waits(std::span<const GrantCandidate> ordered) const
         c.plan->base_wait.publish(now, traffic::wait_log(c.mission->id, c.mission->robot_id));
     }
 }
+
+void MissionRunner::watch_extension(const GrantCandidate& leader, const traffic::ProtectedRoute& before,
+                                    const traffic::ProtectedRoute& after, traffic::PassHistory& history) {
+    if (detour_waits_.empty()) return;
+    const auto& command = extensions_.at(leader.mission->id);
+    const auto issued = traffic::ExitConfirmation::Clock::now();
+    for (const auto& [id, wait] : detour_waits_) {
+        // У одного лидера может быть несколько ожидающих с разными сроками.
+        if (history.confirmations.contains(id) || (wait.blocker != after.robot &&
+            (!wait.queue || !wait.queue->members.contains(after.robot)))) continue;
+        const auto* other = missions_.find(id);
+        const auto plan = plans_.find(id);
+        if (!other || !other->current_step || plan == plans_.end()) continue;
+        const auto step = static_cast<std::size_t>(*other->current_step);
+        if (step >= plan->second.progress.size()) continue;
+        auto tracking = traffic::ExitConfirmation::follow(issued, wait, plan->second.progress[step].revision(),
+            before, after, command, leader.step, leader.step_attempt, mission_stream_epoch_);
+        if (!tracking) continue;
+        traffic_wakeup_.watch(after.robot, tracking->until);
+        history.confirmations.emplace(id, std::move(*tracking));
+    }
+}

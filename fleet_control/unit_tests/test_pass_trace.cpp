@@ -1,3 +1,4 @@
+#include "missions/PassReservations.hpp"
 #include "ReplayScene.hpp"
 #include "missions/PassTrace.hpp"
 #include "traffic/GroupPassage.hpp"
@@ -112,7 +113,8 @@ std::size_t approach_limit(const StoppedPassage& s, const StoppedPassage& leader
 
 TEST_CASE("B19 computes the departure order before reserving the first base", "[traffic-pass][decision-replay]") {
     Sample sample("B19");
-    auto snapshot = sample.snapshot();
+    const auto snapshot = sample.snapshot();
+    PassReservations work(snapshot);
     const auto& frame = sample.frame;
     const auto& rows = frame.at("members");
     std::vector<ProtectedRoute> wanted;
@@ -176,18 +178,23 @@ TEST_CASE("B19 computes the departure order before reserving the first base", "[
     REQUIRE(sample.trace.attempt(grant, sample.manager, [&] {
         return sample.manager.reserve(std::move(grant), previous, 0, {GrantKind::Extension}, {});
     }));
-    snapshot.reflect_grant(sample.manager.routes().at(before.robot));
+    const auto change = work.record(sample.manager, before.robot, previous.confirmed_revision());
+    REQUIRE(work.count() == 1);
+    CHECK(change.before == before);
+    CHECK(snapshot.base(before.robot) == before);
+    CHECK(change.after.nodes.size() == before.nodes.size() + 10);
+    CHECK(work.changes_since(0).front().first == before.nodes.size());
     REQUIRE(sample.events.size() == 4);
     CHECK(sample.events.at(0).at("type") == "group");
     CHECK(sample.events.at(0).at("order") == json(order));
     CHECK(sample.events.at(1).at("type") == "ranked");
     CHECK(sample.events.at(2).at("type") == "proposal");
     CHECK(sample.events.at(3).at("type") == "reserved");
-    CHECK(sample.events.at(3).at("held") == json(snapshot.base(before.robot)));
+    CHECK(sample.events.at(3).at("held") == json(work.base(before.robot)));
     sample.check_order(before, frame.at("reserved"));
     // №2 не может занять n081 после установки резерва №1.
-    const auto& second = snapshot.base("amr-06");
-    const auto blocked = FixedRouteGate{}.check(sample.graph, snapshot.occupants(), snapshot.held(), wanted.at(2));
+    const auto& second = work.base("amr-06");
+    const auto blocked = FixedRouteGate{}.check(sample.graph, snapshot.occupants(), work.held(), wanted.at(2));
     CHECK_FALSE(blocked.granted);
     CHECK(blocked.blocking_robot == before.robot);
     CHECK(second == sample.manager.routes().at(second.robot));
@@ -292,7 +299,17 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
     SECTION("synthetic: an obsolete attempt cannot change the base") { ++attempt; }
     SECTION("synthetic: a new reservation closes the approach") { closed = true; }
 
-    auto grant = BaseGrant::extend(after, 1, p, a.group.prefix(a.snapshot, first.member, offered));
+    if (closed) {
+        // Третий робот пока стоит в n084. Его выезд получит резерв после №8.
+        const auto edge = graph.edge_index.at("n084_n017");
+        const auto& road = graph.edges.at(edge);
+        REQUIRE(road.to == a.detour.nodes.at(count));
+        manager.restore_missing({"other", "other/0/s0", graph.map_id, graph.version, {road.from}, {}});
+    }
+
+    const auto initial = a.sample.snapshot();
+    PassReservations work(initial);
+    auto grant = BaseGrant::extend(after, 1, p, a.group.prefix(initial, first.member, offered));
     const auto proposal = grant.route;
     const bool applied = trace.attempt(grant, manager, [&] {
         if (offered > first.edges) grant.limit(leader.nodes.size() + first.edges);
@@ -309,51 +326,69 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
         CHECK(events[1].at("held") == json(leader));
         CHECK(manager.routes().at(leader.robot) == leader);
         CHECK(manager.commands().empty());
+        CHECK(work.count() == 0);
+        CHECK(work.held() == initial.held());
         return;
     }
     REQUIRE(events[1].at("type") == "reserved");
     REQUIRE(events[1].at("held") == a.expected.at("between"));
     CHECK(events[1].at("revision") == 1);
     REQUIRE(a.snapshot.base(leader.robot) == leader);
-    a.snapshot.reflect_grant(manager.routes().at(leader.robot));
+    const auto first_change = work.record(manager, leader.robot, p.confirmed_revision());
+    REQUIRE(work.count() == 1);
+    CHECK(first_change.before == leader);
+    CHECK(first_change.after == manager.routes().at(leader.robot));
+    CHECK(first_change.after.nodes.size() == leader.nodes.size() + first.edges);
+    CHECK(initial.base(leader.robot) == leader);
+    if (offered > first.edges) CHECK(first_change.after.nodes.size() < proposal.nodes.size());
     a.sample.check_order(leader, a.expected.at("reserved").at(0));
     // Проезд №8 уже защищён до n042, даже пока команда ждёт отправки.
     // Разрешим остановку в любой точке и проверим именно конфликт резервов у n019.
     const auto shared = approach_limit(a.group.stops.front(), a.group.stops.at(first.member), first.edges) + 1;
     REQUIRE(graph.nodes.at(a.detour.nodes.at(shared)).id == "n019");
-    CHECK_FALSE(FixedRouteGate{}.detour_approach_clear(graph, a.snapshot.occupants(), a.snapshot.held(),
+    CHECK_FALSE(FixedRouteGate{}.detour_approach_clear(graph, initial.occupants(), work.held(),
         current, a.detour, shared, [](auto) { return true; }));
     if (closed) {
-        // Синтетический встречный резерв с корректной геометрией n084 → n017.
+        // Между двумя решениями в том же проходе другой робот получил путь n084 → n017.
+        auto other = initial.base("other");
+        const auto old = progress(other, 2, 0);
         const auto edge = graph.edge_index.at("n084_n017");
-        const auto& road = graph.edges.at(edge);
-        REQUIRE(road.to == a.detour.nodes.at(count));
-        manager.restore_missing({"other", "other/0/s0", graph.map_id, graph.version,
-                                 {road.from, road.to}, {edge}});
-        a.snapshot = a.sample.snapshot();
+        other.edges.push_back(edge);
+        other.nodes.push_back(graph.edges.at(edge).to);
+        REQUIRE(manager.reserve(BaseGrant::extend("other", 0, old, std::move(other)),
+                                old, 0, {GrantKind::Extension}, {}));
+        work.record(manager, "other", old.confirmed_revision());
+        CHECK(initial.base("other").edges.empty());
+        CHECK(work.base("other").edges.size() == 1);
     }
-
     // До State первого робота второй может получить только совместимый подъезд.
     const auto state = progress(current, a.row.at("wanted").at("nodes").size(), a.row.at("revision"));
     auto next = BaseGrant::detour(mission, 1, state, graph, current, a.detour, count);
     REQUIRE(next);
-    trace.ranked(mission, next->route, after, 0, 1);
-    const bool clear = FixedRouteGate{}.detour_approach_clear(graph, a.snapshot.occupants(),
-        a.snapshot.held(), current, a.detour, count, [&](auto node) { return a.can_wait(node); });
-    trace.approach(mission, after, a.snapshot.held(), clear);
+    trace.ranked(mission, next->route, after, 0, work.count());
+    const bool clear = FixedRouteGate{}.detour_approach_clear(graph, initial.occupants(),
+        work.held(), current, a.detour, count, [&](auto node) { return a.can_wait(node); });
+    trace.approach(mission, after, work.held(), clear);
     REQUIRE(events.size() == 4);
     CHECK(events[2].at("after").get<std::string>() == after);
-    CHECK(events[3].at("held") == json(a.snapshot.held()));
+    CHECK(events[3].at("held") == json(work.held()));
     CHECK(events[3].at("clear") == !closed);
     REQUIRE(clear == !closed);
     if (!clear) {
-        CHECK(manager.commands().size() == 1);
+        CHECK(work.count() == 2);
+        CHECK(manager.commands().size() == 2);
         CHECK(manager.routes().at(current.robot) == current);
         return;
     }
     REQUIRE(trace.attempt(*next, manager, [&] {
         return manager.reserve(std::move(*next), state, 0, {GrantKind::Detour}, {});
     }));
+    const auto second_change = work.record(manager, current.robot, state.confirmed_revision());
+    CHECK(work.count() == 2);
+    CHECK(second_change.before == current);
+    CHECK(second_change.after == manager.routes().at(current.robot));
+    CHECK(initial.base(current.robot) == current);
+    CHECK(first_change.after == work.base(leader.robot));
     a.sample.check_order(current, a.expected.at("reserved").at(1));
     REQUIRE(events.size() == 6);
     const std::array names{"proposal", "reserved", "ranked", "approach", "proposal", "reserved"};
