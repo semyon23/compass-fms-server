@@ -296,10 +296,15 @@ inline Time departure_release(const GrantWindow& window, const DepartureGeometry
     return drive + std::min(passage_margin, kForever - drive);
 }
 
+// При выдаче сравниваем только близкие въезды. Для анализа уже проверенных
+// выездов допускаем отдельный подъезд к встречной полосе.
+enum class DepartureScope { AtEntry, CheckedPath };
+
 // В расчёт попадают только проверенные префиксы. Дальние части horizon
 // не должны удлинять ожидание или добавлять новые пересечения.
 inline std::optional<DepartureSchedule> departure_schedule(
-    const GrantWindow& window, const DepartureGeometry& scene, std::span<const StoppedPassage> paths) {
+    const GrantWindow& window, const DepartureGeometry& scene, std::span<const StoppedPassage> paths,
+    DepartureScope scope = DepartureScope::AtEntry) {
     if (paths.size() < 2 || paths.size() > max_passage_group) return {};
     for (const auto& a : paths)
         if (!a.ready || a.edges.empty() || a.nodes.size() != a.edges.size() + 1) return {};
@@ -313,7 +318,9 @@ inline std::optional<DepartureSchedule> departure_schedule(
             if (i == j) continue;
             const auto& b = paths[j];
             // Обе заявки могут спорить с третьим роботом, но не друг с другом.
-            for (std::size_t e = 0; e < std::min(opposing_entry_edges, a.edges.size()); ++e) {
+            const auto limit = scope == DepartureScope::AtEntry
+                ? std::min(opposing_entry_edges, a.edges.size()) : a.edges.size();
+            for (std::size_t e = 0; e < limit; ++e) {
                 if (std::ranges::adjacent_find(b.nodes, [&](auto from, auto to) {
                         return from == a.nodes[e + 1] && to == a.nodes[e];
                     }) != b.nodes.end()) opposed = true;

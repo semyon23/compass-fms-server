@@ -34,13 +34,13 @@ void log_grant(const traffic::GrantAttempt& attempt, const ControlCommandJournal
                  "step_attempt={} revision={} kind={} scoped={} attempt={} tracked_extensions={} phase={} status={} "
                  "ready_unix_us={} boundary_wait_ms={} observed_block_us={} last_denial_to_ready_us={} "
                  "planning_us={} enqueue_us={} command_age_us={} precheck_us={} journal_us={} "
-                 "recheck_us={} rpc_us={} ready_to_end_us={}",
+                 "recheck_us={} rpc_us={} ready_to_end_us={} finished_steady_us={}",
                  record.mission_id(), record.robot_id(), record.map_id(), record.map_version(), record.attempt(),
                  record.move_node_id(), d.step_attempt, record.revision(), grant_kind(d.kind), scoped,
                  attempt.command.attempts, attempt.command.tracked_extensions, phase, status,
                  d.ready_unix_us, d.boundary_wait_ms, times.observed_block_us, times.last_denial_to_ready_us,
                  times.planning_us, times.enqueue_us, times.command_age_us, times.precheck_us, times.journal_us,
-                 times.recheck_us, times.rpc_us, times.ready_to_end_us);
+                 times.recheck_us, times.rpc_us, times.ready_to_end_us, traffic::grant_us({}, finished));
 }
 
 

@@ -7,6 +7,8 @@
 #include <ranges>
 #include <spdlog/spdlog.h>
 
+using traffic::replay::BaseCheck;
+
 // Проверка одного предложения. Все ссылки действуют до установки резерва.
 // Повторно читаем выданные соседям участки, даже если ранее путь был свободен.
 struct MissionRunner::BaseAdmission {
@@ -32,7 +34,7 @@ struct MissionRunner::BaseAdmission {
     bool fit_exits(std::vector<std::string>& guards);
     bool check_window();
     bool check_stop();
-    std::optional<std::vector<std::string>> check();
+    std::optional<std::vector<std::string>> check(BaseCheck& refusal);
 };
 
 bool MissionRunner::BaseAdmission::can_hold(std::uint32_t node, bool final) {
@@ -168,45 +170,61 @@ bool MissionRunner::BaseAdmission::check_stop() {
     return true;
 }
 
-std::optional<std::vector<std::string>> MissionRunner::BaseAdmission::check() {
+std::optional<std::vector<std::string>> MissionRunner::BaseAdmission::check(BaseCheck& refusal) {
+    // Указываем текущую проверку. Повторный расчёт мог бы увидеть уже другой резерв.
+    refusal = BaseCheck::PassageOrder;
     if (!recovery() && runner.passage_order_.held(mission.id)) return {};
+    refusal = BaseCheck::Start;
     if (!check_start()) return {};
     // При восстановлении сначала ограничиваем окно. Правило общее для всех выдач.
     auto guards = traffic::admit_joint_grant(kind,
-        [&](auto& arrivals) { return fit_exits(arrivals); }, [&] { return check_window(); });
-    if (!guards || !check_stop()) return {};
+        [&](auto& arrivals) { refusal = BaseCheck::Departure; return fit_exits(arrivals); },
+        [&] { refusal = BaseCheck::Window; return check_window(); });
+    if (!guards) return {};
+    refusal = BaseCheck::Stop;
+    if (!check_stop()) return {};
+    refusal = BaseCheck::Reservation;
     return guards;
 }
 
 traffic::BaseResult MissionRunner::queue_base(traffic::BaseGrant grant, traffic::GrantDecision decision,
         const traffic::BaseLimits& limits, traffic::PassReservations* pass) {
-    return pass_trace_.attempt(grant, base_manager_, [&] { return try_queue_base(grant, decision, limits, pass); });
+    return pass_trace_.attempt(grant, base_manager_, [&](auto& refusal) {
+        return try_queue_base(grant, decision, limits, pass, refusal);
+    });
 }
 
 traffic::BaseResult MissionRunner::try_queue_base(traffic::BaseGrant& grant, traffic::GrantDecision decision,
-        const traffic::BaseLimits& limits, traffic::PassReservations* pass) {
+        const traffic::BaseLimits& limits, traffic::PassReservations* pass, BaseCheck& refusal) {
     const auto& request = grant.request;
     auto* job = missions_.find(request.mission_id());
-    if (!job || job->state != "RUNNING" || sending_.contains(job->id) || extensions_.contains(job->id) ||
-        !job->current_step || *job->current_step < 0 ||
+    refusal = BaseCheck::Mission;
+    if (!job || job->state != "RUNNING") return {};
+    refusal = BaseCheck::CommandPending;
+    if (sending_.contains(job->id) || extensions_.contains(job->id)) return {};
+    refusal = BaseCheck::Step;
+    if (!job->current_step || *job->current_step < 0 ||
         request.move_node_id() != "s" + std::to_string(*job->current_step)) return {};
     const auto step = static_cast<std::size_t>(*job->current_step);
     const auto found = plans_.find(job->id);
     const auto held = traffic_routes_.find(job->robot_id);
+    refusal = BaseCheck::MissingPlanOrBase;
     if (found == plans_.end() || held == traffic_routes_.end()) return {};
     auto& plan = found->second;
     const auto& route = grant.route;
     const auto& base = held->second;
     const auto* graph = maps_.find(job->map_id);
     const auto* planner = maps_.timed_detour(job->map_id);
+    refusal = BaseCheck::Route;
     if (!graph || !planner || step >= plan.progress.size() || route.robot != job->robot_id ||
         route.map != job->map_id || route.version != plan.traffic_version || graph->version != route.version ||
         base.reached >= base.nodes.size() || route.nodes.size() <= base.nodes.size()) return {};
 
     BaseAdmission admission{*this, *job, plan, step, *graph, planner->grant_window, base, grant, limits, decision.kind, {}};
     const traffic::BaseApplication application{base_manager_, pass};
+    refusal = BaseCheck::ReservationContext;
     const auto result = application.apply(grant, plan.progress[step], journal_attempt(job->id),
-        decision, [&] { return admission.check(); });
+        decision, [&] { return admission.check(refusal); });
     if (!result) return {};
     extension_timer_.cancel();
     plan.stop_wait_reason.clear();

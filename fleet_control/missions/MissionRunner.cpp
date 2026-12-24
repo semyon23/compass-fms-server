@@ -816,6 +816,7 @@ asio::awaitable<void> MissionRunner::watch_dispatch() {
 }
 
 void MissionRunner::on_update(const dpv1::MissionStatusUpdate& update) {
+    pass_trace_.update(update, mission_stream_instance_);
     if (update.has_snapshot()) {
         reconcile(update.snapshot());
     } else if (update.has_status()) {
@@ -1502,25 +1503,33 @@ void MissionRunner::end_map_edit(const std::string& map) {
 }
 
 void MissionRunner::on_traffic_state(const fms1::RobotStatus* before, const fms1::RobotStatus& after) {
-    if (traffic_wakeup_.watches(after.robot_id()) &&
-        (!before || millis(after.last_state_at()) > millis(before->last_state_at())))
-        traffic_timer_.cancel();
+    const auto received = std::chrono::steady_clock::now();
+    const bool wake = traffic_wakeup_.watches(after.robot_id()) &&
+        (!before || millis(after.last_state_at()) > millis(before->last_state_at()));
+    // Сохраняем прежнее условие пробуждения. Считаем только фактическую отмену.
+    const bool cancelled = wake && traffic_timer_.cancel() != 0;
+    pass_trace_.robot(after, cancelled, received);
+}
+
+void MissionRunner::arm_traffic_timer() {
+    const auto now = std::chrono::steady_clock::now();
+    const auto due = traffic_wakeup_.next(now);
+    traffic_timer_.expires_at(due);
+    pass_trace_.arm(now, due);
 }
 
 asio::awaitable<void> MissionRunner::traffic_loop() {
-    pass_trace_.configure(env_or("FMS_TRAFFIC_REPLAY_MISSIONS", ""), [](const std::string& row) {
-        spdlog::info("[traffic-pass] {}", row);
-    });
+    pass_trace_.configure(env_or("FMS_TRAFFIC_REPLAY_MISSIONS", ""),
+        [](const auto& row) { spdlog::info("[traffic-pass] {}", row); },
+        [](const auto& row) { spdlog::info("[traffic-cycle] {}", row); });
     traffic::replay::DecisionCapture capture(pass_trace_);
     traffic::PassHistory history;
     while (!stopped_) {
-        traffic_timer_.expires_at(traffic_wakeup_.next(std::chrono::steady_clock::now()));
-
+        arm_traffic_timer();
         // Защита действует только внутри расчёта. После пробуждения заново
         // проверяем State, версию маршрута, резервы и возможность остановки.
         joint_cycle_.clear();
-        co_await traffic_timer_.async_wait(
-            asio::as_tuple(asio::use_awaitable));
+        co_await traffic_timer_.async_wait(asio::as_tuple(asio::use_awaitable));
 
         if (stopped_) co_return;
         pass_trace_.begin();
@@ -1532,24 +1541,27 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             if (!traffic_ready()) {
                 history.pause();
                 recover_traffic_pass(active, now);
+                pass_trace_.finish("recovery");
                 continue;
             }
 
             // Снимок и индексы живут до конца прохода. Здесь нет ожидания ввода-вывода.
             auto prepared = prepare_traffic_pass(active, now, history);
+            pass_trace_.ready(prepared.ordered.size());
             TrafficRound round{*this, prepared, active, now, history, previous, capture};
-            if (traffic::run_round(round, prepared.ordered.size()) == traffic::RoundResult::Full)
-                publish_waits(prepared.ordered);
+            const auto result = traffic::run_round(round, prepared.ordered.size());
+            const bool full = result == traffic::RoundResult::Full;
+            if (full) publish_waits(prepared.ordered);
+            pass_trace_.finish(full ? "full" : "complete", round.reservations.count());
         } catch (const std::exception& error) {
+            pass_trace_.finish("fault");
             history.continuity = {};
             traffic_fault_ = true;
 
             if (traffic_error_ != error.what()) {
                 traffic_error_ = error.what();
 
-                spdlog::error(
-                    "[traffic] movement grants blocked: {}",
-                    traffic_error_);
+                spdlog::error("[traffic] movement grants blocked: {}", traffic_error_);
             }
         }
     }

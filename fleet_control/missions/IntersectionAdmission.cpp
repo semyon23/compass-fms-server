@@ -4,11 +4,14 @@
 #include "traffic/EarlyPassage.hpp"
 #include "traffic/ParkingExit.hpp"
 #include "traffic/GroupPassage.hpp"
+#include "traffic/DepartureComparison.hpp"
+#include "traffic/JointBase.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <format>
+#include <map>
 #include <ranges>
 #include <set>
 #include <utility>
@@ -160,6 +163,22 @@ bool MissionRunner::has_ready_opposing(const Graph& graph, const Mission& missio
     }
     return group && !group->empty();
 }
+
+namespace {
+// Для пробной выдачи берём резервы этого прохода, включая только что выданные.
+// Совместную проверку выполняем и тогда, когда нет защищённых выездов.
+bool check_trial_bases(const traffic::DepartureGeometry& scene, routing::Router& router,
+    std::span<const traffic::ProtectedRoute> held, std::span<const traffic::ProtectedRoute> trials,
+    const auto& protect_exits) {
+    std::map<std::string, traffic::ProtectedRoute> routes;
+    for (const auto& base : held)
+        if (!routes.emplace(base.robot, base).second) return false;
+    const auto clear = [&](std::span<const traffic::RequiredDeparture> exits) {
+        return !traffic::joint_base_issue(scene.graph, router, scene.fleet, routes, trials, exits);
+    };
+    return clear({}) && protect_exits([&](auto&, auto, auto exits) { return clear(exits); });
+}
+} // namespace
 
 std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
@@ -509,6 +528,27 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     const auto& self = *std::ranges::find_if(group, [&](const Member& member) {
         return member.candidate.mission == candidate.mission;
     });
+    // Сравниваем только до первого резерва. Возвращаем действующее решение.
+    if (&self == &winner && !previous && !detour && !approach_window &&
+        (!selected.empty() || group.size() == 2)) {
+        pass_trace_.compare(candidate.mission->id, [&] {
+            const auto can_hold = [&](std::size_t i, std::size_t end) {
+                const auto& m = group[i];
+                const auto& c = m.candidate;
+                return passages.can_wait(graph.map_id, m.path[end], c.mission->robot_id) &&
+                    stop_admitted(*c.mission, *c.plan, c.step, m.nodes[end], false, false);
+            };
+            const auto together = [&](std::span<const std::size_t> lengths) {
+                std::vector<traffic::ProtectedRoute> trials;
+                for (std::size_t i = 0; i < lengths.size(); ++i)
+                    if (lengths[i]) trials.push_back(proposed(group[i], lengths[i]));
+                return check_trial_bases(scene, *router, held, trials,
+                    [&](const auto& check) { return with_joint_exits(graph, {}, check); });
+            };
+            return traffic::compare_departures(window, scene, timings, stopped, *passage,
+                selected, {can_hold, together});
+        });
+    }
     if (&self == &winner) {
         GroupPassage result{true, granted, winner.candidate.mission->robot_id, passage->shared};
         if (previous) {

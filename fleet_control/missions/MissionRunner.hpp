@@ -313,7 +313,8 @@ private:
     traffic::BaseResult queue_base(traffic::BaseGrant, traffic::GrantDecision,
                                    const traffic::BaseLimits&, traffic::PassReservations*);
     traffic::BaseResult try_queue_base(traffic::BaseGrant&, traffic::GrantDecision,
-                                       const traffic::BaseLimits&, traffic::PassReservations*);
+                                       const traffic::BaseLimits&, traffic::PassReservations*,
+                                       traffic::replay::BaseCheck& refusal);
     bool at_tail_boundary(const Mission& mission, const Plan& plan, std::size_t step,
                           const Graph& graph) const;
     traffic::ForkReview::Peer fork_peer(const Graph& graph, const traffic::ProtectedRoute& peer,
@@ -551,6 +552,7 @@ private:
 
     void track_traffic(const Mission&, const Plan&, std::size_t step, traffic::BaseManager::History completed = {});
 
+    void arm_traffic_timer();
     asio::awaitable<void> traffic_loop();
 
     AvailabilityTracker* traffic_availability_ = nullptr;
