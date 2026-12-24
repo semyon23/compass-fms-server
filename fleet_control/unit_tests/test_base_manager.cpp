@@ -1,3 +1,5 @@
+#include "missions/BaseApplication.hpp"
+#include "ExecutionRecoveryFixture.hpp"
 #include "missions/BaseManager.hpp"
 #include "missions/ExecutionRecovery.hpp"
 #include "traffic/DecisionRecord.hpp"
@@ -287,5 +289,247 @@ TEST_CASE("B18 issues exactly the recorded prefix of the winning robot", "[base-
     CHECK(request.released_nodes() == issued.nodes.size());
     CHECK(request.move_node_id() == "s1");
     CHECK(manager.routes().at(before.robot) == issued);
+}
+
+using Guards = std::optional<std::vector<std::string>>;
+Guards approve() { return std::vector<std::string>{"peer/0/s0"}; }
+
+TEST_CASE_METHOD(Scene, "The planner receives the accepted boundary after admission", "[base-application]") {
+    const TrafficSnapshot start(0, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations pass(start);
+    const BaseApplication application{manager, &pass};
+    const auto kind = GENERATE(GrantKind::Extension, GrantKind::Detour, GrantKind::Deadlock);
+    const bool direct = kind == GrantKind::Extension;
+    auto grant = direct ? normal() : detour();
+    grant.merge_guard = MergeGuard{"peer", "other", "peer/0/s0", {"B","D"}};
+    const auto applied = application.apply(grant, progress, 7, decide(kind), [&] {
+        CHECK(grant.route.nodes.size() == 4);
+        grant.limit(3);
+        return approve();
+    });
+    REQUIRE(applied);
+    CHECK(&applied->route == &held());
+    CHECK(&applied->command == &manager.commands().at(id));
+    CHECK(applied->route.nodes.size() == 3);
+    CHECK(applied->route.nodes.back() == (direct ? 2 : 3));
+    CHECK(start.base(robot).nodes.size() == 2);
+    REQUIRE(pass.count() == 1);
+    CHECK(pass.base(robot) == applied->route);
+    CHECK(pass.changes_since(0).front().first == 2);
+    const auto& request = applied->command.request();
+    CHECK(request.released_nodes() == 3);
+    CHECK(request.revision() == 4);
+    CHECK(request.has_replace_tail() == !direct);
+    if (!direct) CHECK(request.replace_tail().nodes_size() == 2);
+    CHECK(applied->command.protected_arrivals == *approve());
+    REQUIRE(applied->command.merge_guard);
+    CHECK_FALSE(applied->command.requires_scope());
+
+    // Даже при мгновенном подтверждении нужен новый снимок для второй выдачи.
+    if (!direct) return;
+    manager.finish_command(id);
+    progress.set_released_nodes(3);
+    progress.set_revision(4);
+    progress.set_confirmed_revision(4);
+    auto next = normal();
+    CHECK_FALSE(application.apply(next, progress, 7, decide(), approve));
+    CHECK(manager.commands().empty());
+    CHECK(pass.count() == 1);
+    CHECK(pass.base(robot) == held());
+    const TrafficSnapshot fresh(1, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations refreshed(fresh);
+    const BaseApplication current{manager, &refreshed};
+    REQUIRE(current.apply(next, progress, 7, decide(), approve));
+    CHECK(refreshed.base(robot).nodes.size() == 4);
+    CHECK(pass.base(robot).nodes.size() == 3);
+}
+
+TEST_CASE_METHOD(Scene, "A refusal leaves the route, work view and outbox untouched", "[base-application]") {
+    const auto original = held();
+    auto bases = manager.routes();
+    bool reject = false;
+    bool expect_check = false;
+    auto attempt = 7u;
+    SECTION("exit blocked during admission") { reject = expect_check = true; }
+    SECTION("attempt changed between planning and installation") { attempt = 8; expect_check = true; }
+    SECTION("another robot's snapshot") { bases.clear(); }
+    SECTION("the snapshot is no longer current") { bases.at(robot).reached = 0; }
+    const TrafficSnapshot start(0, {}, bases, [](const auto&) { return nullptr; });
+    PassReservations pass(start);
+    const BaseApplication application{manager, &pass};
+    auto grant = normal();
+    unsigned checked = 0;
+    CHECK_FALSE(application.apply(grant, progress, attempt, decide(), [&]() -> Guards {
+        ++checked;
+        grant.limit(3);
+        return reject ? std::nullopt : approve();
+    }));
+    CHECK(checked == (expect_check ? 1 : 0));
+    CHECK(held() == original);
+    CHECK(pass.held() == start.held());
+    CHECK(pass.count() == 0);
+    CHECK(manager.commands().empty());
+    CHECK(manager.next_due() == GrantClock::time_point::max());
+}
+
+TEST_CASE_METHOD(Scene, "No reply reuses one command and keeps the accepted exit protected", "[base-application]") {
+    const TrafficSnapshot start(0, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations pass(start);
+    const BaseApplication application{manager, &pass};
+    auto grant = detour();
+    auto duplicate = grant;
+    const auto result = application.apply(grant, progress, 7, decide(GrantKind::Detour), approve);
+    REQUIRE(result);
+    const auto saved = result->command.request();
+    const auto reserved = result->route;
+    REQUIRE(manager.take_ready(GrantClock::now()) == id);
+    // После записи в журнал отсутствие ответа не разрешает освободить участок.
+    CHECK_FALSE(manager.discard_detour(robot, saved, 7, true));
+    track();
+    const TrafficSnapshot later(1, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations retry_pass(later);
+    const BaseApplication retry{manager, &retry_pass};
+    unsigned checked = 0;
+    CHECK_FALSE(retry.apply(duplicate, progress, 7, decide(GrantKind::Detour), [&] {
+        ++checked;
+        return approve();
+    }));
+    CHECK(checked == 0);
+    CHECK(pass.count() == 1);
+    CHECK(retry_pass.count() == 0);
+    REQUIRE(manager.commands().size() == 1);
+    const auto due = GrantClock::now() + 1s;
+    REQUIRE(manager.schedule(id, due));
+    CHECK(manager.take_ready(due) == id);
+    CHECK_FALSE(manager.take_ready(due));
+    auto* command = manager.matching(saved);
+    REQUIRE(command);
+    CHECK(command->request().SerializeAsString() == saved.SerializeAsString());
+    command->observe(progress);
+    CHECK(command->state() == ExtensionCommand::State::DispatchPending);
+    progress.set_revision(4);
+    progress.set_released_nodes(4);
+    command->observe(progress);
+    CHECK(command->state() == ExtensionCommand::State::RobotPending);
+    CHECK(command->protected_arrivals == *approve());
+    CHECK(held() == reserved);
+    progress.set_confirmed_revision(4);
+    command->observe(progress);
+    CHECK(command->state() == ExtensionCommand::State::Confirmed);
+    CHECK(held() == reserved);
+}
+
+TEST_CASE_METHOD(Scene, "Only scoped recovery can extend outside a traffic pass", "[base-application]") {
+    const TrafficSnapshot start(0, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations pass(start);
+    const BaseApplication normal_pass{manager, &pass}, recovery{manager, nullptr};
+    const auto scoped = decide(GrantKind::Recovery);
+    auto grant = normal();
+    CHECK_FALSE(normal_pass.apply(grant, progress, 7, scoped, approve));
+    CHECK_FALSE(recovery.apply(grant, progress, 7, decide(), approve));
+    CHECK_FALSE(recovery.apply(grant, progress, 7, scoped, [] { return Guards{}; }));
+    auto forbidden = detour();
+    CHECK_FALSE(recovery.apply(forbidden, progress, 7, scoped, approve));
+    CHECK(manager.commands().empty());
+    CHECK(held() == start.base(robot));
+    const auto applied = recovery.apply(grant, progress, 7, scoped, approve);
+    REQUIRE(applied);
+    CHECK(applied->command.requires_scope());
+    CHECK(applied->command.protected_arrivals == *approve());
+    CHECK(held().nodes.size() == 4);
+    CHECK(pass.count() == 0);
+}
+
+TEST_CASE("A restart after logging an extension protects it until confirmation", "[base-application][execution-recovery]") {
+    recovery_test::Trip trip;
+    const auto first = execution_recovery::read_authority(
+        trip.mission, trip.graph, std::span(trip.journal).first(1), 0);
+    REQUIRE(first);
+    const auto& old = first->steps.at(0).base;
+    BaseManager manager;
+    manager.restore_missing(old);
+    fms::v1::MoveProgress previous;
+    previous.set_last_node_id("B");
+    previous.set_total_nodes(2);
+    previous.set_released_nodes(1);
+    previous.set_waiting_for_release(true);
+    auto target = old;
+    target.nodes = trip.nodes;
+    target.edges = trip.edges;
+    auto grant = BaseGrant::extend("trip", 0, previous, std::move(target));
+    const TrafficSnapshot start(0, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations pass(start);
+    const BaseApplication application{manager, &pass};
+    const auto result = application.apply(grant, previous, 0, decide(), approve);
+    REQUIRE(result);
+    REQUIRE(result->command.request().SerializeAsString() == trip.journal.at(1).request_proto());
+
+    // Новый процесс знает только журнал. Более старые данные не отменяют уже записанный путь.
+    const auto recorded = trip.authority();
+    REQUIRE(recorded);
+    BaseManager restart;
+    restart.restore_missing(recorded->steps.at(0).base);
+    restart.restore_missing(old);
+    const auto& held = restart.routes().at("r");
+    CHECK(held.nodes == result->route.nodes);
+    CHECK(held.edges == result->route.edges);
+    CHECK(held.reached == 0);
+    CHECK(restart.commands().empty());
+    const BaseApplication recovery{restart, nullptr};
+    auto repeated = BaseGrant::extend("trip", 0, previous, held);
+    CHECK_FALSE(recovery.apply(repeated, previous, 0, decide(GrantKind::Recovery), approve));
+    auto status = trip.cp.status();
+    status.set_state(fms::v1::MISSION_STATE_RUNNING);
+    status.set_current_node_id("s0");
+    auto* step = status.mutable_steps(0);
+    step->set_state(fms::v1::STEP_STATE_RUNNING);
+    auto* move = step->mutable_move();
+    move->set_last_node_index(0);
+    move->set_last_node_id("B");
+    move->set_confirmed_revision(0);
+    const auto& executed = trip.cp.executed_mission();
+    CHECK_FALSE(execution_recovery::resumable_step(*recorded, executed, status));
+    move->set_confirmed_revision(1);
+    CHECK(execution_recovery::resumable_step(*recorded, executed, status) == 0);
+    CHECK(held.reached == 0);
+    CHECK(restart.commands().empty());
+}
+
+
+TEST_CASE_METHOD(Scene, "The pass budget defers the next robot before admission", "[base-application]") {
+    // Одинаковая геометрия на независимых картах. Число роботов больше бюджета одного прохода.
+    for (std::size_t n = 0; n < PassReservations::limit; ++n) {
+        auto extra = held();
+        extra.robot = extra.map = std::to_string(n);
+        extra.key = extra.robot + "/7/s0";
+        manager.restore_missing(extra);
+    }
+    const TrafficSnapshot start(0, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations pass(start);
+    const BaseApplication application{manager, &pass};
+    for (std::size_t n = 0; n < PassReservations::limit; ++n) {
+        const auto name = std::to_string(n);
+        auto grant = normal();
+        grant.route.robot = grant.route.map = name;
+        grant.route.key = name + "/7/s0";
+        grant.request.set_mission_id(name);
+        REQUIRE(application.apply(grant, progress, 7, decide(), approve));
+    }
+    REQUIRE(pass.full());
+    auto last = normal();
+    int checks = 0;
+    CHECK_FALSE(application.apply(last, progress, 7, decide(), [&] {
+        ++checks;
+        return approve();
+    }));
+    CHECK(checks == 0);
+    CHECK(held() == start.base(robot));
+    CHECK_FALSE(manager.commands().contains(id));
+    const TrafficSnapshot next(1, {}, manager.routes(), [](const auto&) { return nullptr; });
+    PassReservations fresh(next);
+    const BaseApplication following{manager, &fresh};
+    REQUIRE(following.apply(last, progress, 7, decide(), approve));
+    CHECK(fresh.count() == 1);
+    CHECK(manager.commands().size() == PassReservations::limit + 1);
 }
 } // namespace

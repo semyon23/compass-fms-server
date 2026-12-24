@@ -1,6 +1,7 @@
 #include "missions/PassReservations.hpp"
 
 #include "missions/BaseManager.hpp"
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -18,21 +19,25 @@ std::span<const ForkReview::Growth> PassReservations::changes_since(std::size_t 
     return std::span(changes_).first(count_).subspan(checked);
 }
 
-PassReservations::Change PassReservations::record(
-    const BaseManager& manager, const std::string& robot, std::uint32_t confirmed_revision) {
+bool PassReservations::can_record(const ProtectedRoute& held) const {
+    if (full()) return false;
+    const auto it = std::ranges::lower_bound(held_, held.robot, {}, &ProtectedRoute::robot);
+    if (it == held_.end() || *it != held) return false;
+    // Даже при мгновенном ответе в одном проходе робот получает только одну команду.
+    return it->nodes.size() == start_.held()[it - held_.begin()].nodes.size();
+}
+
+PassReservations::Change PassReservations::record(ProtectedRoute reserved, std::uint32_t confirmed_revision) {
     if (full()) throw std::logic_error("traffic pass grant limit reached");
-    const auto index = start_.base_index(robot);
+    const auto index = start_.base_index(reserved.robot);
     const auto& before = start_.held()[index];
     auto& current = held_[index];
-    const auto& reserved = manager.routes().at(robot);
 
     // У одного робота может быть только одна неподтверждённая команда.
     if (current.nodes.size() != before.nodes.size() || !BaseManager::extends(before, reserved))
         throw std::logic_error("unexpected traffic reservation");
 
-    // Сначала копируем принятый путь. При ошибке копирования рабочий резерв не меняется.
-    auto next = reserved;
-    current = std::move(next);
+    current = std::move(reserved);
     changes_[count_++] = {&current, before.nodes.size(), confirmed_revision};
     return {before, current};
 }

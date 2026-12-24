@@ -1586,14 +1586,6 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 }
                 return it->second;
             };
-            // Обновляем рабочие резервы до проверки следующей заявки.
-            const auto record_grant = [&](const GrantCandidate& candidate) {
-                const auto& job = *candidate.mission;
-                previews.erase(job.map_id);
-                const auto revision = candidate.plan->progress[candidate.step].confirmed_revision();
-                const auto change = reservations.record(base_manager_, job.robot_id, revision);
-                watch_extension(candidate, change.before, change.after, history);
-            };
             std::vector<PassageQueue::FollowingGrant> following;
             std::vector<PendingGrant> pending;
             std::vector<traffic::JunctionBid> bids;
@@ -1647,7 +1639,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 return router && check(*router, std::span(occupants), std::span<const traffic::RequiredDeparture>{});
             };
             const TurnPass turn_pass{passage_check, search, entries, active, passages, history,
-                                     std::cref(record_grant), std::cref(with_scene)};
+                                     previews, std::cref(with_scene)};
             const traffic::PassageOrder::Review follow_turn = [&](const std::string& id, Turn& turn) {
                 index_candidates();
                 return review_turn(turn_pass, id, turn);
@@ -2486,18 +2478,17 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                     }
                     const auto decision = traffic::grant_decision(traffic::GrantKind::Detour, planning_started,
                         c.rank.wait_ms, c.step_attempt, c.plan->grant_block.sample());
-                    if (eligible && ready && queue_detour(c, *graph, base,
-                                                          paths.side, paths.exit_edges, decision)) {
+                    const auto exit = eligible && ready
+                        ? turn_pass.detour(c, *graph, base, paths.side, paths.exit_edges, decision)
+                        : traffic::BaseResult{};
+                    if (exit) {
                         // При отказе бокового выезда подъезд остаётся свободным.
                         joint_cycle_.hold(current, approach);
                         passage_order_.postpone(mission->id, traffic::PassageOrder::Wait::Approach);
-                        record_grant(c);
-                        passages.reset();
-                        detour_waits_.erase(m.id);
                         history.expect_approach(mission->id, traffic::JointApproach{here, mission_stream_epoch_,
-                            m.id, base.key, c.plan->progress[c.step].revision() + 1, {*detour, paths.approach}});
+                            m.id, exit->route.key, exit->command.request().revision(), {*detour, paths.approach}});
                         spdlog::info("[traffic] joint passage: {} to {} before {} approaches {}",
-                            m.id, graph->nodes[base.nodes.back()].id, mission->id,
+                            m.id, graph->nodes[exit->route.nodes.back()].id, mission->id,
                             graph->nodes[next_nodes[paths.approach]].id);
                         plan.base_wait.note("peer_state", m.robot_id);
                         capture.observe([&](json& f) { f["joint_exit"] = m.id; });

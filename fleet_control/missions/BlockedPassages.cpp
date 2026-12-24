@@ -68,11 +68,9 @@ void MissionRunner::try_maneuver(const TurnPass& pass, const BlockedGrant& a, co
     const auto& selected = move->participant == 0 ? a.candidate : b.candidate;
     const auto decision = traffic::grant_decision(traffic::GrantKind::Deadlock, started,
         selected.rank.wait_ms, selected.step_attempt, selected.plan->grant_block.sample());
-    if (!queue_detour(selected, *graph, pair[move->participant].base, move->route, move->grant_edges, decision))
-        return;
-
-    pass.record(selected);
-    detour_waits_.erase(selected.mission->id);
+    const auto issued = pass.detour(selected, *graph, pair[move->participant].base,
+                                    move->route, move->grant_edges, decision);
+    if (!issued) return;
     spdlog::info("[traffic] mission {}: reserved deadlock maneuver to {}", selected.mission->id,
-                 graph->nodes[traffic_routes_.at(selected.mission->robot_id).nodes.back()].id);
+                 graph->nodes[issued->route.nodes.back()].id);
 }

@@ -9,7 +9,7 @@
 struct MissionRunner::PassageCheck {
     MissionRunner& runner;
     const traffic::TrafficSnapshot& snapshot;
-    const traffic::PassReservations& reservations;
+    traffic::PassReservations& reservations;
     std::span<const GrantCandidate> ordered;
     const OpposingRequests& opposing;
     const std::map<std::string, traffic::ExitConfirmation>& confirmations;

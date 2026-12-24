@@ -4,6 +4,37 @@
 
 #include <spdlog/spdlog.h>
 
+traffic::BaseResult MissionRunner::TurnPass::extend(const GrantCandidate& c, traffic::ProtectedRoute route,
+        traffic::GrantDecision decision, const traffic::BaseLimits& limits) const {
+    auto grant = traffic::BaseGrant::extend(c.mission->id, c.step, c.plan->progress[c.step], std::move(route));
+    return apply(c, std::move(grant), decision, limits);
+}
+
+traffic::BaseResult MissionRunner::TurnPass::detour(const GrantCandidate& c, const Graph& graph,
+        const traffic::ProtectedRoute& base, const routing::Route& route, std::size_t edges,
+        traffic::GrantDecision decision, const traffic::GrantWindow::PassageEdges& shared,
+        std::optional<traffic::MergeGuard> guard) const {
+    auto grant = traffic::BaseGrant::detour(c.mission->id, c.step, c.plan->progress[c.step], graph, base, route, edges);
+    if (!grant) return {};
+    grant->merge_guard = std::move(guard);
+    return apply(c, std::move(*grant), decision, {.shared = shared});
+}
+
+traffic::BaseResult MissionRunner::TurnPass::apply(const GrantCandidate& c, traffic::BaseGrant grant,
+        traffic::GrantDecision decision, const traffic::BaseLimits& limits) const {
+    auto& runner = check.runner;
+    const auto issued = runner.queue_base(std::move(grant), decision, limits, &check.reservations);
+    if (!issued) return {};
+
+    // До расчёта следующей заявки учитываем принятую границу и ревизию, включая укорочение.
+    const auto& job = *c.mission;
+    previews.erase(job.map_id);
+    runner.watch_extension(c, check.snapshot.base(job.robot_id), *issued, history);
+    runner.detour_waits_.erase(job.id);
+    if (issued->command.request().has_replace_tail()) passages.reset();
+    return issued;
+}
+
 // И сохранённый порядок, и новая заявка проходят одну проверку на живых резервах.
 traffic::GroupTurn::Next MissionRunner::review_turn(
     const TurnPass& pass, const std::string& id, traffic::GroupTurn& turn) {
@@ -27,10 +58,11 @@ traffic::GroupTurn::Next MissionRunner::review_turn(
         const auto& first = *members->first;
         const auto decision = traffic::grant_decision(traffic::GrantKind::Extension,
             traffic::GrantClock::now(), first.rank.wait_ms, first.step_attempt, first.plan->grant_block.sample());
-        if (!queue_extension(first, route, decision, {.shared = shared})) return false;
-        record_turn(pass, turn, owner, first);
+        const auto issued = pass.extend(first, route, decision, {.shared = shared});
+        if (!issued) return false;
+        record_turn(pass, turn, owner, first, *issued);
         spdlog::info("[traffic] group direct: {} to {} after {}", first.mission->id,
-                     graph->nodes[route.nodes.back()].id, turn.key);
+                     graph->nodes[issued->route.nodes.back()].id, turn.key);
         return true;
     };
     const auto branch = [&] { return try_turn_branch(pass, turn, owner, *graph, planner->grant_window); };
@@ -48,14 +80,13 @@ traffic::GroupTurn::Next MissionRunner::review_turn(
 }
 
 void MissionRunner::record_turn(const TurnPass& pass, const traffic::GroupTurn& turn,
-                               const GrantCandidate& owner, const GrantCandidate& first) {
+                               const GrantCandidate& owner, const GrantCandidate& first,
+                               const traffic::AppliedBase& issued) {
     using Exit = traffic::ExitConfirmation;
     const auto& winner = *first.mission;
-    pass.record(first);
-    detour_waits_.erase(winner.id);
     // Укороченная выдача не подтверждает согласованный выезд встречного.
     auto ack = Exit::opposing(turn, Exit::Clock::now(), owner.plan->progress[owner.step].revision(),
-        traffic_routes_.at(winner.robot_id), extensions_.at(winner.id), first.step, first.step_attempt);
+        issued.route, issued.command, first.step, first.step_attempt);
     if (!ack) return;
     traffic_wakeup_.watch(winner.robot_id, ack->until);
     pass.history.confirmations.insert_or_assign(owner.mission->id, std::move(*ack));
@@ -76,13 +107,11 @@ bool MissionRunner::try_turn_branch(const TurnPass& pass, const traffic::GroupTu
     const auto& path = options->paths.paths[grant->path];
     const auto decision = traffic::grant_decision(traffic::GrantKind::Detour, started,
         c.rank.wait_ms, c.step_attempt, c.plan->grant_block.sample());
-    if (!queue_detour(c, graph, traffic_routes_.at(m.robot_id), path, grant->count,
-                      decision, grant->shared)) return false;
-    pass.record(c);
-    pass.passages.reset();
-    detour_waits_.erase(m.id);
+    const auto issued = pass.detour(c, graph, traffic_routes_.at(m.robot_id), path, grant->count,
+                                    decision, grant->shared);
+    if (!issued) return false;
     spdlog::info("[traffic] group route: {} option {} to {} after {}", m.id,
-                 grant->path + 1, graph.nodes[path.nodes[grant->count]].id, turn.key);
+                 grant->path + 1, graph.nodes[issued->route.nodes.back()].id, turn.key);
     return true;
 }
 

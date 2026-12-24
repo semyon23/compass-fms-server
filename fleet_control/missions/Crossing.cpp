@@ -84,13 +84,11 @@ std::optional<MissionRunner::Yield> MissionRunner::apply_crossing(
     if (first.route) {
         const auto decision = traffic::grant_decision(traffic::GrantKind::Extension, first.started,
             peer.rank.wait_ms, peer.step_attempt, peer.plan->grant_block.sample());
-        reply = queue_extension(peer, std::move(*first.route), decision)
+        reply = pass.extend(peer, std::move(*first.route), decision)
             ? passage::Reply::Reserved : passage::Reply::Refused;
     }
     if (!passage::yields_to(reply, proposal.following_merge)) return {};
     if (reply == passage::Reply::Reserved) {
-        pass.record(peer);
-        detour_waits_.erase(peer.mission->id);
         const auto kind = first.order.last_shared_index > first.order.junction_index
             ? "opposing passage" : "intersection";
         spdlog::info("[traffic] {} {}: {} before {} (clears {} ms, arrival {} ms)", kind, node,

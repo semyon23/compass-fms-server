@@ -25,7 +25,7 @@
 #include "missions/RecoveryAssessment.hpp"
 #include "missions/ExecutionRecovery.hpp"
 #include "missions/RecoveryInventoryCache.hpp"
-#include "missions/BaseManager.hpp"
+#include "missions/BaseApplication.hpp"
 #include "missions/PassTrace.hpp"
 #include "missions/TrafficWakeup.hpp"
 #include "missions/ControlCommandJournal.hpp"
@@ -206,7 +206,7 @@ private:
     };
     traffic::GroupTurn::Next review_turn(const TurnPass&, const std::string&, traffic::GroupTurn&);
     void record_turn(const TurnPass&, const traffic::GroupTurn&, const GrantCandidate& owner,
-                     const GrantCandidate& first);
+                     const GrantCandidate& first, const traffic::AppliedBase&);
     bool try_turn_branch(const TurnPass&, const traffic::GroupTurn&, const GrantCandidate&, const Graph&,
                          const traffic::GrantWindow&);
     bool awaiting_exit(const traffic::ExitConfirmation&, const GrantCandidate&, const traffic::ExitReview&,
@@ -305,13 +305,10 @@ private:
     struct BaseDispatch;
     static void fill_scope(fms::dispatch::v1::MotionScope&, const Assessment&, const std::string& robot,
                            std::uint32_t attempt, std::uint64_t robot_epoch);
-    bool queue_base(traffic::BaseGrant, traffic::GrantDecision, const traffic::BaseLimits& = {});
-    bool try_queue_base(traffic::BaseGrant&, traffic::GrantDecision, const traffic::BaseLimits&);
-    bool queue_extension(const GrantCandidate&, traffic::ProtectedRoute, traffic::GrantDecision,
-                         const traffic::BaseLimits& = {});
-    bool queue_detour(const GrantCandidate&, const Graph&, traffic::ProtectedRoute, const routing::Route&,
-                      std::size_t edges, traffic::GrantDecision, const traffic::GrantWindow::PassageEdges& = {},
-                      std::optional<traffic::MergeGuard> guard = {});
+    traffic::BaseResult queue_base(traffic::BaseGrant, traffic::GrantDecision,
+                                   const traffic::BaseLimits&, traffic::PassReservations*);
+    traffic::BaseResult try_queue_base(traffic::BaseGrant&, traffic::GrantDecision,
+                                       const traffic::BaseLimits&, traffic::PassReservations*);
     bool at_tail_boundary(const Mission& mission, const Plan& plan, std::size_t step,
                           const Graph& graph) const;
     traffic::ForkReview::Peer fork_peer(const Graph& graph, const traffic::ProtectedRoute& peer,
@@ -335,7 +332,7 @@ private:
                                      traffic::PassHistory& history);
     void publish_waits(std::span<const GrantCandidate> ordered) const;
     void watch_extension(const GrantCandidate& leader, const traffic::ProtectedRoute& before,
-                         const traffic::ProtectedRoute& after, traffic::PassHistory& history);
+                         const traffic::AppliedBase& issued, traffic::PassHistory& history);
     static RequestIndex index_requests(std::span<const GrantCandidate> ordered);
     traffic::TrafficPassages traffic_passages(std::span<Mission* const> active) const;
     bool ready_to_cross(const Mission& mission, const Plan& plan, std::size_t step,

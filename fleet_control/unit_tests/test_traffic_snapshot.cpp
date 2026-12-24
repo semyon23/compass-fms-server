@@ -109,7 +109,7 @@ TEST_CASE("One grant blocks a conflicting approach in the same pass", "[traffic-
     REQUIRE(gate.check(g, snapshot.occupants(), held, second).granted);
     BaseManager manager;
     manager.restore_missing(first);
-    const auto change = work.record(manager, first.robot, 1);
+    const auto change = work.record(manager.routes().at(first.robot), 1);
     CHECK(change.before == snapshot.base("A"));
     CHECK(change.after == first);
     CHECK(snapshot.held().front() == bases.at("A"));
@@ -135,7 +135,7 @@ TEST_CASE("A reservation cannot change owners or steps within one pass", "[traff
     next.edges.push_back(0);
     BaseManager manager;
     manager.restore_missing(next);
-    CHECK_THROWS_AS(work.record(manager, next.robot, 0), std::logic_error);
+    CHECK_THROWS_AS(work.record(manager.routes().at(next.robot), 0), std::logic_error);
     CHECK(work.count() == 0);
     CHECK(work.held() == snapshot.held());
     CHECK(snapshot.base("R") == bases.at("R"));

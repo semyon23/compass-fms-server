@@ -52,12 +52,12 @@ TEST_CASE("A pass sees the accepted prefix immediately without confirming a Stat
     // Устаревшая попытка не добавляет изменений. Прежняя заявка остаётся действительной.
     REQUIRE_FALSE(extend(manager, "R", 1));
     CHECK(pass.changes_since(0).empty());
-    CHECK_THROWS_AS(pass.record(manager, "R", 2), std::logic_error);
+    CHECK_THROWS_AS(pass.record(manager.routes().at("R"), 2), std::logic_error);
     CHECK(pass.count() == 0);
     CHECK(view == start.held());
 
     REQUIRE(extend(manager, "R"));
-    const auto change = pass.record(manager, "R", 2);
+    const auto change = pass.record(manager.routes().at("R"), 2);
     REQUIRE(pass.count() == 1);
     CHECK(&change.before == &start.base("R"));
     CHECK(change.before == initial("R"));
@@ -75,7 +75,7 @@ TEST_CASE("A pass sees the accepted prefix immediately without confirming a Stat
     CHECK(pass.changes_since(0).front().revision == 2);
     CHECK(pass.changes_since(1).empty());
     CHECK_THROWS_AS(pass.changes_since(2), std::logic_error);
-    CHECK_THROWS_AS(pass.record(manager, "R", 2), std::logic_error);
+    CHECK_THROWS_AS(pass.record(manager.routes().at("R"), 2), std::logic_error);
     CHECK(pass.count() == 1);
 }
 
@@ -95,7 +95,7 @@ TEST_CASE("A different owner, progress or old edge cannot replace an issued base
     SECTION("changed edge") { wrong.edges[0] = 7; }
     SECTION("node without edge") { wrong.edges.pop_back(); }
     manager.restore_missing(wrong);
-    CHECK_THROWS_AS(pass.record(manager, "R", 2), std::logic_error);
+    CHECK_THROWS_AS(pass.record(manager.routes().at("R"), 2), std::logic_error);
     CHECK(pass.count() == 0);
     CHECK(pass.held() == start.held());
 }
@@ -112,14 +112,14 @@ TEST_CASE("Reservations keep stable addresses and a bounded list of changes",
         const auto id = std::to_string(n);
         REQUIRE_FALSE(pass.full());
         REQUIRE(extend(manager, id));
-        pass.record(manager, id, 2);
+        pass.record(manager.routes().at(id), 2);
         REQUIRE(pass.changes_since(n).size() == 1);
         CHECK(pass.changes_since(n)[0].route->robot == id);
         CHECK(pass.changes_since(0).front().route == first);
         CHECK(start.base(id) == initial(id));
     }
     REQUIRE(pass.full());
-    CHECK_THROWS_AS(pass.record(manager, std::to_string(PassReservations::limit), 2), std::logic_error);
+    CHECK_THROWS_AS(pass.record(manager.routes().at(std::to_string(PassReservations::limit)), 2), std::logic_error);
     CHECK(pass.count() == PassReservations::limit);
     const TrafficSnapshot next(1, {}, manager.routes(), [](const auto&) { return nullptr; });
     PassReservations fresh(next);
@@ -210,7 +210,7 @@ TEST_CASE("Earlier grants, the ranked queue and followers share one pass limit",
     const auto reserve = [&](PassReservations& work, std::size_t n) {
         const auto id = std::to_string(n);
         REQUIRE(extend(manager, id));
-        work.record(manager, id, 2);
+        work.record(manager.routes().at(id), 2);
     };
     const auto n = PassReservations::limit - 2;
     for (std::size_t i = 0; i < n; ++i) reserve(pass, i);

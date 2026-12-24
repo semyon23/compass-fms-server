@@ -1,5 +1,5 @@
 #include "traffic/GrantQueue.hpp"
-#include "missions/PassReservations.hpp"
+#include "missions/BaseApplication.hpp"
 #include "traffic/BaseBoundary.hpp"
 #include "traffic/FirstPassage.hpp"
 #include "ReplayScene.hpp"
@@ -13,6 +13,9 @@
 namespace {
 using namespace traffic;
 using replay::json;
+
+// На записанных кадрах результат допуска известен.
+auto allowed() { return std::optional(std::vector<std::string>{}); }
 
 json fixture(const std::string& name) {
     std::ifstream in(std::filesystem::path(__FILE__).parent_path() / "fixtures" / name);
@@ -199,14 +202,15 @@ TEST_CASE("B19 computes the departure order before reserving the first base",
     auto grant = BaseGrant::extend(id, 1, previous, group.prefix(snapshot, lead, result->edges));
     sample.trace.group(id, group.stops, *result, order, false);
     sample.trace.ranked(id, grant.route, {}, 0, 0);
-    REQUIRE(sample.trace.attempt(grant, sample.manager, [&] {
-        return sample.manager.reserve(std::move(grant), previous, 0, {GrantKind::Extension}, {});
-    }));
-    const auto change = work.record(sample.manager, before.robot, previous.confirmed_revision());
+    const BaseApplication application{sample.manager, &work};
+    const auto issued = sample.trace.attempt(grant, sample.manager, [&] {
+        return application.apply(grant, previous, 0, {GrantKind::Extension}, allowed);
+    });
+    REQUIRE(issued);
     REQUIRE(work.count() == 1);
-    CHECK(change.before == before);
+    CHECK(issued->route == work.base(before.robot));
     CHECK(snapshot.base(before.robot) == before);
-    CHECK(change.after.nodes.size() == before.nodes.size() + 10);
+    CHECK(issued->route.nodes.size() == before.nodes.size() + 10);
     CHECK(work.changes_since(0).front().first == before.nodes.size());
     REQUIRE(sample.events.size() == 4);
     CHECK(sample.events.at(0).at("type") == "group");
@@ -344,10 +348,14 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
     REQUIRE(lead == passage::Lead::Peer);
     auto grant = BaseGrant::extend(after, 1, p, a.group.prefix(initial, first.member, offered));
     const auto proposal = grant.route;
-    const bool applied = trace.attempt(grant, manager, [&] {
-        if (offered > first.edges) grant.limit(leader.nodes.size() + first.edges);
-        return manager.reserve(std::move(grant), p, attempt, {GrantKind::Extension}, {});
+    const BaseApplication application{manager, &work};
+    const auto issued = trace.attempt(grant, manager, [&] {
+        return application.apply(grant, p, attempt, {GrantKind::Extension}, [&] {
+            if (offered > first.edges) grant.limit(leader.nodes.size() + first.edges);
+            return allowed();
+        });
     });
+    const bool applied = issued.has_value();
     REQUIRE(events.size() == 2);
     CHECK(events[0].at("type") == "proposal");
     CHECK(events[0].at("route") == json(proposal));
@@ -372,13 +380,12 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
     REQUIRE(events[1].at("held") == a.expected.at("between"));
     CHECK(events[1].at("revision") == 1);
     REQUIRE(a.snapshot.base(leader.robot) == leader);
-    const auto first_change = work.record(manager, leader.robot, p.confirmed_revision());
     REQUIRE(work.count() == 1);
-    CHECK(first_change.before == leader);
-    CHECK(first_change.after == manager.routes().at(leader.robot));
-    CHECK(first_change.after.nodes.size() == leader.nodes.size() + first.edges);
+    CHECK(issued->command.request().revision() == 1);
+    CHECK(issued->route == manager.routes().at(leader.robot));
+    CHECK(issued->route.nodes.size() == leader.nodes.size() + first.edges);
     CHECK(initial.base(leader.robot) == leader);
-    if (offered > first.edges) CHECK(first_change.after.nodes.size() < proposal.nodes.size());
+    if (offered > first.edges) CHECK(issued->route.nodes.size() < proposal.nodes.size());
     a.sample.check_order(leader, a.expected.at("reserved").at(0));
     // Проезд №8 уже защищён до n042, даже пока команда ждёт отправки.
     // Разрешим остановку в любой точке и проверим именно конфликт резервов у n019.
@@ -393,9 +400,8 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
         const auto edge = graph.edge_index.at("n084_n017");
         other.edges.push_back(edge);
         other.nodes.push_back(graph.edges.at(edge).to);
-        REQUIRE(manager.reserve(BaseGrant::extend("other", 0, old, std::move(other)),
-                                old, 0, {GrantKind::Extension}, {}));
-        work.record(manager, "other", old.confirmed_revision());
+        auto extra = BaseGrant::extend("other", 0, old, std::move(other));
+        REQUIRE(application.apply(extra, old, 0, {GrantKind::Extension}, allowed));
         CHECK(initial.base("other").edges.empty());
         CHECK(work.base("other").edges.size() == 1);
     }
@@ -420,15 +426,15 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
         CHECK(manager.routes().at(current.robot) == current);
         return;
     }
-    REQUIRE(trace.attempt(*next, manager, [&] {
-        return manager.reserve(std::move(*next), state, 0, {GrantKind::Detour}, {});
-    }));
-    const auto second_change = work.record(manager, current.robot, state.confirmed_revision());
+    const auto second = trace.attempt(*next, manager, [&] {
+        return application.apply(*next, state, 0, {GrantKind::Detour}, allowed);
+    });
+    REQUIRE(second);
     CHECK(work.count() == 2);
-    CHECK(second_change.before == current);
-    CHECK(second_change.after == manager.routes().at(current.robot));
+    CHECK(second->route == work.base(current.robot));
+    CHECK(second->route == manager.routes().at(current.robot));
     CHECK(initial.base(current.robot) == current);
-    CHECK(first_change.after == work.base(leader.robot));
+    CHECK(issued->route == work.base(leader.robot));
     a.sample.check_order(current, a.expected.at("reserved").at(1));
     REQUIRE(events.size() == 6);
     const std::array names{"proposal", "reserved", "ranked", "approach", "proposal", "reserved"};

@@ -47,9 +47,9 @@ private:
     bool can_wait(const Mission&, const Graph&, std::uint32_t node) const;
     bool current(const PendingGrant&, const Graph&, bool changed) const;
     bool clear(std::size_t i, const Graph&, traffic::grant_queue::Check) const;
-    bool submit(std::size_t i, const Graph&) const;
-    void remember(PendingGrant&, const Graph&, std::uint32_t stop, std::size_t added) const;
-    void report(std::size_t i, const Graph&, std::uint32_t stop, std::size_t count) const;
+    traffic::BaseResult submit(std::size_t i, const Graph&) const;
+    void remember(PendingGrant&, const Graph&, const traffic::AppliedBase&) const;
+    void report(std::size_t i, const Graph&, const traffic::ProtectedRoute&, std::size_t proposed) const;
 
     void try_ranked(std::size_t i) const;
     void try_following(std::span<FollowingGrant> remaining) const;

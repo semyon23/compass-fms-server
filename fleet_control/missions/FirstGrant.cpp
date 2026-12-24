@@ -70,15 +70,11 @@ MissionRunner::GroupResult MissionRunner::apply_group(
     const auto decision = traffic::grant_decision(
         peer ? traffic::GrantKind::Extension : traffic::GrantKind::Detour, request.started,
         first.rank.wait_ms, first.step_attempt, first.plan->grant_block.sample());
-    const bool queued = peer
-        ? queue_extension(first, std::move(peer->route), decision, {.shared = peer->shared})
-        : queue_detour(first, request.graph, request.current, *detour, edges, decision, shared);
+    const auto queued = peer
+        ? pass.extend(first, std::move(peer->route), decision, {.shared = peer->shared})
+        : pass.detour(first, request.graph, request.current, *detour, edges, decision, shared);
     if (queued) {
-        // Допуск мог укоротить base. Записываем маршрут из BaseManager до проверки соседа.
-        pass.record(first);
-        detour_waits_.erase(first.mission->id);
-        if (!peer) pass.passages.reset();
-        const auto stop = work.base(first.mission->robot_id).nodes.back();
+        const auto stop = queued->route.nodes.back();
         spdlog::info("[traffic] opposing group: {} goes first to {} ({})", first.mission->id,
                      request.graph.nodes[stop].id, peer ? "current route" : "detour");
         if (work.full()) return {.finished = true};
@@ -109,11 +105,9 @@ void MissionRunner::grant_merge_approach(const FirstGrant& request, const routin
     if (!traffic_gate_.detour_approach_clear(graph, pass.check.snapshot.occupants(),
             pass.check.reservations.held(), request.current, detour, count,
             [&](auto node) { return graph.nodes[node].id == guard.lane.back(); })) return;
-    if (!queue_detour(candidate, graph, request.current, detour, count, decision, {}, guard)) return;
+    if (!pass.detour(candidate, graph, request.current, detour, count, decision, {}, guard)) return;
     const auto& leader = *merge.lead.candidate.mission;
     const auto stop = pass.check.reservations.base(leader.robot_id).nodes.back();
     spdlog::info("[traffic] merge: {} to {}, {} approaches {} against {}", leader.id, graph.nodes[stop].id,
                  candidate.mission->id, guard.lane.back(), guard.mission);
-    pass.record(candidate);
-    detour_waits_.erase(candidate.mission->id);
 }

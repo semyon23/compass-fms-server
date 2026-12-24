@@ -8,8 +8,6 @@
 
 namespace traffic {
 
-class BaseManager;
-
 // Рабочие резервы одного прохода. Исходный снимок остаётся доступным для проверки выезда.
 class PassReservations {
 public:
@@ -33,8 +31,9 @@ public:
     bool full() const { return count_ == limit; }
     std::span<const ForkReview::Growth> changes_since(std::size_t checked) const;
 
-    // Вызываем только после успешной выдачи. Предложение могло измениться при допуске.
-    Change record(const BaseManager& manager, const std::string& robot, std::uint32_t confirmed_revision);
+    bool can_record(const ProtectedRoute& held) const;
+    // Копию готовим до установки команды. В проход переносим только принятый путь.
+    Change record(ProtectedRoute reserved, std::uint32_t confirmed_revision);
 
 private:
     const TrafficSnapshot& start_;

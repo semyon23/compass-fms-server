@@ -178,22 +178,22 @@ std::optional<std::vector<std::string>> MissionRunner::BaseAdmission::check() {
     return guards;
 }
 
-bool MissionRunner::queue_base(traffic::BaseGrant grant, traffic::GrantDecision decision,
-                               const traffic::BaseLimits& limits) {
-    return pass_trace_.attempt(grant, base_manager_, [&] { return try_queue_base(grant, decision, limits); });
+traffic::BaseResult MissionRunner::queue_base(traffic::BaseGrant grant, traffic::GrantDecision decision,
+        const traffic::BaseLimits& limits, traffic::PassReservations* pass) {
+    return pass_trace_.attempt(grant, base_manager_, [&] { return try_queue_base(grant, decision, limits, pass); });
 }
 
-bool MissionRunner::try_queue_base(traffic::BaseGrant& grant, traffic::GrantDecision decision,
-                                   const traffic::BaseLimits& limits) {
+traffic::BaseResult MissionRunner::try_queue_base(traffic::BaseGrant& grant, traffic::GrantDecision decision,
+        const traffic::BaseLimits& limits, traffic::PassReservations* pass) {
     const auto& request = grant.request;
     auto* job = missions_.find(request.mission_id());
     if (!job || job->state != "RUNNING" || sending_.contains(job->id) || extensions_.contains(job->id) ||
         !job->current_step || *job->current_step < 0 ||
-        request.move_node_id() != "s" + std::to_string(*job->current_step)) return false;
+        request.move_node_id() != "s" + std::to_string(*job->current_step)) return {};
     const auto step = static_cast<std::size_t>(*job->current_step);
     const auto found = plans_.find(job->id);
     const auto held = traffic_routes_.find(job->robot_id);
-    if (found == plans_.end() || held == traffic_routes_.end()) return false;
+    if (found == plans_.end() || held == traffic_routes_.end()) return {};
     auto& plan = found->second;
     const auto& route = grant.route;
     const auto& base = held->second;
@@ -201,34 +201,19 @@ bool MissionRunner::try_queue_base(traffic::BaseGrant& grant, traffic::GrantDeci
     const auto* planner = maps_.timed_detour(job->map_id);
     if (!graph || !planner || step >= plan.progress.size() || route.robot != job->robot_id ||
         route.map != job->map_id || route.version != plan.traffic_version || graph->version != route.version ||
-        base.reached >= base.nodes.size() || route.nodes.size() <= base.nodes.size()) return false;
+        base.reached >= base.nodes.size() || route.nodes.size() <= base.nodes.size()) return {};
 
     BaseAdmission admission{*this, *job, plan, step, *graph, planner->grant_window, base, grant, limits, decision.kind, {}};
-    auto guards = admission.check();
-    if (!guards || !base_manager_.reserve(std::move(grant), plan.progress[step], journal_attempt(job->id),
-                                          decision, std::move(*guards))) return false;
+    const traffic::BaseApplication application{base_manager_, pass};
+    const auto result = application.apply(grant, plan.progress[step], journal_attempt(job->id),
+        decision, [&] { return admission.check(); });
+    if (!result) return {};
     extension_timer_.cancel();
     plan.stop_wait_reason.clear();
     plan.grant_block.reset();
     plan.base_wait.note("queued");
     plan.base_wait.publish(traffic::GrantClock::now(), traffic::wait_log(job->id, job->robot_id));
-    return true;
-}
-
-bool MissionRunner::queue_extension(const GrantCandidate& c, traffic::ProtectedRoute route,
-                                    traffic::GrantDecision decision, const traffic::BaseLimits& limits) {
-    return queue_base(traffic::BaseGrant::extend(c.mission->id, c.step, c.plan->progress[c.step],
-                                                std::move(route)), decision, limits);
-}
-
-bool MissionRunner::queue_detour(const GrantCandidate& c, const Graph& graph, traffic::ProtectedRoute base,
-        const routing::Route& route, std::size_t edges, traffic::GrantDecision decision,
-        const traffic::GrantWindow::PassageEdges& shared, std::optional<traffic::MergeGuard> guard) {
-    auto grant = traffic::BaseGrant::detour(c.mission->id, c.step, c.plan->progress[c.step],
-                                            graph, std::move(base), route, edges);
-    if (!grant) return false;
-    grant->merge_guard = std::move(guard);
-    return queue_base(std::move(*grant), decision, {.shared = shared});
+    return result;
 }
 
 // Восстановление проходит тот же допуск. Дополнительные ограничения сохраняем.
@@ -252,7 +237,7 @@ bool MissionRunner::queue_recovery_extension(const Mission& mission) {
     auto grant = traffic::BaseGrant::extend(mission.id, 0, previous, std::move(permit.proposed));
     const auto& attempts = planned->second.step_attempts;
     return queue_base(std::move(grant), traffic::grant_decision(traffic::GrantKind::Recovery,
-        started, 0, attempts.empty() ? 0 : attempts.front()));
+        started, 0, attempts.empty() ? 0 : attempts.front()), {}, nullptr).has_value();
 }
 
 bool MissionRunner::detour_ready(const Mission& mission, const Plan& plan,

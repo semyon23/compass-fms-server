@@ -22,11 +22,11 @@ public:
 
     // apply может переместить grant и изменить резерв. До вызова сохраняем предложение.
     // Ошибки допуска и резервирования обрабатывает вызывающий код, как и без записи.
-    bool attempt(const BaseGrant& grant, const BaseManager& bases, auto&& apply) {
+    auto attempt(const BaseGrant& grant, const BaseManager& bases, auto&& apply) {
         if (!selected(grant.request.mission_id())) return apply();
         const auto key = proposal(grant, bases);
-        const bool accepted = apply();
-        if (write_) outcome(key, bases, accepted);
+        const auto accepted = apply();
+        if (write_) outcome(key, bases, static_cast<bool>(accepted));
         return accepted;
     }
 

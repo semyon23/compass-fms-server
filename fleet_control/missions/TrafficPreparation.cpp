@@ -214,9 +214,9 @@ void MissionRunner::publish_waits(std::span<const GrantCandidate> ordered) const
 }
 
 void MissionRunner::watch_extension(const GrantCandidate& leader, const traffic::ProtectedRoute& before,
-                                    const traffic::ProtectedRoute& after, traffic::PassHistory& history) {
+                                    const traffic::AppliedBase& result, traffic::PassHistory& history) {
     if (detour_waits_.empty()) return;
-    const auto& command = extensions_.at(leader.mission->id);
+    const auto& [after, command] = result;
     const auto issued = traffic::ExitConfirmation::Clock::now();
     for (const auto& [id, wait] : detour_waits_) {
         // У одного лидера может быть несколько ожидающих с разными сроками.

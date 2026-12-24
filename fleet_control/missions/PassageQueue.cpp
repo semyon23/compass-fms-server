@@ -217,14 +217,14 @@ bool MissionRunner::PassageQueue::clear(std::size_t i, const Graph& graph, queue
     return !proposal.detour && safe(*proposal.after_stop);
 }
 
-bool MissionRunner::PassageQueue::submit(std::size_t i, const Graph& graph) const {
+traffic::BaseResult MissionRunner::PassageQueue::submit(std::size_t i, const Graph& graph) const {
     auto& proposal = ranking.pending[i];
     const auto& candidate = *proposal.candidate;
     const auto& mission = *candidate.mission;
     if (proposal.detour) {
-        if (wait_at_fork(proposal, graph)) return false;
+        if (wait_at_fork(proposal, graph)) return {};
         const auto& base = runner.traffic_routes_.at(mission.robot_id);
-        return runner.queue_detour(candidate, graph, base, *proposal.detour,
+        return pass.detour(candidate, graph, base, *proposal.detour,
             proposal.route.nodes.size() - base.nodes.size(), proposal.decision,
             proposal.selected_exit ? proposal.shared : traffic::GrantWindow::PassageEdges{});
     }
@@ -233,8 +233,8 @@ bool MissionRunner::PassageQueue::submit(std::size_t i, const Graph& graph) cons
         !proposal.rolling_junction && !proposal.checked_exit_after_lookahead &&
         !proposal.following_approach_exit && !proposal.common_approach &&
         !mission.transit_yield && mission.yield_from.empty();
-    if (allow_shorter && wait_for_step(i, graph)) return false;
-    return runner.queue_extension(candidate, std::move(proposal.route), proposal.decision, {
+    if (allow_shorter && wait_for_step(i, graph)) return {};
+    return pass.extend(candidate, std::move(proposal.route), proposal.decision, {
         .shared = proposal.shared, .before_conflict = proposal.before_conflict,
         .rolling_junction = proposal.rolling_junction,
         .checked_exit_after_lookahead = proposal.checked_exit_after_lookahead,
@@ -266,21 +266,22 @@ void MissionRunner::PassageQueue::try_ranked(std::size_t i) const {
     const auto check = review.select(changed, ranking.linked, work.changes_since(ranking.linked_at), proposal.route);
     if (check == queue::Check::Replan || !current(proposal, *graph, changed) || !clear(i, *graph, check)) return;
 
-    const auto count = proposal.route.nodes.size();
-    const auto stop = proposal.route.nodes.back();
-    const auto added = count - 1 - proposal.route.reached;
-    if (!submit(i, *graph)) return;
-    // Отказ не меняет счётчик выдач. После допуска читаем фактическую base.
+    const auto proposed = proposal.route.nodes.size();
+    const auto issued = submit(i, *graph);
+    if (!issued) return;
     proposal.reserved = true;
-    pass.record(candidate);
-    remember(proposal, *graph, stop, added);
-    report(i, *graph, stop, count);
+    remember(proposal, *graph, *issued);
+    report(i, *graph, issued->route, proposed);
 }
 
 void MissionRunner::PassageQueue::remember(PendingGrant& proposal, const Graph& graph,
-                                            std::uint32_t stop, std::size_t added) const {
+                                            const traffic::AppliedBase& issued) const {
     const auto& candidate = *proposal.candidate;
     const auto& mission = *candidate.mission;
+    const auto& request = issued.command.request();
+    const auto& exit = issued.route;
+    const auto stop = exit.nodes.back();
+    const auto added = exit.edges.size() - exit.reached;
     if (proposal.linked_first)
         spdlog::info("[traffic] linked order: {} reserved to {} before {}", mission.id,
                      graph.nodes[stop].id, ranking.linked.at(mission.robot_id).peer);
@@ -291,17 +292,14 @@ void MissionRunner::PassageQueue::remember(PendingGrant& proposal, const Graph& 
                      graph.nodes[stop].id, added);
     if (proposal.departure_order) {
         const auto* saved = runner.passage_order_.issued(std::move(*proposal.departure_order),
-            runner.traffic_routes_.at(mission.robot_id), runner.extensions_.at(mission.id).request().revision());
+            exit, request.revision());
         if (saved && proposal.detour)
             spdlog::info("[traffic] group exit: {} via {} ({} edges)", mission.id,
                          graph.nodes[stop].id, saved->sequence.front().edges.size());
     }
-    runner.detour_waits_.erase(mission.id);
     // Храним ревизию установленной команды. Сосед ждёт подтверждения выезда.
     if (const auto* waiting = proposal.clears_for) {
         const auto& a = *waiting->mission;
-        const auto& exit = runner.traffic_routes_.at(mission.robot_id);
-        const auto& request = runner.extensions_.at(mission.id).request();
         pass.history.confirmations.insert_or_assign(a.id, traffic::ExitConfirmation{
             runner.traffic_routes_.at(a.robot_id).key, exit.key, mission.id, mission.robot_id,
             waiting->plan->progress[waiting->step].revision(), request.revision(),
@@ -312,11 +310,11 @@ void MissionRunner::PassageQueue::remember(PendingGrant& proposal, const Graph& 
         spdlog::info("[traffic] exit before detour: {} reserved to {} for {} revision {}",
                      mission.id, graph.nodes[stop].id, a.id, request.revision());
     }
-    if (proposal.detour) pass.passages.reset();
 }
 
-void MissionRunner::PassageQueue::report(std::size_t i, const Graph& graph, std::uint32_t stop,
-                                          std::size_t count) const {
+void MissionRunner::PassageQueue::report(std::size_t i, const Graph& graph,
+                                          const traffic::ProtectedRoute& accepted, std::size_t proposed) const {
+    const auto stop = accepted.nodes.back();
     const auto& proposal = ranking.pending[i];
     const auto& candidate = *proposal.candidate;
     const auto& mission = *candidate.mission;
@@ -331,14 +329,13 @@ void MissionRunner::PassageQueue::report(std::size_t i, const Graph& graph, std:
         spdlog::info("[traffic] opposing group: {} goes first to {}", mission.id, graph.nodes[stop].id);
     else if (!proposal.approach_after.empty())
         spdlog::info("[traffic] opposing group: {} approaches to {} after reserving the passage for {}",
-            mission.id, graph.nodes[runner.traffic_routes_.at(mission.robot_id).nodes.back()].id,
+            mission.id, graph.nodes[stop].id,
             proposal.approach_after);
     else if (proposal.shared.any())
         spdlog::info("[traffic] passage: {} clears to {}", mission.id, graph.nodes[stop].id);
     else if (proposal.rolling_junction)
         spdlog::info("[traffic] rolling junction: {} extends to {}", mission.id, graph.nodes[stop].id);
-    const auto& accepted = runner.traffic_routes_.at(mission.robot_id);
-    if (!junctions.empty() && accepted.nodes.size() == count) {
+    if (!junctions.empty() && accepted.nodes.size() == proposed) {
         const auto& first = junctions.front();
         spdlog::info("[traffic] junction {}: {} released to {} for mission {} (entry {} ms, crossing {} ms)",
                      graph.nodes[first.node].id, mission.robot_id, graph.nodes[stop].id, mission.id,
@@ -373,8 +370,7 @@ void MissionRunner::PassageQueue::try_following(std::span<FollowingGrant> remain
                           grant.after_stop)) return;
     if (!runner.traffic_gate_.check(*graph, ranking.snapshot.occupants(), ranking.reservations.held(),
                                     grant.route).granted) return;
-    if (!runner.queue_extension(candidate, std::move(grant.route), grant.decision)) return;
-    pass.record(candidate);
-    runner.detour_waits_.erase(mission.id);
-    spdlog::info("[traffic] mission {}: following approach to {}", mission.id, graph->nodes[stop].id);
+    const auto issued = pass.extend(candidate, std::move(grant.route), grant.decision);
+    if (!issued) return;
+    spdlog::info("[traffic] mission {}: following approach to {}", mission.id, graph->nodes[issued->route.nodes.back()].id);
 }
