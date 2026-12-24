@@ -29,6 +29,8 @@ struct TransitMove {
 };
 
 struct TransitYield {
+    // Поиск проверяет одиночный выезд и обе очерёдности пары.
+    static constexpr std::size_t max_movers = 2;
     static constexpr double max_wait_seconds = 30;
     static constexpr double state_margin_seconds = 0.5;
 

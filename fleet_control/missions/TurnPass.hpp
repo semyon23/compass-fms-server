@@ -3,6 +3,16 @@
 #include "missions/PassageCheck.hpp"
 #include "missions/PassHistory.hpp"
 
+// Кандидат и его первый блокирующий робот живут до конца одного прохода.
+struct MissionRunner::BlockedGrant {
+    const GrantCandidate& candidate;
+    const traffic::TrafficOccupant& owner;
+    std::uint32_t goal;
+    std::string reason;
+    bool can_replace_tail;
+    bool opposing_stop = false;
+};
+
 // Данные для исполнения очереди. Ничего из прохода не сохраняем между State.
 struct MissionRunner::TurnPass {
     const PassageCheck& check;

@@ -4,6 +4,7 @@
 #include "StartForecast.hpp"
 #include "ReadyMissionSelection.hpp"
 #include "missions/WorkPoint.hpp"
+#include "missions/YieldPlanner.hpp"
 
 #include <algorithm>
 #include <array>
@@ -120,7 +121,8 @@ asio::awaitable<void> MissionAssigner::loop() {
                   timer_.async_wait(asio::as_tuple(asio::use_awaitable)));
         if (!stopped_) {
             if (auto departure = runner_.point_departure()) {
-                const auto status = co_await missions_.create(std::move(*departure));
+                auto move = yielding::make_mission(std::move(*departure), now_ms());
+                const auto status = co_await missions_.create(std::move(move));
                 if (!status.ok()) spdlog::warn("[assigner] cannot queue departure: {}", status.error_message());
             }
         }
@@ -163,15 +165,16 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
     std::erase_if(queue, [&](Mission* mission) {
         if (mission->yield_from.empty()) return false;
         const auto free_robot = std::ranges::find(free, mission->requested_robot_id, &AvailabilityTracker::IdleRobot::robot_id);
-        const bool start_changed = free_robot != free.end() &&
-            (free_robot->map_id != mission->map_id || free_robot->last_node_id != mission->yield_from);
-        const bool stale_transit = !scoped && mission->transit_yield && !runner_.transit_yield_current(*mission);
-        if (start_changed || stale_transit) {
-            // Служебная заявка ещё в очереди, а робот уже освободил её старт.
+        std::optional<yielding::Position> idle_at;
+        if (free_robot != free.end()) idle_at = {free_robot->map_id, free_robot->last_node_id};
+        const bool stale = !scoped && mission->transit_yield && !runner_.transit_yield_current(*mission);
+        const auto action = yielding::review_queued(*mission, idle_at, stale);
+        if (action != yielding::QueuedAction::Keep) {
             mission->state = "CANCELED";
             mission->finished_at_ms = now_ms();
             mission->step_states.front().state = "CANCELED";
-            missions_.changed(*mission, stale_transit ? "transit yield expired or parking requested" : "work point already clear");
+            missions_.changed(*mission, action == yielding::QueuedAction::TransitExpired
+                ? "transit yield expired or parking requested" : "work point already clear");
             return true;
         }
         leaving.insert(mission->requested_robot_id);

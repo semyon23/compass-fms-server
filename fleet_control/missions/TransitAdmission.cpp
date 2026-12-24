@@ -8,14 +8,10 @@
 #include <cmath>
 #include <exception>
 #include <format>
-#include <random>
+#include <utility>
 #include <spdlog/spdlog.h>
 
 namespace {
-
-bool same_boundary(const TransitYieldContext& yield, const traffic::ProtectedRoute& base, std::uint32_t revision) {
-    return yield.base == base.key && yield.revision == revision;
-}
 
 bool stopped_at_transit_origin(const Graph& graph, const traffic::ProtectedRoute& base,
     const fms::v1::RobotStatus* robot, const std::string& mission, const fms::v1::MoveProgress& progress) {
@@ -65,14 +61,15 @@ bool MissionRunner::transit_yield_current(const Mission& move) {
     if (!move.transit_yield) return true;
     const auto& yield = *move.transit_yield;
     const auto* waiting = missions_.find(yield.waiting_mission);
-    if (now_ms() >= yield.until_ms || !waiting || waiting->state != "RUNNING" ||
+    const auto now = now_ms();
+    if (now >= yield.until_ms || !waiting || waiting->state != "RUNNING" ||
         waiting->map_id != move.map_id || !waiting->current_step || extensions_.contains(waiting->id)) return false;
     const auto base = traffic_routes_.find(waiting->robot_id);
     const auto plan = plans_.find(waiting->id);
     const auto step = static_cast<std::size_t>(*waiting->current_step);
     const auto* graph = maps_.find(move.map_id);
     if (!graph || base == traffic_routes_.end() || plan == plans_.end() || step >= plan->second.progress.size() ||
-        !same_boundary(yield, base->second, plan->second.progress[step].revision()) ||
+        !yielding::Boundary{*waiting, base->second, plan->second.progress[step].revision(), now}.matches(yield) ||
         !at_tail_boundary(*waiting, plan->second, step, *graph) || move.steps.size() != 1) return false;
 
     // Состояние очереди проверяем снова после записи в БД. Собственная
@@ -130,10 +127,10 @@ std::optional<traffic::TransitClearance> MissionRunner::transit_clearance(
     const GrantCandidate& candidate, const Graph& graph, const traffic::ProtectedRoute& current,
     std::span<const Mission* const> moves, std::int64_t now, std::chrono::steady_clock::time_point tick) {
     const auto revision = candidate.plan->progress[candidate.step].revision();
+    const yielding::Boundary at{*candidate.mission, current, revision, now};
     for (const auto* move : moves) {
         const auto& yield = *move->transit_yield;
-        if (yield.waiting_mission != candidate.mission->id || move->map_id != current.map ||
-            !same_boundary(yield, current, revision)) continue;
+        if (move->map_id != current.map || !at.matches(yield)) continue;
         // Истёкший срок тоже передаём. Для этого выезда действует один предел.
         if (const auto* base = confirmed_transit_base(*move)) {
             const auto* robot = traffic_availability_->live_status(base->robot, mission_stream_instance_);
@@ -154,77 +151,50 @@ std::optional<traffic::TransitClearance> MissionRunner::transit_clearance(
     return {};
 }
 
-bool MissionRunner::try_transit_yield(const GrantCandidate& candidate, const Graph& graph,
-    std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
-    std::span<const traffic::ProtectedRoute> held, const traffic::ProtectedRoute& wanted,
-    const traffic::GateResult& allowed, std::int64_t now, bool& searched) {
-    const auto& waiting = *candidate.mission;
-    const auto& current = traffic_routes_.at(waiting.robot_id);
-    if (!waiting.yield_from.empty()) return false;
-
-    const auto revision = candidate.plan->progress[candidate.step].revision();
-    auto& wait = candidate.plan->transit_wait;
-    if (wait && (wait->base != current.key || wait->revision != revision)) wait.reset();
-    const auto remember = [&](const TransitYieldContext& yield, const std::string& robot) {
-        if (!wait) wait = Plan::TransitWait{current.key, revision, yield.until_ms, {}, {}};
-        wait->until_ms = std::min(wait->until_ms, yield.until_ms);
-        if (std::ranges::find(wait->requested, robot) == wait->requested.end()) wait->requested.push_back(robot);
-    };
-    if (!wait) {
-        // Перезапуск между переездами восстанавливает срок из последних
-        // подтверждённых финишей, которые MissionStore уже загрузил из БД.
-        for (const auto& peer : occupants) {
-            const auto* visit = missions_.last_visit(peer.robot);
-            if (!visit || visit->map != graph.map_id || !visit->transit_yield) continue;
-            const auto& yield = *visit->transit_yield;
-            if (yield.waiting_mission == waiting.id && same_boundary(yield, current, revision))
-                remember(yield, peer.robot);
-        }
-    }
-
-    bool other_move = false;
-    for (const auto* move : active) {
-        const auto& yield = move->transit_yield;
-        if (!yield || move->map_id != graph.map_id) continue;
-        const auto live = yield->until_ms > now && move->state != "CANCELING";
-        if (yield->waiting_mission == waiting.id && same_boundary(*yield, current, revision)) {
-            remember(*yield, move->requested_robot_id);
-            if (live) {
-                wait->move = move->id;
-                // После подтверждения base решение принимает FixedRouteGate.
-                // Если выезд встал или объезд выгоднее, повторно его не задерживаем.
-                return !confirmed_transit_base(*move);
-            }
-        } else if (live) {
-            other_move = true;
-        }
-    }
-    if (wait && wait->until_ms <= now) return false;
-    if (wait && creating_transit_yield_ && missions_.creating(wait->move)) return true;
-    if (searched || creating_transit_yield_ || other_move || (wait && wait->requested.size() >= 2)) return false;
-
-    auto* router = maps_.router(graph.map_id);
-    const auto* timed = maps_.timed_detour(graph.map_id);
-    if (!router || !timed) return false;
-    const auto tail = std::span(wanted.edges).subspan(current.nodes.size() - 1);
-    const auto direct = router->path_seconds(tail);
-    auto budget = traffic::TransitYield::max_wait_seconds;
-    if (allowed.detour) budget = std::min(budget, allowed.detour->seconds - direct);
-    if (wait) budget = std::min(budget, static_cast<double>(wait->until_ms - now) / 1000);
-    if (!(budget > traffic::TransitYield::state_margin_seconds)) return false;
-
+std::vector<std::string> MissionRunner::yield_candidates(
+    const Graph& graph, std::span<Mission* const> active, const yielding::YieldPlanner& planner) const {
     const auto busy = missions_.busy_robots();
     std::vector<std::string> idle;
     for (const auto& robot : traffic_availability_->idle_robots()) {
         const auto* status = traffic_availability_->live_status(robot.robot_id, mission_stream_instance_);
         if (robot.map_id != graph.map_id || busy.contains(robot.robot_id) ||
-            (wait && std::ranges::find(wait->requested, robot.robot_id) != wait->requested.end()) ||
+            planner.requested(robot.robot_id) ||
             !status || !stopped_on_node(*status, graph, robot.last_node_id)) continue;
         if (std::ranges::any_of(active, [&](const Mission* mission) {
                 return mission->requested_robot_id == robot.robot_id && !mission->finished();
             })) continue;
         idle.push_back(robot.robot_id);
     }
+    return idle;
+}
+
+bool MissionRunner::try_transit_yield(const GrantCandidate& candidate, const Graph& graph,
+    std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
+    std::span<const traffic::ProtectedRoute> held, const traffic::ProtectedRoute& wanted,
+    const traffic::GateResult& allowed, std::int64_t now, bool& searched) {
+    const auto& job = *candidate.mission;
+    const auto& current = traffic_routes_.at(job.robot_id);
+    const yielding::Boundary at{job, current, candidate.plan->progress[candidate.step].revision(), now};
+    const yielding::Observations read{
+        [&](const auto& robot) { return missions_.last_visit(robot); },
+        [&](const Mission& move) { return confirmed_transit_base(move) != nullptr; },
+        [&](const auto& id) { return missions_.creating(id); }};
+    auto& planner = candidate.plan->yields;
+    using Next = yielding::YieldPlanner::Next;
+    switch (planner.review(at, occupants, active, read, creating_transit_yield_, searched)) {
+        case Next::CheckRoute: return false;
+        case Next::AwaitBase: return true;
+        case Next::FindExit: break;
+    }
+
+    auto* router = maps_.router(graph.map_id);
+    const auto* timed = maps_.timed_detour(graph.map_id);
+    if (!router || !timed) return false;
+    const auto direct = router->path_seconds(std::span(wanted.edges).subspan(current.nodes.size() - 1));
+    const auto budget = planner.budget_seconds(allowed, direct, now);
+    if (!(budget > traffic::TransitYield::state_margin_seconds)) return false;
+
+    const auto idle = yield_candidates(graph, active, planner);
     if (idle.empty()) return false;
     // Не тратим единственный поиск за такт на робота, который занят другой миссией.
     if (allowed.granted && !allowed.detour && !std::ranges::contains(idle, allowed.blocking_robot)) return false;
@@ -232,34 +202,23 @@ bool MissionRunner::try_transit_yield(const GrantCandidate& candidate, const Gra
     const auto protection = departure_protection(graph, active, {}, true);
     const auto proposal = traffic::plan_transit_yield(graph, *router, timed->grant_window,
         {occupants, held, protection.goals, protection.exits, protection.passages}, wanted, idle, budget);
-    if (!proposal || (wait && wait->requested.size() + proposal->moves.size() > 2)) return false;
+    if (!proposal) return false;
+    auto request = planner.propose(at, graph, *proposal);
+    if (!request) return false;
+    start_transit_yield(planner, std::move(*request), now, *proposal, direct);
+    return true;
+}
 
-    const auto& first = proposal->moves.front();
-    // Сравнение по времени допускает переезд. Общий срок относится ко всей
-    // уступке на этой границе и сохраняется при новых State и после рестарта.
-    const auto until = wait ? wait->until_ms :
-        now + static_cast<std::int64_t>(traffic::TransitYield::max_wait_seconds * 1000);
-    Mission move;
-    std::random_device nonce;
-    move.id = std::format("fms-yield-{:08x}{:08x}", nonce(), nonce());
-    move.name = "Clear transit route for " + waiting.id;
-    move.map_id = graph.map_id;
-    move.priority = waiting.priority;
-    move.requested_robot_id = first.robot;
-    move.yield_from = graph.nodes[first.route.nodes.front()].id;
-    move.steps.push_back({graph.nodes[first.route.nodes.back()].id});
-    move.step_states.resize(1);
-    move.updated_at_ms = move.created_at_ms = now;
-    move.transit_yield = TransitYieldContext{waiting.id, current.key, revision, until};
-
-    if (!wait) wait = Plan::TransitWait{current.key, revision, until, {}, {}};
-    wait->requested.push_back(first.robot);
-    wait->move = move.id;
-    detour_waits_.erase(waiting.id);
+void MissionRunner::start_transit_yield(yielding::YieldPlanner& planner, yielding::Request request,
+    std::int64_t now, const traffic::TransitYield& proposal, double direct) {
+    auto move = yielding::make_mission(std::move(request), now);
+    planner.started(move);
+    const auto& waiting = move.transit_yield->waiting_mission;
+    detour_waits_.erase(waiting);
     creating_transit_yield_ = true;
     spdlog::info("[traffic] {} waits for transit yield {} from {} to {} ({} moves, {:.2f}s to clear, {:.2f}s direct)",
-                 waiting.id, first.robot, move.yield_from, move.steps.front().node_id,
-                 proposal->moves.size(), proposal->seconds, direct);
+                 waiting, move.requested_robot_id, move.yield_from, move.steps.front().node_id,
+                 proposal.moves.size(), proposal.seconds, direct);
     // Сохраняем один переезд. Следующий рассчитываем по новому State;
     // даже потеря ответа БД не задерживает цикл выдачи остальным роботам.
     asio::co_spawn(io_context_, save_transit_yield(std::move(move)), [](std::exception_ptr error) {
@@ -270,7 +229,6 @@ bool MissionRunner::try_transit_yield(const GrantCandidate& candidate, const Gra
             spdlog::error("[traffic] transit yield creation failed: {}", e.what());
         }
     });
-    return true;
 }
 
 asio::awaitable<void> MissionRunner::save_transit_yield(Mission move) {

@@ -9,7 +9,6 @@
 namespace traffic {
 namespace {
 
-constexpr std::size_t max_movers = 2;
 constexpr std::size_t max_parking_choices = 3;
 constexpr std::size_t search_limit = 4'000;
 
@@ -274,7 +273,7 @@ std::optional<TransitYield> plan_transit_yield(const Graph& graph, routing::Rout
     for (;;) {
         const auto clear = gate.plan_extension(graph, optimistic, snapshot.bases, wanted, [](auto) { return true; });
         if (clear.granted && clear.released_nodes == wanted.nodes.size()) break;
-        if (blockers.size() == max_movers || std::ranges::find(idle, clear.blocking_robot) == idle.end() ||
+        if (blockers.size() == TransitYield::max_movers || std::ranges::find(idle, clear.blocking_robot) == idle.end() ||
             std::ranges::find(snapshot.bases, clear.blocking_robot, &ProtectedRoute::robot) != snapshot.bases.end()) return {};
         const auto peer = std::ranges::find(optimistic, clear.blocking_robot, &TrafficOccupant::robot);
         if (peer == optimistic.end() || peer->robot == wanted.robot || !peer->stationary || peer->has_mission ||

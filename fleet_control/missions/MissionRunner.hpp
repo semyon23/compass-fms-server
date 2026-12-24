@@ -32,6 +32,7 @@
 #include "services/Services.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "traffic/FixedRouteGate.hpp"
+#include "traffic/DeadlockPlanner.hpp"
 #include "traffic/FirstPassage.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "traffic/AssignmentTraffic.hpp"
@@ -45,7 +46,7 @@
 #include "traffic/JointBase.hpp"
 #include "traffic/RouteReview.hpp"
 #include "missions/MoveObservation.hpp"
-#include "traffic/TransitYield.hpp"
+#include "missions/YieldPlanner.hpp"
 
 class AlarmEngine;
 namespace traffic { class PassHistory; struct ExitReview; struct ExitConfirmation; }
@@ -94,7 +95,7 @@ public:
     bool transit_yield_current(const Mission& move);
     std::optional<routing::Route> transit_yield_route(const Mission& move, const Graph& graph,
                                                      const std::string& robot, std::uint32_t from);
-    std::optional<Mission> point_departure();
+    std::optional<yielding::Request> point_departure();
     bool waiting_for_point_departure() const { return waiting_for_point_departure_; }
 
     bool allows_local_start(const Graph& graph, routing::Router& router,
@@ -176,14 +177,7 @@ private:
         work_point::ApproachArrival point_arrival;
         std::optional<traffic::ServiceTurn> service_turn; // Выбор для следующего шага, без резерва.
         std::string stop_wait_reason;
-        struct TransitWait {
-            std::string base;
-            std::uint32_t revision;
-            std::int64_t until_ms;
-            std::vector<std::string> requested;
-            std::string move;
-        };
-        std::optional<TransitWait> transit_wait;
+        yielding::YieldPlanner yields;
         traffic::TransitStart transit_start;
 
         traffic::GrantWait::Position boundary_position(std::size_t step) const {
@@ -193,6 +187,9 @@ private:
     };
     struct PassageCheck;
     struct TurnPass;
+    struct BlockedGrant;
+    void resolve_waits(const TurnPass&, std::span<const BlockedGrant>, traffic::GrantTime tick);
+    void try_maneuver(const TurnPass&, const BlockedGrant&, const BlockedGrant&, bool check_next_goal);
     struct FirstGrant;
     struct Crossing;
     struct PendingGrant;
@@ -487,6 +484,10 @@ private:
     std::optional<traffic::TransitClearance> transit_clearance(
         const GrantCandidate& candidate, const Graph& graph, const traffic::ProtectedRoute& current,
         std::span<const Mission* const> moves, std::int64_t now, std::chrono::steady_clock::time_point tick);
+    std::vector<std::string> yield_candidates(const Graph&, std::span<Mission* const>,
+                                               const yielding::YieldPlanner&) const;
+    void start_transit_yield(yielding::YieldPlanner&, yielding::Request, std::int64_t now_ms,
+                             const traffic::TransitYield&, double direct_seconds);
     bool try_transit_yield(const GrantCandidate& candidate, const Graph& graph,
         std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
         std::span<const traffic::ProtectedRoute> held, const traffic::ProtectedRoute& wanted,
@@ -552,7 +553,7 @@ private:
 
     AvailabilityTracker* traffic_availability_ = nullptr;
     AlarmEngine* traffic_alarms_ = nullptr;
-    std::map<std::pair<std::string, std::string>, std::chrono::steady_clock::time_point> deadlock_retry_;
+    traffic::DeadlockPlanner deadlocks_;
     bool traffic_snapshot_ = false;
     std::string mission_stream_instance_;
     std::uint64_t mission_stream_epoch_ = 0;

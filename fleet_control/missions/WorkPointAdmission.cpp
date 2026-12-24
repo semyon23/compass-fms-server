@@ -9,7 +9,6 @@
 #include <boost/asio/detached.hpp>
 #include <format>
 #include <google/protobuf/util/time_util.h>
-#include <random>
 #include <spdlog/spdlog.h>
 
 const Mission* MissionRunner::drop_document(const std::string& id) {
@@ -346,7 +345,7 @@ MissionRunner::DepartureProtection MissionRunner::departure_protection(const Gra
     return result;
 }
 
-std::optional<Mission> MissionRunner::point_departure() {
+std::optional<yielding::Request> MissionRunner::point_departure() {
     const bool was_waiting = waiting_for_point_departure_;
     waiting_for_point_departure_ = false;
     if (!traffic_ready()) return {};
@@ -410,19 +409,8 @@ std::optional<Mission> MissionRunner::point_departure() {
             continue;
         }
 
-        // Служебный переезд проходит через обычную очередь и журнал команд.
-        std::random_device nonce;
-        Mission move;
-        move.id = std::format("fms-yield-{:08x}{:08x}", nonce(), nonce());
-        move.name = "Clear work point " + robot.last_node_id;
-        move.map_id = robot.map_id;
-        move.priority = next->priority;
-        move.requested_robot_id = robot.robot_id;
-        move.yield_from = robot.last_node_id;
-        move.steps.push_back({graph->nodes[path->nodes.back()].id});
-        move.step_states.resize(1);
-        move.updated_at_ms = move.created_at_ms = now_ms();
-        return move;
+        return yielding::Request{robot.map_id, next->priority, robot.robot_id, robot.last_node_id,
+                                 graph->nodes[path->nodes.back()].id, std::nullopt};
     }
     return {};
 }

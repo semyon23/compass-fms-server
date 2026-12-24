@@ -47,6 +47,9 @@ add_executable(fleet_control fc_main.cpp
         missions/BaseAdmission.cpp
         missions/BaseDispatch.cpp
         missions/ParkingAdmission.cpp
+        missions/BlockedPassages.cpp
+        missions/YieldPlanner.cpp
+        missions/YieldRequest.cpp
         missions/TransitAdmission.cpp
         missions/WorkPointAdmission.cpp
         missions/WorkPoint.cpp
@@ -92,6 +95,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/LinkedPassages.cpp
         traffic/TransitYield.cpp
         traffic/Deadlock.cpp
+        traffic/DeadlockPlanner.cpp
         traffic/GrantWindow.cpp
         missions/ControlCommandJournal.cpp
         missions/ControlCommandJournal.hpp
@@ -168,6 +172,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_base_boundary.cpp
             unit_tests/test_move_observation.cpp
             unit_tests/test_deadlock.cpp
+            unit_tests/test_wait_resolution.cpp
             unit_tests/test_parking_exit.cpp
             unit_tests/test_transit_yield.cpp
             unit_tests/test_work_point.cpp
@@ -175,6 +180,8 @@ if(FMS_BUILD_TESTS)
             routing/Router.cpp
             maps/Graph.cpp
             missions/Mission.cpp
+            missions/YieldPlanner.cpp
+            missions/YieldRequest.cpp
             missions/WorkPoint.cpp
             alarms/AlarmRules.cpp
             journal/RobotEvents.cpp
@@ -211,6 +218,7 @@ if(FMS_BUILD_TESTS)
             traffic/TurnRoutes.cpp
             traffic/PointPassage.cpp
             traffic/Deadlock.cpp
+            traffic/DeadlockPlanner.cpp
             traffic/ParkingExit.cpp
             traffic/JointBase.cpp
             traffic/LinkedPassages.cpp

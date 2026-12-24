@@ -2,10 +2,8 @@
 #include "missions/FinishingMove.hpp"
 #include "missions/BaseLog.hpp"
 #include "fleet/Availability.hpp"
-#include "alarms/AlarmEngine.hpp"
 #include "missions/WorkPoint.hpp"
 #include "move_tail.hpp"
-#include "traffic/Deadlock.hpp"
 #include "traffic/ClearBeforeDetour.hpp"
 #include "missions/PassageQueue.hpp"
 #include "traffic/GroupPassage.hpp"
@@ -1601,13 +1599,6 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             std::vector<traffic::JunctionBid> bids;
             pending.reserve(ordered.size());
             bids.reserve(ordered.size());
-            struct BlockedGrant {
-                const GrantCandidate& candidate;
-                std::uint32_t goal;
-                std::string reason;
-                bool can_replace_tail;
-                bool opposing_stop = false;
-            };
             // Проверяем выбранный порядок до обхода заявок. Иначе встречный
             // успеет получить участок в том же цикле, в котором лидер вышел.
             using Turn = traffic::GroupTurn;
@@ -1669,7 +1660,6 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             }
 
             std::vector<BlockedGrant> blocked;
-            std::vector<traffic::TrafficDependency> dependencies;
             // Ссылки на идентификаторы сохраняются только до конца этого прохода.
             std::map<std::string_view, const traffic::TrafficOccupant*> inventory;
             for (const auto& occupant : occupants) inventory.emplace(occupant.robot, &occupant);
@@ -2271,8 +2261,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                         plan.base_wait.denied(allowed, *graph, wanted, owner == inventory.end() ? nullptr : owner->second);
                         if (owner != inventory.end()) {
                             plan.grant_block.denied(traffic::GrantClock::now());
-                            blocked.push_back({candidate, wanted.nodes.back(), allowed.reason, at_boundary});
-                            dependencies.push_back({mission->robot_id, owner->first});
+                            blocked.push_back({candidate, *owner->second, wanted.nodes.back(), allowed.reason, at_boundary});
                         }
                     }
                     continue;
@@ -2597,13 +2586,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                             }
                             blocker = peer->mission->robot_id;
                         }
-                        if (inventory.contains(blocker)) {
+                        if (const auto owner = inventory.find(blocker); owner != inventory.end()) {
                             if (!group || group->first) plan.base_wait.note("opposing", blocker);
                             plan.grant_block.denied(traffic::GrantClock::now());
-                            blocked.push_back({candidate, wanted.nodes.back(),
+                            blocked.push_back({candidate, *owner->second, wanted.nodes.back(),
                                 std::format("no grant boundary on the opposing route of robot {}", blocker),
                                 true, true});
-                            dependencies.push_back({mission->robot_id, blocker});
                         }
                     }
                     if (first_denied_stop) {
@@ -2778,80 +2766,7 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 continue;
             }
 
-            const auto cycles = traffic::waiting_cycles(dependencies);
-            std::vector<bool> cyclic(blocked.size());
-            std::erase_if(deadlock_retry_, [&](const auto& entry) { return entry.second <= tick; });
-            bool searched = false;
-            for (const auto& cycle : cycles) {
-                if (std::ranges::any_of(cycle, [&](auto index) {
-                        const auto& id = blocked[index].candidate.mission->id;
-                        return extensions_.contains(id) || passage_order_.postponed(id);
-                    })) continue;
-                for (auto index : cycle) cyclic[index] = true;
-                if (searched || cycle.size() != 2) continue;
-                const auto& a = blocked[cycle[0]];
-                const auto& b = blocked[cycle[1]];
-                if (!a.can_replace_tail || !b.can_replace_tail ||
-                    a.candidate.mission->map_id != b.candidate.mission->map_id) continue;
-                const auto* graph = maps_.find(a.candidate.mission->map_id);
-                const auto* timed = maps_.timed_detour(graph->map_id);
-                if (!passages) passages.emplace(traffic_passages(active));
-                const auto request = [&](const BlockedGrant& wait) {
-                    const auto* mission = wait.candidate.mission;
-                    std::optional<std::uint32_t> next_goal;
-                    if (a.opposing_stop || b.opposing_stop) {
-                        const auto& plan = *wait.candidate.plan;
-                        const auto next = next_moving_step(plan, wait.candidate.step);
-                        if (next < plan.routes.size())
-                            next_goal = graph->find_node(plan.routes[next].back()).value();
-                    }
-                    return traffic::DeadlockRequest{traffic_routes_.at(mission->robot_id), wait.goal,
-                        mission->priority, wait.candidate.rank.wait_ms, [&, mission](auto node) {
-                            return !timed->grant_window.inside_corridor(node) &&
-                                passages->can_wait(mission->map_id, graph->nodes[node].id, mission->robot_id);
-                        }, next_goal};
-                };
-                const auto ids = std::minmax(a.candidate.mission->robot_id, b.candidate.mission->robot_id);
-                if (!deadlock_retry_.try_emplace({ids.first, ids.second}, tick + std::chrono::seconds(2)).second)
-                    continue;
-
-                searched = true;
-                const auto planning_started = traffic::GrantClock::now();
-                const std::array pair{request(a), request(b)};
-                const auto move = traffic::plan_deadlock_move(*graph, maps_.default_speed(), traffic_gate_,
-                                                            occupants, held, pair);
-                if (!move) continue;
-                const auto& selected = blocked[cycle[move->participant]].candidate;
-                const auto decision = traffic::grant_decision(
-                    traffic::GrantKind::Deadlock, planning_started, selected.rank.wait_ms,
-                    selected.step_attempt, selected.plan->grant_block.sample());
-                if (queue_detour(selected, *graph,
-                                 pair[move->participant].base, move->route, move->grant_edges, decision)) {
-                    record_grant(selected);
-                    detour_waits_.erase(selected.mission->id);
-                    spdlog::info("[traffic] mission {}: reserved deadlock maneuver to {}", selected.mission->id,
-                                 graph->nodes[traffic_routes_.at(selected.mission->robot_id).nodes.back()].id);
-                }
-            }
-
-            publish_waits(ordered);
-            constexpr std::uint64_t warning_after = 10'000;
-            std::vector<AlarmEngine::TrafficWarning> warnings;
-            for (std::size_t i = 0; i < blocked.size(); ++i) {
-                const auto& item = blocked[i];
-                const auto& candidate = item.candidate;
-                const auto& mission = *candidate.mission;
-                if (extensions_.contains(mission.id)) continue;
-                const auto& owner = *inventory.at(dependencies[i].blocker);
-                const bool prolonged = candidate.rank.wait_ms >= warning_after;
-                const bool parked = owner.stationary && !owner.has_mission;
-                warnings.push_back({mission.id, mission.robot_id,
-                    std::format("{} at {}: {}{}", mission.robot_id,
-                                candidate.plan->progress[candidate.step].last_node_id(),
-                                cyclic[i] ? "mutual wait; " : "", item.reason),
-                    prolonged && (parked || cyclic[i])});
-            }
-            traffic_alarms_->set_traffic_warnings(warnings);
+            resolve_waits(turn_pass, blocked, tick);
         } catch (const std::exception& error) {
             history.continuity = {};
             traffic_fault_ = true;

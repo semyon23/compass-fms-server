@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "alarms/AlarmRules.hpp"
+#include "traffic/TrafficWarnings.hpp"
 #include "services/Services.hpp"
 
 // Тревоги (M-5, контракт 8): что требует человека. Правила — AlarmRules; здесь — их жизнь:
@@ -35,12 +36,7 @@ public:
     void keep_only(const std::set<std::string>& robot_ids);   // остальных роботов в fms уже нет
     void set_dispatch_connected(bool connected);
 
-    struct TrafficWarning {
-        std::string mission;
-        std::string robot;
-        std::string detail;
-        bool raise;
-    };
+    using TrafficWarning = traffic::TrafficWarning;
     // Снимок только из завершённого прохода штатного планирования.
     void set_traffic_warnings(std::span<const TrafficWarning> warnings);
 
