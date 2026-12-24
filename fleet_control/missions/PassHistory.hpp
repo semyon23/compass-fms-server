@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,8 +20,9 @@ class PassHistory {
 public:
     using Approaches = std::map<std::string, JointApproach>;
 
-    // Подсказка передаётся только в ближайший проход, даже если его прервёт пауза.
-    [[nodiscard]] Approaches begin(const std::function<bool(const std::string&)>& running);
+    // Внеочередной проход не расходует подсказку до ответа на команду соседа.
+    using Check = std::function<bool(const std::string&)>;
+    [[nodiscard]] Approaches begin(const Check& running, bool early = false, const Check& pending = {});
     void pause();
 
     // Снимок получает вызывающий код. Здесь оставляем только данные для проверки ожидания.
@@ -37,6 +39,7 @@ public:
 
 private:
     std::map<std::string, JointBoundary> deferred_;
+    std::set<std::string> awaiting_;
     Approaches approaches_;
 };
 

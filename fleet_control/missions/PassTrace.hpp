@@ -25,7 +25,7 @@ public:
     using Time = TrafficWakeup::Time;
     void configure(const std::string& missions, Writer write, Writer timing = {});
     void arm(Time now, Time due) noexcept;
-    void begin(Time now = std::chrono::steady_clock::now()) noexcept;
+    void begin(Time now = std::chrono::steady_clock::now(), TrafficWakeup::Batch batch = {}) noexcept;
     void ready(std::size_t candidates, Time now = std::chrono::steady_clock::now()) noexcept;
     void finish(std::string_view result, std::optional<std::size_t> reservations = {},
                 Time now = std::chrono::steady_clock::now()) noexcept;
@@ -75,6 +75,7 @@ private:
     // Обработчики работают в том же потоке. События пишем сразу, без очереди в памяти.
     struct Cycle {
         Time armed{}, due{}, start{};
+        TrafficWakeup::Batch batch;
         std::optional<Time> ready;
         std::size_t inputs{}, candidates{};
         bool cancelled{};

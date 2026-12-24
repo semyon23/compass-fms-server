@@ -377,6 +377,7 @@ asio::awaitable<void> MissionRunner::recover_checkpoint(std::string id, Job job,
         journal_attempts_.erase(id);
         // Локальная отмена окончательно закрыта ответами БД.
         execution_recovery::finish_checkpoint_job(checkpoint_jobs_, id, on_checkpoint_jobs_drained);
+        wake_traffic(Wake::Cause::Context);
         co_return;
     }
 
@@ -519,6 +520,7 @@ asio::awaitable<void> MissionRunner::handoff_checkpoint(std::string id, Job job,
     // No suspension between removing the corridor and enabling requests. The same
     // tracker supplies the occupied node to FixedRouteGate on its next check.
     base_manager_.handoff(id, base.robot);
+    wake_traffic(Wake::Cause::Context);
     waiting_plans_.erase(id);
     plans_.erase(id);
     uncertain_.erase(id);

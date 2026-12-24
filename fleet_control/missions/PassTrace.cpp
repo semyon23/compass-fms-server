@@ -11,6 +11,18 @@ auto micros(PassTrace::Time time) {
     return grant_us({}, time);
 }
 
+const char* trigger_name(TrafficWakeup::Cause cause) {
+    using enum TrafficWakeup::Cause;
+    switch (cause) {
+        case State: return "state";
+        case Progress: return "progress";
+        case Command: return "command";
+        case Context: return "context";
+        case Capacity: return "capacity";
+    }
+    return "unknown";
+}
+
 std::string_view check_name(BaseCheck check) {
     switch (check) {
         case BaseCheck::Mission: return "mission";
@@ -73,7 +85,8 @@ void PassTrace::arm(Time now, Time due) noexcept {
     cycle_.due = due;
 }
 
-void PassTrace::begin(Time now) noexcept {
+void PassTrace::begin(Time now, TrafficWakeup::Batch batch) noexcept {
+    cycle_.batch = batch;
     ++pass_;
     event_ = 0;
     cycle_.start = now;
@@ -86,8 +99,14 @@ void PassTrace::ready(std::size_t candidates, Time now) noexcept {
 
 void PassTrace::finish(std::string_view result, std::optional<std::size_t> reservations, Time now) noexcept {
     timed("pass", pass_, now, [&](json& row) {
-        const bool early = cycle_.due < cycle_.armed + TrafficWakeup::interval;
-        row["trigger"] = cycle_.cancelled ? "state" : (early ? "deadline" : "timer");
+        // После раннего прохода до штатной проверки может остаться меньше 200 мс.
+        const bool deadline = !cycle_.batch.periodic && cycle_.due < cycle_.armed + TrafficWakeup::interval;
+        const auto& events = cycle_.batch;
+        row["trigger"] = events.count ? trigger_name(events.first) :
+            (cycle_.cancelled ? "state" : (deadline ? "deadline" : "timer"));
+        row["changes"] = events.count;
+        row["early"] = events.early;
+        if (events.count) row["first_change_us"] = micros(events.received);
         row["armed_us"] = micros(cycle_.armed);
         row["due_us"] = micros(cycle_.due);
         row["start_us"] = micros(cycle_.start);

@@ -277,6 +277,9 @@ asio::awaitable<void> MissionRunner::send_extension(const std::string& id) {
         if (replacing && job && !job->finished() && plan != plans_.end() && plan->second.tail_write)
             co_return; // Стрим ещё не установил подтверждённую геометрию.
         base_manager_.finish_command(id);
+        // Для replace_tail сюда попадаем только после установки геометрии.
+        // Снятие команды само по себе не освобождает проезд.
+        if (!job || job->finished() || paired_move(*job)) wake_traffic(Wake::Cause::Command);
         co_return;
     }
     if (job->state != "RUNNING" || command->state() == ExtensionCommand::State::Blocked) co_return;

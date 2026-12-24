@@ -331,7 +331,7 @@ private:
     std::vector<GrantCandidate> grant_candidates(
         std::span<Mission* const> active, traffic::GrantWait::Clock::time_point tick);
     std::map<std::string, traffic::JointApproach> begin_traffic_pass(
-        std::span<Mission* const> active, traffic::PassHistory& history);
+        std::span<Mission* const> active, traffic::PassHistory& history, bool early);
     const fms::v1::RobotStatus* live_traffic_state(const std::string& robot) const;
     void recover_traffic_pass(std::span<Mission* const> active, std::int64_t now);
     TrafficPass prepare_traffic_pass(std::span<Mission* const> active, std::int64_t now,
@@ -505,7 +505,7 @@ private:
 
     void observe_extension(const fms::v1::MissionStatus& status);
 
-    void update_plan(Plan& plan, const fms::v1::MissionStatus& status,
+    bool update_plan(Plan& plan, const fms::v1::MissionStatus& status,
                      const ExtensionCommand* extension = nullptr);
 
     void on_update(const fms::dispatch::v1::MissionStatusUpdate& update);
@@ -552,6 +552,9 @@ private:
 
     void track_traffic(const Mission&, const Plan&, std::size_t step, traffic::BaseManager::History completed = {});
 
+    using Wake = traffic::TrafficWakeup;
+    bool wake_traffic(Wake::Cause cause);
+    bool paired_move(const Mission& mission) const;
     void arm_traffic_timer();
     asio::awaitable<void> traffic_loop();
 

@@ -1,0 +1,237 @@
+{
+  "id": "gpu-v10-compare20a2-B23-20261224-164742-10",
+  "order_line": 347,
+  "total_nodes": 13,
+  "records": [
+    {
+      "line": 3993,
+      "cancelled": false,
+      "connection": 2,
+      "driving": false,
+      "input": 1,
+      "node": "n049",
+      "order": "gpu-v10-compare20a2-B23-20261224-164742-10-s0",
+      "pass": 788,
+      "paused": false,
+      "robot": "amr-02",
+      "sequence": 8,
+      "steady_us": 7170025098148,
+      "type": "robot",
+      "update": 3
+    },
+    {
+      "line": 3994,
+      "cancelled": false,
+      "connection": 2,
+      "driving": false,
+      "input": 2,
+      "node": "n061",
+      "order": "gpu-v10-compare20a2-B23-20261224-164742-10-s0",
+      "pass": 788,
+      "paused": false,
+      "robot": "amr-02",
+      "sequence": 10,
+      "steady_us": 7170025198400,
+      "type": "robot",
+      "update": 3
+    },
+    {
+      "line": 3995,
+      "cancelled": false,
+      "connection": 2,
+      "driving": false,
+      "input": 3,
+      "node": "n061",
+      "order": "gpu-v10-compare20a2-B23-20261224-164742-10-s0",
+      "pass": 788,
+      "paused": false,
+      "robot": "amr-02",
+      "sequence": 10,
+      "steady_us": 7170025201282,
+      "type": "robot",
+      "update": 3
+    },
+    {
+      "line": 3996,
+      "input": 4,
+      "instance": "d41287d4-4fe3-4080-b5a0-7b0b7613deb0",
+      "pass": 788,
+      "status": {
+        "mission": "gpu-v10-compare20a2-B23-20261224-164742-10",
+        "moves": [
+          {
+            "attempt": 1,
+            "base_request": false,
+            "confirmed": 3,
+            "index": 5,
+            "node": "n061",
+            "rejected": false,
+            "released": 6,
+            "revision": 3,
+            "step": "s0",
+            "waiting": false
+          },
+          {
+            "attempt": 1,
+            "base_request": false,
+            "confirmed": 0,
+            "index": 0,
+            "node": "n061",
+            "rejected": false,
+            "released": 1,
+            "revision": 0,
+            "step": "s1",
+            "waiting": false
+          }
+        ],
+        "robot": "amr-02",
+        "state": 1,
+        "step": "s1"
+      },
+      "steady_us": 7170025201349,
+      "type": "mission"
+    },
+    {
+      "line": 4008,
+      "armed_us": 7170025058635,
+      "candidates": 6,
+      "due_us": 7170025258635,
+      "inputs": 4,
+      "pass": 788,
+      "ready_us": 7170025258911,
+      "reservations": 1,
+      "result": "complete",
+      "start_us": 7170025258706,
+      "steady_us": 7170025264632,
+      "trigger": "timer",
+      "type": "pass"
+    },
+    {
+      "line": 4016,
+      "input": 5,
+      "instance": "d41287d4-4fe3-4080-b5a0-7b0b7613deb0",
+      "pass": 789,
+      "status": {
+        "mission": "gpu-v10-compare20a2-B23-20261224-164742-10",
+        "moves": [
+          {
+            "attempt": 1,
+            "base_request": false,
+            "confirmed": 3,
+            "index": 5,
+            "node": "n061",
+            "rejected": false,
+            "released": 6,
+            "revision": 3,
+            "step": "s0",
+            "waiting": false
+          },
+          {
+            "attempt": 1,
+            "base_request": false,
+            "confirmed": 0,
+            "index": 0,
+            "node": "n061",
+            "rejected": false,
+            "released": 1,
+            "revision": 0,
+            "step": "s1",
+            "waiting": true
+          }
+        ],
+        "robot": "amr-02",
+        "state": 1,
+        "step": "s1"
+      },
+      "steady_us": 7170025338811,
+      "type": "mission"
+    },
+    {
+      "line": 4018,
+      "cancelled": false,
+      "connection": 2,
+      "driving": false,
+      "input": 6,
+      "node": "n061",
+      "order": "gpu-v10-compare20a2-B23-20261224-164742-10-s1",
+      "pass": 789,
+      "paused": false,
+      "robot": "amr-02",
+      "sequence": 0,
+      "steady_us": 7170025339531,
+      "type": "robot",
+      "update": 0
+    },
+    {
+      "line": 4019,
+      "input": 7,
+      "instance": "d41287d4-4fe3-4080-b5a0-7b0b7613deb0",
+      "pass": 789,
+      "status": {
+        "mission": "gpu-v10-compare20a2-B23-20261224-164742-10",
+        "moves": [
+          {
+            "attempt": 1,
+            "base_request": false,
+            "confirmed": 3,
+            "index": 5,
+            "node": "n061",
+            "rejected": false,
+            "released": 6,
+            "revision": 3,
+            "step": "s0",
+            "waiting": false
+          },
+          {
+            "attempt": 1,
+            "base_request": true,
+            "confirmed": 0,
+            "index": 0,
+            "node": "n061",
+            "rejected": false,
+            "released": 1,
+            "revision": 0,
+            "step": "s1",
+            "waiting": true
+          }
+        ],
+        "robot": "amr-02",
+        "state": 1,
+        "step": "s1"
+      },
+      "steady_us": 7170025399008,
+      "type": "mission"
+    },
+    {
+      "line": 4020,
+      "cancelled": false,
+      "connection": 2,
+      "driving": false,
+      "input": 8,
+      "node": "n061",
+      "order": "gpu-v10-compare20a2-B23-20261224-164742-10-s1",
+      "pass": 789,
+      "paused": false,
+      "robot": "amr-02",
+      "sequence": 0,
+      "steady_us": 7170025399407,
+      "type": "robot",
+      "update": 0
+    },
+    {
+      "line": 4030,
+      "armed_us": 7170025264684,
+      "candidates": 6,
+      "due_us": 7170025464684,
+      "inputs": 8,
+      "pass": 789,
+      "ready_us": 7170025466223,
+      "reservations": 1,
+      "result": "complete",
+      "start_us": 7170025466010,
+      "steady_us": 7170025471781,
+      "trigger": "timer",
+      "type": "pass"
+    }
+  ]
+}

@@ -156,7 +156,7 @@ void MissionRunner::track_traffic(const Mission& mission, const Plan& plan, std:
 
 // Обновляем сведения о миссиях до проверки готовности. Таймер ожидания не перезапускаем.
 traffic::PassHistory::Approaches MissionRunner::begin_traffic_pass(
-    std::span<Mission* const> active, traffic::PassHistory& history) {
+    std::span<Mission* const> active, traffic::PassHistory& history, bool early) {
     refresh_drop_documents(active);
     const auto running = [&](const std::string& id) {
         const auto* mission = missions_.find(id);
@@ -166,7 +166,9 @@ traffic::PassHistory::Approaches MissionRunner::begin_traffic_pass(
     const auto inactive = [&](const auto& entry) { return !running(entry.first); };
     std::erase_if(traffic_wait_reason_, inactive);
     std::erase_if(detour_waits_, inactive);
-    return history.begin(running);
+    return history.begin(running, early, [&](const std::string& peer) {
+        return extensions_.contains(peer);
+    });
 }
 
 const fms::v1::RobotStatus* MissionRunner::live_traffic_state(const std::string& robot) const {

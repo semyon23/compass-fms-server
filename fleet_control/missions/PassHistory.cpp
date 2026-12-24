@@ -4,12 +4,21 @@
 
 namespace traffic {
 
-PassHistory::Approaches PassHistory::begin(const std::function<bool(const std::string&)>& running) {
+PassHistory::Approaches PassHistory::begin(const Check& running, bool early, const Check& pending) {
     // Ключом служит ожидающая миссия. Завершение лидера проверяется отдельно.
     const auto inactive = [&](const auto& entry) { return !running(entry.first); };
     std::erase_if(confirmations, inactive);
     std::erase_if(deferred_, inactive);
-    return std::exchange(approaches_, {});
+    if (!early) awaiting_.clear();
+    std::erase_if(approaches_, inactive);
+    auto ready = std::exchange(approaches_, {});
+    if (early && pending) {
+        for (auto it = ready.begin(); it != ready.end();) {
+            if (pending(it->second.peer)) approaches_.insert(ready.extract(it++));
+            else ++it;
+        }
+    }
+    return ready;
 }
 
 void PassHistory::pause() {
@@ -18,6 +27,8 @@ void PassHistory::pause() {
     continuity = {};
     route_search = {};
     confirmations.clear();
+    awaiting_.clear();
+    approaches_.clear();
 }
 
 TrafficSnapshot PassHistory::start_snapshot(
@@ -29,7 +40,10 @@ TrafficSnapshot PassHistory::start_snapshot(
 }
 
 bool PassHistory::defer_once(const std::string& mission, const JointBoundary& boundary) {
-    return deferred_[mission].defer_once(boundary);
+    // Пришла новость о другом роботе. На том же рубеже всё ещё ждём
+    // нужный State, но только до ранее назначенной проверки.
+    if (deferred_[mission].defer_once(boundary)) awaiting_.insert(mission);
+    return awaiting_.contains(mission);
 }
 
 void PassHistory::expect_approach(const std::string& mission, JointApproach approach) {

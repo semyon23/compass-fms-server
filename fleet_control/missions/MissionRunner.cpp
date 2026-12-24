@@ -5,6 +5,7 @@
 #include "missions/WorkPoint.hpp"
 #include "move_tail.hpp"
 #include "missions/TrafficRound.hpp"
+#include "missions/TrafficChanges.hpp"
 #include "traffic/RoundSequence.hpp"
 #include "missions/DecisionCapture.hpp"
 #include "missions/PassHistory.hpp"
@@ -437,13 +438,15 @@ std::optional<fms1::Mission> MissionRunner::build(const Mission& mission, const 
     return result;
 }
 
-void MissionRunner::update_plan(Plan& plan, const fms1::MissionStatus& status,
+bool MissionRunner::update_plan(Plan& plan, const fms1::MissionStatus& status,
                                 const ExtensionCommand* extension) {
 
+    bool changed = plan.status_instance != mission_stream_instance_;
     plan.status_instance = mission_stream_instance_;
-    plan.step_attempts.assign(plan.progress.size(), 0);
+    plan.step_attempts.resize(plan.progress.size());
     for (size_t i = 0; i < plan.progress.size(); ++i) {
         const std::string step_id = std::format("s{}", i);
+        const auto attempt = std::exchange(plan.step_attempts[i], 0U);
 
         for (const auto& step : status.steps()) {
             if (step.node_id() != step_id || !step.has_move()) {
@@ -483,6 +486,9 @@ void MissionRunner::update_plan(Plan& plan, const fms1::MissionStatus& status,
 
             // Копируем весь прогресс, включая сброс ожидания,
             // новую revision и текст отказа обновления.
+            // Сравниваем только принятый прогресс после установки нового хвоста.
+            if (status.current_node_id() == step_id)
+                changed |= attempt != step.attempts() || traffic::TrafficChanges::progress(plan.progress[i], progress);
             plan.progress[i] = progress;
             observe_wait();
 
@@ -498,6 +504,7 @@ void MissionRunner::update_plan(Plan& plan, const fms1::MissionStatus& status,
             break;
         }
     }
+    return changed;
 }
 
 // ==================================================================== статусы
@@ -569,6 +576,7 @@ void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, s
         queue_checkpoint(mission.id);
         return;
     }
+    bool progress_changed = false;
     if (!final_version) observe_extension(status);
 
     uncertain_.erase(mission.id);
@@ -582,7 +590,8 @@ void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, s
         const auto* departure = mission.transit_yield && status.current_node_id() == "s0" && !current.progress.empty()
             ? &current.progress.front() : nullptr;
         const auto before = departure ? departure->confirmed_revision() : 0U;
-        update_plan(current, status, extension == extensions_.end() ? nullptr : &extension->second);
+        progress_changed = update_plan(current, status,
+            extension == extensions_.end() ? nullptr : &extension->second);
         // Первая подтверждённая выдача с движением. Повторы State сохраняют этот срок.
         if (departure && status.state() == fms1::MISSION_STATE_RUNNING &&
             departure->confirmed_revision() > before && departure->confirmed_revision() == departure->revision() &&
@@ -631,7 +640,16 @@ void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, s
     const json before = mission_json(mission);
     const std::string old_state = mission.state;
 
+    const auto old_step = mission.current_step;
     copy_status(mission, status);
+
+    // Изменение MoveProgress может не затронуть документ миссии.
+    if (mission.state != "RUNNING") {
+        if (mission.state != old_state) wake_traffic(Wake::Cause::Context);
+    } else if ((progress_changed || old_step != mission.current_step || mission.state != old_state) &&
+               paired_move(mission)) {
+        wake_traffic(Wake::Cause::Progress);
+    }
 
     if (mission_json(mission) == before) {
         return;   // dispatch прислал то же самое — писать нечего
@@ -655,6 +673,7 @@ void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, s
 void MissionRunner::back_to_queue(Mission& mission, const std::string& why) {
     spdlog::warn("[runner] mission {} back to the queue ({}): {}", mission.id, mission.robot_id, why);
     checkpoint_jobs_.erase(mission.id);
+    wake_traffic(Wake::Cause::Context);
     uncertain_.erase(mission.id);
     mission.state = "QUEUED";
     mission.robot_id.clear();
@@ -670,6 +689,7 @@ void MissionRunner::back_to_queue(Mission& mission, const std::string& why) {
 void MissionRunner::finish(Mission& mission, const std::string& state, std::optional<MissionError> error, const std::string& why) {
     mission.state = state;
     mission.finished_at_ms = now_ms();
+    wake_traffic(Wake::Cause::Context);
     mission.error = std::move(error);
     for (auto& step : mission.step_states) {
         if (step.state == "PENDING" || step.state == "RUNNING") {
@@ -790,6 +810,7 @@ asio::awaitable<void> MissionRunner::watch_dispatch() {
         }
         if (traffic_snapshot_) {
             traffic_snapshot_ = false;
+            wake_traffic(Wake::Cause::Context);
             ++mission_stream_epoch_;
             interrupt_base_waits();
             mission_stream_instance_.clear();
@@ -819,6 +840,7 @@ void MissionRunner::on_update(const dpv1::MissionStatusUpdate& update) {
     pass_trace_.update(update, mission_stream_instance_);
     if (update.has_snapshot()) {
         reconcile(update.snapshot());
+        wake_traffic(Wake::Cause::Context);
     } else if (update.has_status()) {
         // Миссии не из control (тесты шлют AddMission в dispatch напрямую) — не наши, пропускаем
         if (Mission* mission = missions_.find(update.status().mission_id())) {
@@ -1078,6 +1100,7 @@ asio::awaitable<void> MissionRunner::restore(std::string mission_id, Job job, st
 
     plans_[mission_id] = std::move(plan);
     waiting_plans_.erase(latest);
+    wake_traffic(Wake::Cause::Context);
 
     if (job) {
         checkpoint_jobs_.erase(mission_id);
@@ -1434,7 +1457,10 @@ void MissionRunner::configure_traffic(AvailabilityTracker& availability, AlarmEn
 
     traffic_availability_ = &availability;
     traffic_alarms_ = &alarms;
-    availability.on_traffic_epoch = [this] { invalidate_inventory(); };
+    availability.on_traffic_epoch = [this] {
+        invalidate_inventory();
+        wake_traffic(Wake::Cause::Context);
+    };
 }
 
 bool MissionRunner::recovery_move(const Mission& mission) {
@@ -1499,21 +1525,12 @@ bool MissionRunner::try_map_edit(const std::string& map) {
 }
 
 void MissionRunner::end_map_edit(const std::string& map) {
-    traffic_editing_.erase(map);
-}
-
-void MissionRunner::on_traffic_state(const fms1::RobotStatus* before, const fms1::RobotStatus& after) {
-    const auto received = std::chrono::steady_clock::now();
-    const bool wake = traffic_wakeup_.watches(after.robot_id()) &&
-        (!before || millis(after.last_state_at()) > millis(before->last_state_at()));
-    // Сохраняем прежнее условие пробуждения. Считаем только фактическую отмену.
-    const bool cancelled = wake && traffic_timer_.cancel() != 0;
-    pass_trace_.robot(after, cancelled, received);
+    if (traffic_editing_.erase(map)) wake_traffic(Wake::Cause::Context);
 }
 
 void MissionRunner::arm_traffic_timer() {
     const auto now = std::chrono::steady_clock::now();
-    const auto due = traffic_wakeup_.next(now);
+    const auto due = traffic_wakeup_.arm(now);
     traffic_timer_.expires_at(due);
     pass_trace_.arm(now, due);
 }
@@ -1532,11 +1549,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
         co_await traffic_timer_.async_wait(asio::as_tuple(asio::use_awaitable));
 
         if (stopped_) co_return;
-        pass_trace_.begin();
-        traffic_wakeup_.clear();
+        const auto now_steady = std::chrono::steady_clock::now();
+        const auto changes = traffic_wakeup_.begin(now_steady);
+        pass_trace_.begin(now_steady, changes);
         try {
             const auto active = missions_.active();
-            auto previous = begin_traffic_pass(active, history);
+            auto previous = begin_traffic_pass(active, history, changes.early);
             const auto now = now_ms();
             if (!traffic_ready()) {
                 history.pause();
@@ -1550,8 +1568,12 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             pass_trace_.ready(prepared.ordered.size());
             TrafficRound round{*this, prepared, active, now, history, previous, capture};
             const auto result = traffic::run_round(round, prepared.ordered.size());
-            const bool full = result == traffic::RoundResult::Full;
-            if (full) publish_waits(prepared.ordered);
+            const bool full = round.reservations.full();
+            if (result == traffic::RoundResult::Full) publish_waits(prepared.ordered);
+            if (full) {
+                // Лимит исчерпан реальными резервами. Продолжим с новым снимком.
+                wake_traffic(Wake::Cause::Capacity);
+            }
             pass_trace_.finish(full ? "full" : "complete", round.reservations.count());
         } catch (const std::exception& error) {
             pass_trace_.finish("fault");
