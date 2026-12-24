@@ -32,6 +32,13 @@ add_executable(fleet_control fc_main.cpp
         assignment/CandidateEvaluation.cpp
         assignment/StartForecast.cpp
         missions/MissionRunner.cpp
+        missions/TrafficRound.cpp
+        missions/GrantRequest.cpp
+        missions/GrantRoute.cpp
+        missions/RouteApproach.cpp
+        missions/GrantWindowCheck.cpp
+        missions/GrantExit.cpp
+        missions/GrantProposal.cpp
         missions/TrafficPreparation.cpp
         missions/PassageOrder.cpp
         missions/PassHistory.cpp
@@ -152,6 +159,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_traffic_snapshot.cpp
             unit_tests/test_traffic_preparation.cpp
             unit_tests/test_pass_reservations.cpp
+            unit_tests/test_traffic_round.cpp
             unit_tests/test_passage_order.cpp
             unit_tests/test_saved_passage.cpp
             missions/TurnSearch.cpp

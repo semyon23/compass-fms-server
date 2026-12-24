@@ -185,6 +185,11 @@ private:
             return {step, attempt, progress.at(step).last_node_index()};
         }
     };
+    struct TrafficRound;
+    struct GrantRequest;
+    struct GrantRoute;
+    struct GrantWindowCheck;
+    void cancel_transit(const std::string& id);
     struct PassageCheck;
     struct TurnPass;
     struct BlockedGrant;
