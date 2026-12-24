@@ -47,7 +47,7 @@
 #include "traffic/TransitYield.hpp"
 
 class AlarmEngine;
-namespace traffic { class PassHistory; }
+namespace traffic { class PassHistory; struct ExitReview; struct ExitConfirmation; }
 namespace assignment { struct StartForecast; class CandidateEvaluator; }
 
 // Исполнение миссий (M-3c): назначенную миссию — в dispatch, статусы из dispatch — в документ миссии.
@@ -191,6 +191,7 @@ private:
         }
     };
     struct PassageCheck;
+    struct TurnPass;
     struct PendingGrant;
     struct PassageRanking;
     struct GrantCandidate {
@@ -202,6 +203,14 @@ private:
         std::int64_t assigned_at;
         traffic::StepSnapshot progress_at_start{};
     };
+    traffic::GroupTurn::Next review_turn(const TurnPass&, const std::string&, traffic::GroupTurn&);
+    void record_turn(const TurnPass&, const traffic::GroupTurn&, const GrantCandidate& owner,
+                     const GrantCandidate& first);
+    bool try_turn_branch(const TurnPass&, const traffic::GroupTurn&, const GrantCandidate&, const Graph&,
+                         const traffic::GrantWindow&);
+    bool awaiting_exit(const traffic::ExitConfirmation&, const GrantCandidate&, const traffic::ExitReview&,
+                       const std::function<bool(std::uint32_t)>& can_wait,
+                       const std::function<bool(const traffic::ProtectedRoute&)>& clear_after);
     using WaitingGoals = std::multimap<std::pair<std::string_view, std::string_view>, const GrantCandidate*>;
     struct RequestIndex {
         // Адреса в waiting_goals относятся только к исходному списку заявок.

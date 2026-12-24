@@ -37,6 +37,9 @@ add_executable(fleet_control fc_main.cpp
         missions/PassHistory.cpp
         missions/PassReservations.cpp
         missions/PassageCheck.cpp
+        missions/TurnSearch.cpp
+        missions/TurnPass.cpp
+        missions/ExitReview.cpp
         missions/PassageRanking.cpp
         missions/BaseAdmission.cpp
         missions/BaseDispatch.cpp
@@ -141,6 +144,9 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_traffic_preparation.cpp
             unit_tests/test_pass_reservations.cpp
             unit_tests/test_passage_order.cpp
+            unit_tests/test_saved_passage.cpp
+            missions/TurnSearch.cpp
+            missions/ExitReview.cpp
             missions/PassageOrder.cpp
             missions/PassHistory.cpp
             missions/PassReservations.cpp

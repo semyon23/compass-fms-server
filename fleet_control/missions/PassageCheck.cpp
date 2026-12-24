@@ -2,6 +2,45 @@
 
 #include <algorithm>
 
+std::optional<traffic::TurnRoutes::Approach> MissionRunner::PassageCheck::approach(
+    const traffic::ProtectedRoute& base, const Graph& graph, const traffic::TimedDetourPlanner& timed) const {
+    const auto it = candidates.find(base.robot);
+    if (it == candidates.end() || !snapshot.healthy(base.robot)) return {};
+    const auto& c = *it->second;
+    const auto& m = *c.mission;
+    if (m.map_id != base.map || m.transit_yield || c.step_attempt != 1 ||
+        confirmations.contains(m.id) || c.plan->traffic_version != graph.version ||
+        c.plan->progress[c.step].released_nodes() != base.nodes.size()) return {};
+
+    traffic::Time eta = 0;
+    if (base.reached == base.edges.size()) {
+        if (!runner.confirmed_boundary(m, *c.plan, c.step, graph)) return {};
+    } else {
+        // Время до границы нужно только для сравнения маршрутов.
+        constexpr auto age = traffic::DetourTiming::state_interval;
+        const auto motion = runner.detour_observation(graph, base, timed.forecast, now_ms, age).progress;
+        if (!motion) return {};
+        const auto left = std::span(base.edges).subspan(base.reached);
+        const auto arrival = timed.grant_window.confirmed_approach_time(left, *motion, age);
+        if (!arrival) return {};
+        eta = *arrival;
+    }
+    return traffic::TurnRoutes::Approach{requested_path(graph, c, base), eta};
+}
+
+std::optional<traffic::TurnSearch::Input> MissionRunner::PassageCheck::search_input(
+    const traffic::GroupTurn& turn) const {
+    const auto& map = turn.route.map;
+    const auto* graph = runner.maps_.find(map);
+    const auto* timed = runner.maps_.timed_detour(map);
+    auto* router = runner.maps_.router(map);
+    if (!graph || !timed || !router || turn.route.version != graph->version) return {};
+    auto group = traffic::TurnRoutes::collect(turn, runner.traffic_routes_,
+        [&](const auto& base) { return approach(base, *graph, *timed); });
+    if (!group) return {};
+    return traffic::TurnSearch::Input{*graph, *router, std::move(*group)};
+}
+
 bool MissionRunner::PassageCheck::available(const Mission& job) const {
     return !runner.passage_order_.postponed(job.id) && !runner.extensions_.contains(job.id) &&
            !confirmations.contains(job.id) && snapshot.healthy(job.robot_id);

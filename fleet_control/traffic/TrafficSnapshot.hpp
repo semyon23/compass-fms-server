@@ -48,6 +48,8 @@ public:
     TrafficSnapshot(std::int64_t now_ms, std::vector<TrafficOccupant> fleet,
                     const Bases& bases, const ReadState& live);
 
+    // Возраст сообщения и готовность робота к движению проверяются отдельно.
+    static std::optional<std::int64_t> fresh_state_time(const fms::v1::RobotStatus&, std::int64_t now_ms);
     // При восстановлении полного снимка ещё нет. Проверка State остаётся общей.
     static std::optional<std::int64_t> usable_at(const fms::v1::RobotStatus*, std::int64_t now_ms);
     [[nodiscard]] std::optional<std::int64_t> state_time(const std::string& robot) const;

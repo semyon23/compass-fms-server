@@ -39,13 +39,20 @@ std::optional<std::string_view> StepSnapshot::index_approach(
     return {};
 }
 
-std::optional<std::int64_t> TrafficSnapshot::usable_at(const fms::v1::RobotStatus* robot, std::int64_t now_ms) {
-    if (!robot || robot->paused() || robot->safety().field_violation() ||
-        robot->safety().emergency_stop() != fms::v1::EMERGENCY_STOP_NONE) return {};
-    const auto& stamp = robot->last_state_at();
+std::optional<std::int64_t> TrafficSnapshot::fresh_state_time(
+    const fms::v1::RobotStatus& robot, std::int64_t now_ms) {
+    const auto& stamp = robot.last_state_at();
     if (stamp.seconds() == 0 && stamp.nanos() == 0) return {};
     const auto at = google::protobuf::util::TimeUtil::TimestampToMilliseconds(stamp);
     if (at > now_ms || now_ms - at > DetourTiming::state_interval) return {};
+    return at;
+}
+
+std::optional<std::int64_t> TrafficSnapshot::usable_at(const fms::v1::RobotStatus* robot, std::int64_t now_ms) {
+    if (!robot || robot->paused() || robot->safety().field_violation() ||
+        robot->safety().emergency_stop() != fms::v1::EMERGENCY_STOP_NONE) return {};
+    const auto at = fresh_state_time(*robot, now_ms);
+    if (!at) return {};
     for (const auto& error : robot->errors())
         if (error.level() == fms::v1::ERROR_LEVEL_CRITICAL ||
             error.level() == fms::v1::ERROR_LEVEL_FATAL) return {};

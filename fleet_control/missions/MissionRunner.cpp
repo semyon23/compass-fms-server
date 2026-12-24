@@ -16,7 +16,8 @@
 #include "missions/ExitConfirmation.hpp"
 #include "missions/PassHistory.hpp"
 #include "missions/PassReservations.hpp"
-#include "missions/PassageCheck.hpp"
+#include "missions/TurnPass.hpp"
+#include "missions/ExitReview.hpp"
 #include "env_config.hpp"
 #include "traffic/SideExit.hpp"
 #include "traffic/JunctionApproach.hpp"
@@ -1641,52 +1642,18 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             using Turn = traffic::GroupTurn;
             // Один бюджет поиска на все карты. Снимки живут до конца прохода.
             std::map<std::string_view, const GrantCandidate*> candidates;
-            std::map<std::string, std::pair<Routes, std::size_t>> groups;
-            std::vector<traffic::AlternativeRequest> searches;
             const auto index_candidates = [&] {
                 if (!candidates.empty()) return;
                 for (const auto& c : ordered) candidates.emplace(c.mission->robot_id, &c);
             };
             if (!turns.empty()) index_candidates();
-            for (const auto& [id, turn] : turns) {
-                if (!turn.active || !turn.order || turn.epoch != mission_stream_epoch_) continue;
-                const auto& map = turn.route.map;
-                const auto* graph = maps_.find(map);
-                const auto* timed = maps_.timed_detour(map);
-                auto* router = maps_.router(map);
-                if (!graph || !timed || !router || turn.route.version != graph->version) continue;
-                auto group = Routes::collect(turn, traffic_routes_, [&](const auto& base)
-                    -> std::optional<Routes::Approach> {
-                    const auto it = candidates.find(base.robot);
-                    if (it == candidates.end() || !snapshot.healthy(base.robot)) return {};
-                    const auto& c = *it->second;
-                    const auto& m = *c.mission;
-                    if (m.map_id != map || m.transit_yield || c.step_attempt != 1 ||
-                        history.confirmations.contains(m.id) || c.plan->traffic_version != graph->version ||
-                        c.plan->progress[c.step].released_nodes() != base.nodes.size()) return {};
-                    traffic::Time eta = 0;
-                    if (base.reached == base.edges.size()) {
-                        if (!confirmed_boundary(m, *c.plan, c.step, *graph)) return {};
-                    } else {
-                        // Сосед ещё едет. Возраст State влияет только на оценку времени.
-                        constexpr auto age = traffic::DetourTiming::state_interval;
-                        const auto motion = detour_observation(*graph, base, timed->forecast, now, age).progress;
-                        if (!motion) return {};
-                        const auto left = std::span(base.edges).subspan(base.reached);
-                        const auto arrival = timed->grant_window.confirmed_approach_time(left, *motion, age);
-                        if (!arrival) return {};
-                        eta = *arrival;
-                    }
-                    return Routes::Approach{requested_path(*graph, c, base), eta};
-                });
-                if (!group) continue;
-                const auto it = groups.try_emplace(id, std::move(*group), searches.size()).first;
-                searches.push_back(it->second.first.request(*graph, *router, traffic_routes_));
-            }
-            const auto alternatives = history.route_search.cycle(searches);
-            auto exit_budget = traffic::RouteAlternatives::limit - alternatives.expanded;
+            const PassageCheck passage_check{*this, snapshot, reservations, ordered, opposing,
+                                               history.confirmations, now, candidates};
+            const traffic::TurnSearch search(branches, traffic_routes_, history.route_search,
+                [&](const Turn& turn) { return passage_check.search_input(turn); });
+            auto exit_budget = search.remaining();
             Routes::Entries entries;
-            if (!groups.empty()) {
+            if (!search.empty()) {
                 for (const auto& [edge, p] : opposing) {
                     const auto& [map, from, to] = edge;
                     const bool future = p.mission->current_step != static_cast<int>(p.step);
@@ -1717,82 +1684,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 auto* router = maps_.router(graph.map_id);
                 return router && check(*router, std::span(occupants), std::span<const traffic::RequiredDeparture>{});
             };
-            const PassageCheck passage_check{*this, snapshot, reservations, ordered, opposing,
-                                               history.confirmations, now};
+            const TurnPass turn_pass{passage_check, search, entries, active, passages, history,
+                                     std::cref(record_grant), std::cref(with_scene)};
             const traffic::PassageOrder::Review follow_turn = [&](const std::string& id, Turn& turn) {
-                // Ищем робота в общем индексе. Смена миссии отменяет прежнюю очередь.
                 index_candidates();
-                const auto it = candidates.find(turn.route.robot);
-                if (it == candidates.end() || it->second->mission->id != id) return Turn::Next::Replan;
-                const auto& c = *it->second;
-                const auto& m = *c.mission;
-                const auto* graph = maps_.find(m.map_id);
-                const auto* planner = maps_.timed_detour(m.map_id);
-                if (!graph || !planner) return Turn::Next::Replan;
-                if (!passages) passages.emplace(traffic_passages(active));
-                const auto members = passage_check.validate(c, turn, *graph, *passages);
-                if (!members) return Turn::Next::Replan;
-                const auto* first = members->first;
-                const auto& owner = traffic_routes_.at(m.robot_id);
-                const auto lead = traffic_routes_.find(turn.leader);
-                const auto observed = lead == traffic_routes_.end() ? traffic::DetourObservation{} :
-                    detour_observation(*graph, lead->second, planner->forecast, now);
-                // Заявка, ревизия, маршрут и запись резерва относятся к одному победителю.
-                const auto submit = [&](const auto& route, const auto& shared) {
-                    const auto& winner = *first->mission;
-                    const auto decision = traffic::grant_decision(traffic::GrantKind::Extension,
-                        traffic::GrantClock::now(), first->rank.wait_ms, first->step_attempt, first->plan->grant_block.sample());
-                    if (!queue_extension(*first, route, decision, {.shared = shared})) return false;
-                    record_grant(*first);
-                    detour_waits_.erase(winner.id);
-                    // Только фактическая выдача встречному требует ожидания его State.
-                    // После подтверждения шлюз заново сравнит прямой путь и объезд.
-                    if (auto ack = Exit::opposing(turn, Exit::Clock::now(), c.plan->progress[c.step].revision(),
-                            traffic_routes_.at(winner.robot_id), extensions_.at(winner.id),
-                            first->step, first->step_attempt)) {
-                        traffic_wakeup_.watch(winner.robot_id, ack->until);
-                        history.confirmations.insert_or_assign(m.id, std::move(*ack));
-                    }
-                    spdlog::info("[traffic] group direct: {} to {} after {}", winner.id,
-                                 graph->nodes[route.nodes.back()].id, turn.key);
-                    return true;
-                };
-                const auto try_branch = [&] {
-                    const auto group = groups.find(m.id);
-                    if (group == groups.end()) return false;
-                    const auto& [routes, index] = group->second;
-                    const auto& paths = alternatives.results[index];
-                    if (paths.pending || paths.paths.empty()) return false;
-                    const auto started = traffic::GrantClock::now();
-                    std::optional<Routes::Grant> grant;
-                    if (!with_scene(*graph, planner->grant_window, m.robot_id, [&](const auto& scene) {
-                        grant = routes.select(scene, paths, entries);
-                        return grant.has_value();
-                    })) return false;
-                    const auto& path = paths.paths[grant->path];
-                    const auto decision = traffic::grant_decision(traffic::GrantKind::Detour, started,
-                        c.rank.wait_ms, c.step_attempt, c.plan->grant_block.sample());
-                    // Только штатная постановка в журнал создаёт резерв для одного робота.
-                    if (!queue_detour(c, *graph, owner, path, grant->count,
-                                      decision, grant->shared)) return false;
-                    record_grant(c);
-                    passages.reset();
-                    detour_waits_.erase(m.id);
-                    spdlog::info("[traffic] group route: {} option {} to {} after {}", m.id,
-                        grant->path + 1, graph->nodes[path.nodes[grant->count]].id, turn.key);
-                    return true;
-                };
-                const auto result = turn.advance(*graph, occupants, held, observed,
-                                                 traffic::GrantClock::now(), submit, try_branch);
-                if (result != Turn::Next::Hold) return result;
-                traffic_wakeup_.watch(turn.leader, turn.until);
-                for (const auto* p : members->waiting) {
-                    passage_order_.postpone(p->mission->id, traffic::PassageOrder::Wait::Group);
-                    p->plan->base_wait.note("queue", turn.leader);
-                    p->plan->grant_block.denied(traffic::GrantClock::now());
-                }
-                return result;
+                return review_turn(turn_pass, id, turn);
             };
+            // Сначала проверяем прежнюю очередь. Новые заявки увидят фактическую выдачу.
             passage_order_.resume(follow_turn, [&] { return reservations.full(); });
             if (reservations.full()) {
                 publish_waits(ordered);
@@ -1975,54 +1873,13 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
                 auto* detour_router = at_boundary ? maps_.router(mission->map_id) : nullptr;
                 const auto decision_tick = std::chrono::steady_clock::now();
                 if (auto it = history.confirmations.find(mission->id); it != history.confirmations.end()) {
-                    const auto& saved = it->second;
-                    const auto peer = traffic_routes_.find(saved.robot);
-                    const auto check = [&] {
-                        const auto* other = missions_.find(saved.mission);
-                        const auto found = plans_.find(saved.mission);
-                        const auto* state = live_traffic_state(saved.robot);
-                        if (!at_boundary || !other || other->state != "RUNNING" || other->robot_id != saved.robot ||
-                            other->current_step != static_cast<int>(saved.step) || peer == traffic_routes_.end() ||
-                            found == plans_.end() || found->second.status_instance != mission_stream_instance_ ||
-                            saved.step >= found->second.progress.size() || !state || !state->localized() ||
-                            !state->has_pose() || state->pose().map_id() != graph->map_id ||
-                            (!saved.extended_from && !can_wait(current.nodes.back()))) return Exit::Result::Replan;
-                        const auto sample = millis(state->last_state_at());
-                        if (!sample || *sample > now || now - *sample > traffic::DetourTiming::state_interval)
-                            return Exit::Result::Replan;
-                        const auto command = extensions_.find(saved.mission);
-                        return saved.check(decision_tick, current, progress.revision(), mission_stream_epoch_,
-                            peer->second, found->second.boundary_position(saved.step).attempt,
-                            found->second.progress[saved.step],
-                            command == extensions_.end() ? nullptr : &command->second, *state);
+                    const traffic::ExitReview review{current, graph->map_id, progress.revision(),
+                        at_boundary, mission_stream_epoch_, now, decision_tick};
+                    const auto clear_after = [&](const auto& peer) {
+                        return traffic::clear_after_exit(*graph, occupants, held, wanted, peer);
                     };
-                    auto result = check();
-                    if (result == Exit::Result::Pending &&
-                        !traffic::clear_after_exit(*graph, occupants, held, wanted, peer->second))
-                        result = Exit::Result::Replan;
-                    if (saved.extended_from) {
-                        // Сосед уже стоит в очереди. Не создаём ему новую остановку
-                        // и не продлеваем срок, даже если изменился вариант объезда.
-                        const auto prior = detour_waits_.find(mission->id);
-                        result = prior == detour_waits_.end() ? Exit::Result::Replan
-                            : saved.continue_wait(prior->second, result);
-                    }
-                    if (result == Exit::Result::Pending) {
-                        // Сосед получил резерв. Не запускаем замену хвоста до State.
-                        plan.base_wait.note("peer_state", saved.robot);
-                        traffic_wakeup_.watch(saved.robot, saved.until);
-                        plan.grant_block.denied(traffic::GrantClock::now());
-                        continue;
-                    }
-                    // При выдаче встречному оставляем всю очередь и исходный срок.
-                    // Саму смену владельца проверит шлюз по его State и реальной base.
-                    if (!saved.queued_exit && !saved.extended_from &&
-                        (result == Exit::Result::Confirmed || result == Exit::Result::Expired))
-                        detour_waits_.insert_or_assign(mission->id, saved.handoff(peer->second, result));
-                    spdlog::info("[traffic] exit before detour: {} for {} revision {} {}",
-                        saved.mission, mission->id, saved.exit_revision,
-                        result == Exit::Result::Confirmed ? "confirmed" :
-                        result == Exit::Result::Expired ? "expired" : "replan");
+                    // Ответ на команду разрешает только повторную проверку пути.
+                    if (awaiting_exit(it->second, candidate, review, can_wait, clear_after)) continue;
                     history.confirmations.erase(it);
                 }
                 const auto waiting = detour_waits_.find(mission->id);
