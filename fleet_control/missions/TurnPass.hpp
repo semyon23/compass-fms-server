@@ -14,4 +14,8 @@ struct MissionRunner::TurnPass {
     std::function<void(const GrantCandidate&)> record;
     using Evaluate = std::function<bool(const traffic::RouteScene&)>;
     std::function<bool(const Graph&, const traffic::GrantWindow&, const std::string&, const Evaluate&)> with_scene;
+
+    std::optional<traffic::MoveRevision> revision_of(const GrantCandidate&) const;
+    bool follow_stop(const GrantCandidate&, const Graph&, std::uint32_t from,
+                     std::uint32_t at, std::uint32_t to) const;
 };

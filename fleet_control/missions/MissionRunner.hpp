@@ -197,6 +197,7 @@ private:
     struct Crossing;
     struct PendingGrant;
     struct PassageRanking;
+    struct PassageQueue;
     struct GrantCandidate {
         Mission* mission;
         Plan* plan;

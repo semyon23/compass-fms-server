@@ -1,3 +1,4 @@
+#include "traffic/GrantQueue.hpp"
 #include "missions/PassReservations.hpp"
 #include "traffic/BaseBoundary.hpp"
 #include "traffic/FirstPassage.hpp"
@@ -114,7 +115,7 @@ std::size_t approach_limit(const StoppedPassage& s, const StoppedPassage& leader
 }
 
 TEST_CASE("B19 computes the departure order before reserving the first base",
-          "[traffic-pass][decision-replay][base-boundary]") {
+          "[traffic-pass][decision-replay][base-boundary][grant-queue]") {
     Sample sample("B19");
     const auto snapshot = sample.snapshot();
     PassReservations work(snapshot);
@@ -217,6 +218,10 @@ TEST_CASE("B19 computes the departure order before reserving the first base",
     sample.check_order(before, frame.at("reserved"));
     // №2 не может занять n081 после установки резерва №1.
     const auto& second = work.base("amr-06");
+    const grant_queue::Review ordinary{};
+    CHECK(ordinary.select(work.count() != 0, {}, work.changes_since(0), wanted.at(2)) == grant_queue::Check::Route);
+    const grant_queue::Review ordered{.order_sensitive = true};
+    CHECK(ordered.select(work.count() != 0, {}, work.changes_since(0), wanted.at(2)) == grant_queue::Check::Replan);
     const auto blocked = FixedRouteGate{}.check(sample.graph, snapshot.occupants(), work.held(), wanted.at(2));
     CHECK_FALSE(blocked.granted);
     CHECK(blocked.blocking_robot == before.robot);
@@ -300,7 +305,7 @@ TEST_CASE("A selects the exit independently of missing peer wait times", "[traff
     CHECK(a.approach(first) == 2);
 }
 
-TEST_CASE("A checks the approach against the actual earlier reservation", "[traffic-pass][decision-replay][first-passage]") {
+TEST_CASE("A checks the approach against the actual earlier reservation", "[traffic-pass][decision-replay][first-passage][grant-queue]") {
     Approach a;
     const auto& graph = a.sample.graph;
     auto& manager = a.sample.manager;
@@ -399,6 +404,8 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
     auto next = BaseGrant::detour(mission, 1, state, graph, current, a.detour, count);
     REQUIRE(next);
     trace.ranked(mission, next->route, after, 0, work.count());
+    const grant_queue::Review review{.dependent = !after.empty()};
+    REQUIRE(review.select(work.count() != 0, {}, work.changes_since(0), next->route) == grant_queue::Check::Approach);
     const bool clear = FixedRouteGate{}.detour_approach_clear(graph, initial.occupants(),
         work.held(), current, a.detour, count, [&](auto node) { return a.can_wait(node); });
     trace.approach(mission, after, work.held(), clear);
