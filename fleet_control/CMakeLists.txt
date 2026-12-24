@@ -39,6 +39,8 @@ add_executable(fleet_control fc_main.cpp
         missions/PassageCheck.cpp
         missions/TurnSearch.cpp
         missions/TurnPass.cpp
+        missions/FirstGrant.cpp
+        missions/Crossing.cpp
         missions/ExitReview.cpp
         missions/PassageRanking.cpp
         missions/BaseAdmission.cpp
@@ -80,6 +82,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/RouteReview.cpp
         traffic/TrafficDecision.cpp
         traffic/BaseBoundary.cpp
+        traffic/FirstPassage.cpp
         traffic/TurnRoutes.cpp
         traffic/PointPassage.cpp
         traffic/ParkingExit.cpp
@@ -201,6 +204,7 @@ if(FMS_BUILD_TESTS)
             traffic/RouteReview.cpp
             traffic/TrafficDecision.cpp
             traffic/BaseBoundary.cpp
+            traffic/FirstPassage.cpp
             traffic/TurnRoutes.cpp
             traffic/PointPassage.cpp
             traffic/Deadlock.cpp

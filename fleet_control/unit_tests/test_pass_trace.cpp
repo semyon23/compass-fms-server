@@ -1,5 +1,6 @@
 #include "missions/PassReservations.hpp"
 #include "traffic/BaseBoundary.hpp"
+#include "traffic/FirstPassage.hpp"
 #include "ReplayScene.hpp"
 #include "missions/PassTrace.hpp"
 #include "traffic/GroupPassage.hpp"
@@ -107,9 +108,9 @@ struct Group {
 };
 
 std::size_t approach_limit(const StoppedPassage& s, const StoppedPassage& leader, std::size_t end) {
-    const auto at = std::ranges::find_first_of(s.nodes, leader.nodes.first(end + 1));
-    REQUIRE(at != s.nodes.end());
-    return at == s.nodes.begin() ? 0 : std::size_t(at - s.nodes.begin() - 1);
+    const auto limit = passage::approach_limit(s.nodes, leader.nodes.first(end + 1));
+    REQUIRE(limit);
+    return *limit;
 }
 
 TEST_CASE("B19 computes the departure order before reserving the first base",
@@ -299,7 +300,7 @@ TEST_CASE("A selects the exit independently of missing peer wait times", "[traff
     CHECK(a.approach(first) == 2);
 }
 
-TEST_CASE("A checks the approach against the actual earlier reservation", "[traffic-pass][decision-replay]") {
+TEST_CASE("A checks the approach against the actual earlier reservation", "[traffic-pass][decision-replay][first-passage]") {
     Approach a;
     const auto& graph = a.sample.graph;
     auto& manager = a.sample.manager;
@@ -331,6 +332,11 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
 
     const auto initial = a.sample.snapshot();
     PassReservations work(initial);
+    // Выбор берём из расчёта группы. Номер победителя не подставляем.
+    const passage::Group options{.peer = first.member != 0, .detour_exit = first.member == 0,
+                                  .merge_ready = false};
+    const auto lead = options.select(PassReservations::limit - work.count());
+    REQUIRE(lead == passage::Lead::Peer);
     auto grant = BaseGrant::extend(after, 1, p, a.group.prefix(initial, first.member, offered));
     const auto proposal = grant.route;
     const bool applied = trace.attempt(grant, manager, [&] {
@@ -342,7 +348,11 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
     CHECK(events[0].at("route") == json(proposal));
     CHECK(events[0].at("before") == json(leader));
     REQUIRE(applied == (attempt == 0));
+    const auto reply = applied ? passage::Reply::Reserved : passage::Reply::Refused;
+    const auto follow = passage::after_group(lead, reply, count != 0);
     if (!applied) {
+        // Отказ не даёт разрешения. Зависимого подъезда в этом случае нет.
+        CHECK(follow == passage::Next::Compare);
         CHECK(events[1].at("type") == "refused");
         CHECK_FALSE(events[1].contains("revision"));
         CHECK(events[1].at("held") == json(leader));
@@ -353,6 +363,7 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
         return;
     }
     REQUIRE(events[1].at("type") == "reserved");
+    REQUIRE(follow == passage::Next::CheckApproach);
     REQUIRE(events[1].at("held") == a.expected.at("between"));
     CHECK(events[1].at("revision") == 1);
     REQUIRE(a.snapshot.base(leader.robot) == leader);
@@ -431,6 +442,69 @@ TEST_CASE("A checks the approach against the actual earlier reservation", "[traf
         }));
     }
     CHECK(manager.commands().at(after).state() == ExtensionCommand::State::DispatchPending);
+}
+
+TEST_CASE("First passage keeps the last slot for a single grant", "[first-passage]") {
+    using namespace traffic::passage;
+    const passage::Group merge{.peer=false, .detour_exit=true, .merge_ready=true};
+    CHECK(merge.select(2) == Lead::Merge);
+    CHECK(merge.select(1) == Lead::Detour);
+    CHECK(merge.select(0) == Lead::Ordinary);
+    CHECK(after_group(Lead::Merge, Reply::Reserved, true) == Next::CheckMerge);
+    CHECK(after_group(Lead::Merge, Reply::Refused, true) == Next::Finished);
+    CHECK(after_group(Lead::Detour, Reply::Refused, true) == Next::Finished);
+    CHECK(after_group(Lead::Peer, Reply::Reserved, false) == Next::Finished);
+    CHECK(after_group(Lead::Peer, Reply::Deferred, true) == Next::Finished);
+    CHECK(after_group(Lead::Ordinary, Reply::Refused, false) == Next::Compare);
+    CHECK(passage::Group{true, false, false}.select(1) == Lead::Peer);
+    CHECK(passage::Group{false, false, true}.select(2) == Lead::Ordinary);
+}
+
+TEST_CASE("Only the accepted intersection order permits a following merge", "[first-passage]") {
+    using passage::Reply;
+    for (bool merge : {false,true}) {
+        CHECK_FALSE(passage::yields_to(Reply::Refused, merge));
+        CHECK(passage::yields_to(Reply::Reserved, merge));
+        CHECK(passage::yields_to(Reply::Deferred, merge) == !merge);
+    }
+    const auto end = GrantWindow::intersection_lookahead;
+    CHECK(passage::scan_edges(end, false) == end);
+    CHECK(passage::scan_edges(end + 1, false) == 0);
+    CHECK(passage::scan_edges(end + 1, true) == end);
+}
+
+TEST_CASE("A distinguishes no crossing from waiting at the current base", "[first-passage]") {
+    Approach a;
+    const auto& path = a.group.stops.front().nodes;
+    const auto exit = a.choose();
+    const auto leader = a.group.stops.at(exit.member).nodes.first(exit.edges + 1);
+    const auto cap = passage::approach_limit(path, leader);
+    REQUIRE(cap);
+    CHECK(*cap == a.expected.at("gate"));
+    CHECK_FALSE(passage::approach_limit(path.first(*cap + 1), leader));
+    CHECK(passage::approach_limit(path.subspan(*cap), leader) == 0);
+    CHECK(passage::approach_limit(path.subspan(*cap + 1), leader) == 0);
+}
+
+TEST_CASE("A checks the waiting point and the opposing edge before a merge", "[first-passage]") {
+    Approach a;
+    const auto path = a.group.stops.front().nodes;
+    const auto& window = a.sample.window;
+    const auto yes = [](auto) { return true; };
+    const auto no = [](auto) { return false; };
+    passage::Approach approach{window, path.first(1), path, path.size()-1, no, yes, yes, yes};
+    CHECK_FALSE(approach.stop_before(0, false));
+    CHECK_FALSE(approach.stop_before(path.size(), true));
+    CHECK(approach.stop_before(1, false) == 0);
+    approach.can_stop = no;
+    CHECK_FALSE(approach.stop_before(2, false));
+    approach.can_stop = [](auto i) { return i == 0; };
+    CHECK(approach.stop_before(2, false) == 0);
+    CHECK(approach.stop_before(2, true) == 1);
+    approach.opposing = [](auto i) { return i == 0; };
+    CHECK(approach.stop_before(2, true) == 0);
+    approach.can_stage = no;
+    CHECK_FALSE(approach.stop_before(2, true));
 }
 
 TEST_CASE("Trace selection, failures and pass numbering cannot control admission", "[traffic-pass]") {

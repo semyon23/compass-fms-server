@@ -32,6 +32,7 @@
 #include "services/Services.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "traffic/FixedRouteGate.hpp"
+#include "traffic/FirstPassage.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "traffic/AssignmentTraffic.hpp"
 #include "traffic/GrantWait.hpp"
@@ -192,6 +193,8 @@ private:
     };
     struct PassageCheck;
     struct TurnPass;
+    struct FirstGrant;
+    struct Crossing;
     struct PendingGrant;
     struct PassageRanking;
     struct GrantCandidate {
@@ -245,7 +248,9 @@ private:
     };
     struct IntersectionDecision {
         traffic::IntersectionOrder order;
-        bool queued; // Для известного следующего шага выбираем порядок до выдачи команды.
+        // Следующий шаг может быть известен до подтверждения. Тогда выбираем только порядок.
+        std::optional<traffic::ProtectedRoute> route;
+        traffic::GrantTime started;
     };
     // Следующая миссия робота
     struct Next {
@@ -382,6 +387,25 @@ private:
         std::optional<traffic::DepartureOrder> order{};
         bool retained_order = false;
     };
+    struct GroupResult {
+        bool finished = false;
+        std::string_view approach_after{};
+    };
+    struct Yield {
+        std::size_t stop;
+        std::size_t junction;
+        bool following_merge;
+    };
+    std::optional<GroupPassage> choose_group(const FirstGrant&, const traffic::GateResult* detour = nullptr);
+    traffic::passage::Lead select_lead(const TurnPass&, const GroupPassage&, bool detour_exit) const;
+    GroupResult apply_group(const FirstGrant&, GroupPassage&, const routing::Route* detour,
+                            std::size_t edges, traffic::GrantWindow::PassageEdges shared, bool group_exit);
+    void grant_merge_approach(const FirstGrant&, const routing::Route&, const GroupPassage::MergeGrant&);
+    std::optional<Yield> check_crossings(const Crossing&);
+    const GrantCandidate* crossing_peer(const Crossing&, std::size_t junction, bool following_merge) const;
+    std::optional<Yield> try_crossing(const Crossing&, std::size_t junction);
+    std::optional<Yield> apply_crossing(const Crossing&, const GrantCandidate&, const IntersectionProposal&,
+                                        IntersectionDecision);
     std::optional<GroupPassage> opposing_group(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
         const OpposingRequests& opposing, const traffic::TrafficPassages& passages,
@@ -397,13 +421,19 @@ private:
     bool clears_before_next_step(const Graph& graph, const traffic::TimedDetourPlanner& planner,
                                  const GrantCandidate& peer, std::span<const std::uint32_t> edges,
                                  std::int64_t now) const;
-    std::optional<IntersectionDecision> admit_intersection_first(
-        const Graph& graph, const traffic::TimedDetourPlanner& planner,
-        const GrantCandidate& first, const GrantCandidate& peer,
-        const IntersectionProposal& proposal, const traffic::TrafficPassages& passages,
-        const OpposingRequests& opposing,
-        const WaitingGoals& waiting_goals, std::span<const traffic::TrafficOccupant> occupants,
-        std::span<const traffic::ProtectedRoute> held, std::int64_t now);
+    struct Arrival {
+        std::size_t issued;
+        traffic::Time to_boundary;
+        bool defer;
+    };
+    std::optional<traffic::Time> stopped_approach_time(const Graph&, const GrantCandidate&,
+        const traffic::ProtectedRoute&, std::size_t current_step, std::int64_t now) const;
+    std::optional<Arrival> intersection_arrival(const Crossing&, const GrantCandidate&, bool following_merge,
+                                                std::int64_t now) const;
+    std::optional<traffic::ProtectedRoute> intersection_exit(const Crossing&, const GrantCandidate&,
+        const IntersectionProposal&, const traffic::IntersectionApproach&, std::size_t issued, std::size_t stop);
+    std::optional<IntersectionDecision> propose_intersection_first(
+        const Crossing&, const GrantCandidate&, const IntersectionProposal&, std::int64_t now);
     std::optional<std::vector<traffic::IntersectionDependency>> intersection_dependencies(
         const Graph& graph, const traffic::GrantWindow& window,
         const GrantCandidate& first, const GrantCandidate& peer,
