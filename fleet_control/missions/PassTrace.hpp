@@ -3,11 +3,12 @@
 #include "missions/BaseManager.hpp"
 #include "missions/TrafficWakeup.hpp"
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string_view>
 
-namespace traffic { struct StoppedPassage; struct PassageExit; struct DepartureComparison; }
+namespace traffic { struct StoppedPassage; struct PassageExit; struct DepartureComparison; struct RenewalCheck; }
 
 namespace traffic::replay {
 
@@ -59,6 +60,8 @@ public:
             disable();
         }
     }
+    void renewal(const std::string& mission, const ProtectedRoute& base, std::uint32_t revision,
+                 std::string_view anchor, std::string_view proposed, const RenewalCheck& result) noexcept;
     void ranked(const std::string& mission, const ProtectedRoute& route, std::string_view after,
                 std::size_t checked, std::size_t current) noexcept;
     void approach(const std::string& mission, std::string_view after,
@@ -82,6 +85,7 @@ private:
     } cycle_;
 
     std::set<std::string> missions_;
+    std::map<std::string, std::string> last_renewal_;
     Writer write_, timing_;
     std::uint64_t pass_ = 0, event_ = 0;
 };

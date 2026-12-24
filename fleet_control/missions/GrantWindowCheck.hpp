@@ -40,6 +40,7 @@ struct MissionRunner::GrantWindowCheck {
     bool rolling_junction = false;
     std::optional<std::size_t> first_denied_stop;
     bool following_allowed = false;
+    bool leader_renewal = false;
     bool common_approach = false;
     bool hold_branch = false;
     bool hold_for_review = false;
@@ -69,6 +70,7 @@ private:
     bool apply_order();
     void report_no_stop();
     bool defer_detour();
+    bool check_renewal();
     bool limit_approach();
     bool crossing_clear(bool linked_direct);
     void submit(bool ready);

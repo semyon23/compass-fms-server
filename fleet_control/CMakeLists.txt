@@ -184,6 +184,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_route_continuation.cpp
             unit_tests/test_traffic_decision.cpp
             unit_tests/test_base_boundary.cpp
+            unit_tests/test_rolling_renewal.cpp
             unit_tests/test_move_observation.cpp
             unit_tests/test_deadlock.cpp
             unit_tests/test_wait_resolution.cpp

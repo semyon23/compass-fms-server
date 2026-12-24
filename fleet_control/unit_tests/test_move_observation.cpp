@@ -109,6 +109,30 @@ TEST_CASE("Only aligned streams confirm a stop for a new tail", "[move-observati
     CHECK_FALSE(m.read().revision(12,0));
 }
 
+TEST_CASE("Ordinary State allows early review only on a confirmed moving base", "[move-observation][rolling-renewal]") {
+    Move m;
+    const TimedDetourPlanner planner(m.graph, 1.);
+    // В B24 прошло больше двух секунд после State. Прогноз уже устарел.
+    const auto review = [&]{ return m.read(3'300).renewal(planner); };
+    REQUIRE(review());
+    CHECK(review()->uncontested);
+    SECTION("Pause") { m.state.set_paused(true); }
+    SECTION("Stopped") { m.state.set_driving(false); }
+    SECTION("No communication") { m.state.set_connection(fms1::CONNECTION_STATE_OFFLINE); }
+    SECTION("No confirmation") { m.progress.set_revision(2); }
+    SECTION("Rejected") { m.progress.set_update_rejected("blocked"); }
+    SECTION("Different map") { ++m.graph.version; }
+    SECTION("Unknown order") { m.state.mutable_observed_order()->set_order_id("different-s0"); }
+    SECTION("Expired State") { CHECK_FALSE(m.read(30'001).renewal(planner)); return; }
+    SECTION("Explicit request keeps the normal path") {
+        m.progress.set_base_requested(true);
+        REQUIRE(review());
+        CHECK_FALSE(review()->uncontested);
+        return;
+    }
+    CHECK_FALSE(review());
+}
+
 TEST_CASE("The outgoing command takes the next revision of the confirmed step", "[move-observation]") {
     Move m;
     const auto request = ExtensionCommand::prepare(m.mission,0,m.progress,3);

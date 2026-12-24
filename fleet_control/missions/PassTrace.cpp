@@ -2,6 +2,7 @@
 #include "traffic/DecisionRecord.hpp"
 #include "traffic/DepartureComparison.hpp"
 #include "traffic/GroupPassage.hpp"
+#include "traffic/RollingRenewal.hpp"
 #include <sstream>
 
 namespace traffic::replay {
@@ -60,6 +61,7 @@ json status_row(const fms::v1::MissionStatus& status) {
 
 void PassTrace::configure(const std::string& missions, Writer write, Writer timing) {
     missions_.clear();
+    last_renewal_.clear();
     std::istringstream input(missions);
     for (std::string id; std::getline(input, id, ',');)
         if (!id.empty()) missions_.insert(std::move(id));
@@ -191,6 +193,25 @@ void PassTrace::outcome(const Key& key, const BaseManager& bases, bool accepted,
         if (accepted) row["revision"] = bases.commands().at(key.mission).request().revision();
         else row["reason"] = check_name(refusal);
     });
+}
+
+void PassTrace::renewal(const std::string& mission, const ProtectedRoute& base, std::uint32_t revision,
+                        std::string_view anchor, std::string_view proposed, const RenewalCheck& result) noexcept {
+    if (!selected(mission)) return;
+    try {
+        // Пишем смену решения. Фактический результат выдачи записывает outcome().
+        const json fields{{"key", base.key}, {"robot", base.robot}, {"map", base.map}, {"version", base.version},
+            {"revision", revision}, {"held_end", anchor}, {"proposed", proposed},
+            {"advance", result.action != RenewalCheck::Action::Hold}, {"reason", result.reason},
+            {"resource", result.resource}, {"owner", result.owner}, {"detail", result.detail}};
+        auto& previous = last_renewal_[mission];
+        auto signature = fields.dump();
+        if (previous == signature) return;
+        previous = std::move(signature);
+        emit(mission, "renewal", [&](json& row) { row.update(fields); });
+    } catch (...) {
+        disable();
+    }
 }
 
 void PassTrace::ranked(const std::string& mission, const ProtectedRoute& route, std::string_view after,

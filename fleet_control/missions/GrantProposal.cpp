@@ -1,5 +1,6 @@
 #include "missions/GrantWindowCheck.hpp"
 #include "traffic/GroupPassage.hpp"
+#include "traffic/RollingRenewal.hpp"
 #include <format>
 #include <spdlog/spdlog.h>
 
@@ -72,11 +73,25 @@ bool MissionRunner::GrantWindowCheck::defer_detour() {
     return false;
 }
 
+bool MissionRunner::GrantWindowCheck::check_renewal() {
+    if (at_entry || !job.needs_uncontested_path) return true;
+    if (!pass.passages) pass.passages.emplace(runner.traffic_passages(pass.active));
+    const bool independent = reviewed.independent && !group && !detour && !common_approach &&
+        !before_conflict && !rolling_junction && !shared.any() && !job.mission->transit_yield &&
+        job.mission->yield_from.empty() && reviewed.movement.action == GrantRoute::Action::Extend &&
+        !pass.branches.in_group(job.current);
+    const traffic::RollingRenewal renewal{issued, next_nodes, grant_edges, clear, independent,
+                                          reviewed.allowed.blocking_robot};
+    const auto result = renewal.check(*job.graph, window, *pass.passages, job.mission->robot_id,
+        [&] { return job.same_direction(next_nodes, 1); });
+    runner.pass_trace_.renewal(job.mission->id, job.current, job.progress.revision(),
+        job.graph->nodes[issued.back()].id, job.graph->nodes[next_nodes[grant_edges]].id, result);
+    leader_renewal = result.action == traffic::RenewalCheck::Action::Forward;
+    return result.action != traffic::RenewalCheck::Action::Hold;
+}
+
 bool MissionRunner::GrantWindowCheck::limit_approach() {
-    // Для инициативного продления проверяем границу и все узлы новой выдачи.
-    // При чужой заявке этот проезд остаётся за обычной очередью.
-    if (!at_entry && job.needs_uncontested_path &&
-        !std::ranges::all_of(next_nodes.first(grant_edges + 1), job.can_wait)) return false;
+    if (!check_renewal()) return false;
 
     // Сравнение может только сократить штатную выдачу. Встречный
     // проезд, согласованный выезд группы и объезд сохраняют свои правила.
@@ -161,7 +176,7 @@ void MissionRunner::GrantWindowCheck::enqueue(bool ready, bool agreed, bool sele
         job.planning_started, job.candidate.rank.wait_ms, job.candidate.step_attempt, job.plan.grant_block.sample());
     std::optional<std::uint32_t> following_exit;
     // После чужой выдачи повторно проверим также ребро за остановкой.
-    if (common_approach || (reviewed.allowed.first_approach && following_allowed &&
+    if (leader_renewal || common_approach || (reviewed.allowed.first_approach && following_allowed &&
         grant_edges < next_edges.size() && !job.can_wait(next_nodes[grant_edges]))) {
         following_exit = next_edges[grant_edges];
     }

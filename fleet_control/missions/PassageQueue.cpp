@@ -1,6 +1,7 @@
 #include "missions/PassageQueue.hpp"
 
 #include "fleet/Availability.hpp"
+#include "traffic/RollingRenewal.hpp"
 #include "traffic/StepIntent.hpp"
 
 #include <spdlog/spdlog.h>
@@ -203,12 +204,25 @@ bool MissionRunner::PassageQueue::clear(std::size_t i, const Graph& graph, queue
         return ok;
     }
     if (check != queue::Check::Route) return false;
-    const auto free = [&](const auto& path) {
-        return runner.traffic_gate_.check(graph, occupants, held, path).granted;
-    };
     const auto stop = route.nodes.back();
+    const auto refused = [&](const traffic::RenewalCheck& result) {
+        // На ходу резерв мог измениться между выбором границы и очередью выдачи.
+        if (!proposal.following_approach_exit || !runner.pass_trace_.selected(mission.id)) return;
+        const auto& base = runner.traffic_routes_.at(mission.robot_id);
+        if (base.reached == base.edges.size()) return;
+        runner.pass_trace_.renewal(mission.id, base, candidate.plan->progress[candidate.step].revision(),
+            graph.nodes[base.nodes.back()].id, graph.nodes[stop].id, result);
+    };
+    const auto free = [&](const auto& path) {
+        const auto result = runner.traffic_gate_.check(graph, occupants, held, path);
+        if (!result.granted) refused({traffic::RenewalCheck::Action::Hold, "recheck_route", {},
+                                     result.blocking_robot, result.reason});
+        return result.granted;
+    };
     const auto safe = [&](auto next) {
-        return pass.follow_stop(candidate, graph, route.nodes[route.nodes.size() - 2], stop, next);
+        const bool ok = pass.follow_stop(candidate, graph, route.nodes[route.nodes.size() - 2], stop, next);
+        if (!ok) refused({traffic::RenewalCheck::Action::Hold, "recheck_stop", graph.nodes[stop].id});
+        return ok;
     };
     if (const auto exit = proposal.following_approach_exit) {
         if (!queue::exit_clear(graph, route, *exit, free, safe)) return false;
