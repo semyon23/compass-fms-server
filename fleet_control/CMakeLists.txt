@@ -36,6 +36,7 @@ add_executable(fleet_control fc_main.cpp
         missions/TrafficRound.cpp
         missions/GrantRequest.cpp
         missions/GrantRoute.cpp
+        missions/FollowingDecision.cpp
         missions/RouteApproach.cpp
         missions/GrantWindowCheck.cpp
         missions/GrantExit.cpp
@@ -83,6 +84,9 @@ add_executable(fleet_control fc_main.cpp
         missions/PassTrace.cpp
         missions/TrafficChanges.cpp
         missions/BaseTracking.cpp
+        missions/FollowingQueue.cpp
+        missions/FollowingReview.cpp
+        missions/FollowingRelease.cpp
         missions/MoveObservation.cpp
         traffic/FixedRouteGate.cpp
         traffic/TrafficSnapshot.cpp
@@ -184,6 +188,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_route_continuation.cpp
             unit_tests/test_traffic_decision.cpp
             unit_tests/test_base_boundary.cpp
+            unit_tests/test_following_queue.cpp
             unit_tests/test_rolling_renewal.cpp
             unit_tests/test_move_observation.cpp
             unit_tests/test_deadlock.cpp
@@ -217,6 +222,9 @@ if(FMS_BUILD_TESTS)
             missions/PassTrace.cpp
             missions/TrafficChanges.cpp
             missions/BaseTracking.cpp
+            missions/FollowingQueue.cpp
+            missions/FollowingReview.cpp
+            missions/FollowingRelease.cpp
             missions/MoveObservation.cpp
             traffic/FixedRouteGate.cpp
             traffic/TrafficSnapshot.cpp

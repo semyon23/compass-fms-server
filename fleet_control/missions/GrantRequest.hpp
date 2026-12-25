@@ -1,6 +1,7 @@
 #pragma once
 
 #include "missions/TrafficRound.hpp"
+#include "missions/FollowingQueue.hpp"
 
 // Входные данные одного робота. current остаётся прежней до выдачи.
 // wanted можно менять только после последнего разрешённого узла.
@@ -49,11 +50,14 @@ struct MissionRunner::GrantRequest {
     void run();
     bool same_direction(std::span<const std::uint32_t> path, std::size_t index) const;
     traffic::DetourTiming forecast() const;
+    const std::vector<traffic::FollowingQueue::Link>& following() const;
 
 private:
     const traffic::LinkedTurn* linked_turn() const;
     void submit_transit();
     void begin_capture() const;
+    // Один снимок на расчёт заявки. Журнал и выбор пути видят одну очередь.
+    mutable std::optional<std::vector<traffic::FollowingQueue::Link>> following_;
     bool stop_available(std::uint32_t node) const;
     bool waiting_for_exit();
     std::optional<traffic::OpposingQueue> opposing_queue() const;

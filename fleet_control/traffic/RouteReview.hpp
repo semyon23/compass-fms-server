@@ -22,6 +22,11 @@ public:
     [[nodiscard]] std::optional<Clock::time_point> deadline() const {
         return wait_ ? std::optional(wait_->until) : std::nullopt;
     }
+    [[nodiscard]] std::optional<Clock::time_point> deadline_for(const ProtectedRoute& path) const {
+        if (!wait_ || wait_->key != path.key || wait_->version != path.version ||
+            path.reached > wait_->fork) return {};
+        return wait_->until;
+    }
 private:
     ShortcutSearch search_;
     struct Wait {

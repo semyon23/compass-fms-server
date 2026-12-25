@@ -58,6 +58,11 @@ bool TrafficChanges::progress(const fms::v1::MoveProgress& a, const fms::v1::Mov
 }
 
 bool TrafficChanges::Step::matches(const RobotStatus& s, std::string_view source, std::int64_t now) const {
+    return same_order(s, source, now) && s.last_node_id() == move.last_node_id() &&
+           s.observed_order().node_sequence() == 2ULL * move.last_node_index();
+}
+
+bool TrafficChanges::Step::same_order(const RobotStatus& s, std::string_view source, std::int64_t now) const {
     if (sending || instance.empty() || source != instance || !attempt || mission.empty() || robot.empty() ||
         robot != s.robot_id() || mission != s.mission_id() || !s.has_observed_order() ||
         blocked(s) || !TrafficSnapshot::fresh_state_time(s, now) || !move.update_rejected().empty() ||
@@ -70,8 +75,7 @@ bool TrafficChanges::Step::matches(const RobotStatus& s, std::string_view source
         move.released_nodes() < move.total_nodes() && (!move.waiting_for_release() || s.driving()))
         return false;
     const auto& order = s.observed_order();
-    if (order.idle() || order.update_id() != move.confirmed_revision() ||
-        order.node_sequence() != 2ULL * move.last_node_index() || s.last_node_id() != move.last_node_id())
+    if (order.idle() || order.update_id() != move.confirmed_revision())
         return false;
     // Одинаковый узел у двух шагов ещё не означает приём нового заказа.
     auto expected = std::string(mission) + "-s" + std::to_string(index);

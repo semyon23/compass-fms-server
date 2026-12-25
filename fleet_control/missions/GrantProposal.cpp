@@ -42,6 +42,9 @@ void MissionRunner::GrantWindowCheck::report_no_stop() {
 
 bool MissionRunner::GrantWindowCheck::defer_detour() {
 
+    // Повторная проверка не должна открыть новый срок на той же границе.
+    if (detour && job.plan.following_review.expired(job.wanted, job.decision_tick)) return false;
+
     // Лидер уже получил резерв. Проверяем, куда теперь ведёт объезд уступающего.
     if (detour && job.at_boundary && !job.mission->transit_yield && job.mission->yield_from.empty() &&
         !reviewed.allowed.shorter_tail && (!group || !group->first)) {
@@ -190,7 +193,9 @@ void MissionRunner::GrantWindowCheck::enqueue(bool ready, bool agreed, bool sele
                        grant_edges < next_edges.size() ? std::optional{next_nodes[grant_edges + 1]} : std::nullopt,
                        following_exit, reviewed.grants_when_checked,
                        group_exit && grant_edges > traffic::GrantWindow::intersection_lookahead});
-    if (reviewed.continuation.applied()) pass.pending.back().review = reviewed.checked;
+    // Смена версии до выдачи отменяет и предложение проезда за лидером.
+    if (reviewed.continuation.applied() || reviewed.following_edges)
+        pass.pending.back().review = reviewed.checked;
     pass.pending.back().common_approach = common_approach;
     pass.pending.back().linked_approach = linked_approach && before_conflict == grant_edges &&
         pass.reservations.count() == pass.linked_at && grant_edges + job.old_size == job.turn->limit.nodes.size();

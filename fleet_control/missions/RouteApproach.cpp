@@ -172,9 +172,7 @@ void MissionRunner::GrantRoute::enqueue_follower() {
         const auto* robot = runner.live_traffic_state(job.mission->robot_id);
         if (robot && stopped_on_node(*robot, *job.graph, job.progress.last_node_id()) &&
             recovery_assessment::matches_move(*robot, job.mission->id, job.step, job.progress)) {
-            const auto edges = checked ? continuation.following_edges(allowed) :
-                runner.traffic_gate_.following_approach(allowed, job.wanted, job.current, pass.reservations.held(), job.timed->grant_window,
-                    [&](auto i) { return job.same_direction(job.wanted.nodes, i); });
+            const auto edges = following_on_wait();
             if (edges && edges <= allowed.free_nodes - job.old_size && job.old_size + edges < job.wanted.nodes.size()) {
                 const auto released = job.old_size + edges;
                 auto approach = job.wanted;

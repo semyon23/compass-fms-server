@@ -9,7 +9,7 @@ void MissionRunner::GrantRoute::run() {
 
     check_previous_approach();
     check_service_turn();
-    if (request_yield() || try_side_exit() || try_junction()) return;
+    if (review_following() || request_yield() || try_side_exit() || try_junction()) return;
     record_reason();
     if (movement.action == Action::Wait) {
         enqueue_follower();

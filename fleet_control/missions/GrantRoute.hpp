@@ -33,6 +33,7 @@ struct MissionRunner::GrantRoute {
     const FirstGrant first_grant{pass.turn_pass, *job.graph, *job.timed, job.candidate, job.current,
         {pass.branches.orders, runner.traffic_routes_, runner.mission_stream_epoch_}, job.planning_started};
     traffic::GateResult allowed{};
+    std::size_t following_edges{}; // Проверенный участок за лидером в этом проходе.
     std::optional<GroupPassage> detour_group;
     std::optional<GroupPassage> entry_group;
     traffic::TrafficDecision movement{};
@@ -52,10 +53,16 @@ private:
     bool stop_for_review();
     void check_previous_approach();
     void check_service_turn();
+    bool review_following();
+    bool can_review_following() const;
+    bool following_stop(std::size_t offset) const;
+    traffic::GateResult following_prefix(const traffic::FollowingQueue::Link& leader);
+    std::optional<traffic::GrantTime> following_deadline() const;
     bool request_yield();
     bool try_side_exit();
     bool try_junction();
     void record_reason();
+    std::size_t following_on_wait();
     void enqueue_follower();
     void record_wait();
 };

@@ -45,6 +45,7 @@
 #include "traffic/JointPassage.hpp"
 #include "traffic/JointBase.hpp"
 #include "traffic/RouteReview.hpp"
+#include "missions/FollowingReview.hpp"
 #include "missions/MoveObservation.hpp"
 #include "missions/YieldPlanner.hpp"
 
@@ -164,6 +165,7 @@ private:
         std::vector<std::vector<std::string>> edges;    // рёбра маршрута каждого шага (edgeId), для UI
         std::vector<bool> traffic_detours;              // На этих шагах пересматриваем объезд ещё на ходу.
         traffic::RouteReview route_review;
+        traffic::FollowingReview following_review;
         std::vector<std::string> planned_nodes;
         std::vector<std::string> planned_edges;
         std::vector<double> seconds;                     // время каждого шага по графу

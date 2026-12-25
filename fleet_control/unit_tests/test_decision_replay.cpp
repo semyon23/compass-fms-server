@@ -4,6 +4,8 @@
 #include "assignment/ReadyAllocation.hpp"
 #include "assignment/StartForecast.hpp"
 #include "missions/FinishingMove.hpp"
+#include "missions/FollowingReview.hpp"
+#include "traffic/RouteTail.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "traffic/RouteAlternatives.hpp"
 #include "traffic/RouteEvaluation.hpp"
@@ -217,6 +219,65 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
             actual_record["wait"]["left_ms"] = expected_left;
     }
     REQUIRE(actual_record.dump() == frame.at("gate").dump());
+    // Сначала сверили предложение gate. Теперь отделяем ожидание от выдачи.
+    if (const auto row = frame.find("following_choice"); row != frame.end() && row->at("action") != "detour") {
+        REQUIRE(actual.granted);
+        REQUIRE(actual.detour);
+        REQUIRE(wanted.reached + 1 == old);
+        REQUIRE(wanted.edges.size() >= old);
+        const auto& chain = frame.at("following_chain");
+        REQUIRE_FALSE(chain.empty());
+        REQUIRE(chain.back().at("robot") == row->at("peer"));
+        const auto& window = planner.grant_window;
+        const auto direct = tail_cost(graph, window, std::span(wanted.nodes).subspan(old - 1),
+                                     std::span(wanted.edges).subspan(old - 1));
+        const auto via = tail_cost(graph, window, actual.detour->nodes, actual.detour->edges);
+        REQUIRE(direct);
+        REQUIRE(via);
+        REQUIRE(row->at("direct_ms") == direct->drive + direct->penalty);
+        REQUIRE(row->at("detour_ms") == via->drive + via->penalty);
+        const auto left = row->at("left_ms").get<Time>();
+        REQUIRE(left > 0);
+        REQUIRE(left <= DetourTiming::max_exit_wait);
+        REQUIRE(left <= via->drive + via->penalty - direct->drive - direct->penalty);
+        if (row->at("action") == "sync") {
+            REQUIRE(left <= DetourTiming::max_state_review);
+        } else {
+            REQUIRE(chain.front().at("direction") == "same");
+            REQUIRE(chain.back().at("state") == "moving");
+            REQUIRE(chain.back().at("recheck_at") != "");
+        }
+        if (row->at("action") != "approach") {
+            REQUIRE((row->at("action") == "wait" || row->at("action") == "sync"));
+            REQUIRE_FALSE(frame.contains("window_edges"));
+            REQUIRE(can_wait(wanted.nodes[old - 1]));
+            return {.released_nodes = old};
+        }
+        const auto advance = row->value("advance_edges", std::size_t{0});
+        if (advance) {
+            REQUIRE(chain.size() == 1);
+            REQUIRE(advance <= chain.front().at("free_edges").get<std::size_t>());
+            REQUIRE(advance < wanted.edges.size() - wanted.reached);
+            const auto stop = wanted.reached + advance;
+            REQUIRE_FALSE(window.is_junction(wanted.nodes.at(stop)));
+            REQUIRE(same_direction(wanted.nodes, stop));
+            const auto& link = chain.front();
+            const auto lead = std::ranges::find(held, link.at("robot").get<std::string>(), &ProtectedRoute::robot);
+            REQUIRE(lead != held.end());
+            REQUIRE(link.at("key") == lead->key);
+            REQUIRE(link.at("occupied") == link.at("progress"));
+            REQUIRE(link.at("occupied") == graph.nodes.at(lead->nodes.at(lead->reached)).id);
+            REQUIRE(follows_at(wanted, old + link.at("free_edges").get<std::size_t>(), *lead));
+        } else {
+            REQUIRE(actual.detour->edges.at(0) == wanted.edges[old - 1]);
+            REQUIRE_FALSE(window.is_junction(wanted.nodes[old]));
+            REQUIRE(can_wait(wanted.nodes[old]));
+        }
+        const auto count = advance ? advance : 1;
+        actual = FollowingReview::approach(graph, occupants, held, wanted, count);
+        REQUIRE(actual.granted);
+        REQUIRE(actual.released_nodes == old + count);
+    }
     // Проверка отдельного пути могла найти объезд. Общее сравнение запретило выдачу.
     if (const auto row = frame.find("continuation"); row != frame.end() &&
         row->contains("passage") && row->at("action") == "recheck") {

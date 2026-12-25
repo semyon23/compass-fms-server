@@ -1,0 +1,176 @@
+{
+  "B25-691": {
+    "line": 3134,
+    "wait_ms": 35534,
+    "revision": 4,
+    "step": 1,
+    "gate": {
+      "blocker": "amr-06",
+      "detour": null,
+      "granted": true,
+      "nodes": 10,
+      "reason": "node n080 is reserved by robot amr-06",
+      "wait": null
+    },
+    "window_edges": 0
+  },
+  "B25-692": {
+    "line": 3141,
+    "wait_ms": 35599,
+    "revision": 4,
+    "step": 1,
+    "gate": {
+      "blocker": "",
+      "detour": {
+        "edges": [
+          105,
+          106,
+          10,
+          47,
+          48,
+          23,
+          97,
+          98,
+          20,
+          137,
+          138,
+          19,
+          95,
+          92,
+          8,
+          27,
+          87,
+          84,
+          31,
+          59
+        ],
+        "nodes": [
+          16,
+          55,
+          15,
+          2,
+          33,
+          3,
+          21,
+          53,
+          20,
+          10,
+          63,
+          7,
+          19,
+          52,
+          14,
+          4,
+          25,
+          50,
+          24,
+          27,
+          39
+        ],
+        "seconds": 88.9053690761285
+      },
+      "granted": true,
+      "nodes": 29,
+      "reason": "node n080 is reserved by robot amr-06 (free detour 88.91s)",
+      "wait": null
+    },
+    "window_edges": 2
+  },
+  "B25-1006": {
+    "line": 4574,
+    "wait_ms": 0,
+    "revision": 8,
+    "step": 1,
+    "gate": {
+      "blocker": "",
+      "detour": {
+        "edges": [
+          99,
+          96,
+          22,
+          25,
+          91,
+          123,
+          125,
+          126,
+          59
+        ],
+        "nodes": [
+          20,
+          53,
+          21,
+          3,
+          22,
+          23,
+          59,
+          60,
+          27,
+          39
+        ],
+        "seconds": 46.7320987706742
+      },
+      "granted": true,
+      "nodes": 23,
+      "reason": "node n012 is reserved by robot amr-03 (alternative approach to n081)",
+      "wait": null
+    },
+    "window_edges": 4
+  },
+  "small-199": {
+    "line": 458,
+    "wait_ms": 297,
+    "revision": 1,
+    "step": 0,
+    "gate": {
+      "blocker": "amr-01",
+      "detour": null,
+      "granted": true,
+      "nodes": 4,
+      "reason": "node n048 is reserved by robot amr-01 (wait for confirmed exit, direct 21.17s, release ~4.28s, detour 47.81s)",
+      "wait": null
+    },
+    "window_edges": 0
+  },
+  "small-200": {
+    "line": 462,
+    "wait_ms": 499,
+    "revision": 1,
+    "step": 0,
+    "gate": {
+      "blocker": "",
+      "detour": {
+        "edges": [
+          24,
+          4,
+          15,
+          13,
+          3,
+          0,
+          7,
+          27,
+          29,
+          31
+        ],
+        "nodes": [
+          15,
+          5,
+          2,
+          11,
+          1,
+          4,
+          0,
+          6,
+          7,
+          16,
+          17
+        ],
+        "seconds": 47.807861890116605
+      },
+      "granted": true,
+      "nodes": 5,
+      "reason": "lane n071_n009 overlaps the footprint of robot amr-01 (free detour 47.81s)",
+      "wait": null
+    },
+    "window_edges": 2
+  }
+}

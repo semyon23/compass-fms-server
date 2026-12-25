@@ -23,6 +23,9 @@ struct TrafficChanges {
         std::uint32_t attempt;
         const fms::v1::MoveProgress& move;
         bool sending{};
+        // Только для повторной сверки. Положение подтверждает matches().
+        bool same_order(const fms::v1::RobotStatus& state, std::string_view robot_instance,
+                        std::int64_t now_ms) const;
         bool matches(const fms::v1::RobotStatus& state, std::string_view robot_instance,
                      std::int64_t now_ms) const;
     };

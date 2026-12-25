@@ -1,0 +1,1444 @@
+{
+  "B25-712": {
+    "line": 3249,
+    "wire": 227,
+    "at_ms": 1798142371510,
+    "control_state": {
+      "cancelled": true,
+      "connection": 2,
+      "driving": false,
+      "input": 2,
+      "node": "n080",
+      "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+      "pass": 712,
+      "paused": false,
+      "robot": "amr-06",
+      "sequence": 4,
+      "steady_us": 1773081469,
+      "type": "robot",
+      "update": 2
+    },
+    "held": [
+      {
+        "edges": [
+          66,
+          19,
+          95,
+          92,
+          8,
+          32,
+          34,
+          17,
+          83
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-11/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          44,
+          7,
+          19,
+          52,
+          14,
+          4,
+          28,
+          5,
+          18,
+          49
+        ],
+        "reached": 6,
+        "robot": "amr-02",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-8/0/s0",
+        "map": "map-sh47ao",
+        "nodes": [
+          40
+        ],
+        "reached": 0,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          73,
+          76,
+          78,
+          36,
+          133
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-3/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          48,
+          47,
+          29,
+          8,
+          62
+        ],
+        "reached": 8,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          64,
+          21,
+          99,
+          96,
+          22,
+          3
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-6/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          43,
+          10,
+          20,
+          53,
+          21,
+          3,
+          9
+        ],
+        "reached": 6,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          60,
+          117,
+          121,
+          122,
+          90
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          41,
+          12,
+          58,
+          59,
+          23,
+          22
+        ],
+        "reached": 2,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n050",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "sequence": 12,
+          "x": 23.26437427366053,
+          "y": -24.688523578634964
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n062",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-1-s1",
+          "sequence": 24,
+          "x": 47.39530015867709,
+          "y": -14.707943040843078
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": true
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n017",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-3-s1",
+          "sequence": 16,
+          "x": 4.3008497079118095,
+          "y": -28.956820983517687
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n018",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-6-s1",
+          "sequence": 12,
+          "x": 23.24490584073809,
+          "y": -18.079280105529378
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n080",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+          "sequence": 4,
+          "x": 43.500608834277116,
+          "y": -11.968452315841455
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ]
+  },
+  "B25-715": {
+    "line": 3267,
+    "wire": 229,
+    "at_ms": 1798142371705,
+    "control_state": {
+      "cancelled": true,
+      "connection": 2,
+      "driving": true,
+      "input": 1,
+      "node": "n080",
+      "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+      "pass": 715,
+      "paused": false,
+      "robot": "amr-06",
+      "sequence": 4,
+      "steady_us": 1773276012,
+      "type": "robot",
+      "update": 2
+    },
+    "held": [
+      {
+        "edges": [
+          66,
+          19,
+          95,
+          92,
+          8,
+          32,
+          34,
+          17,
+          83
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-11/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          44,
+          7,
+          19,
+          52,
+          14,
+          4,
+          28,
+          5,
+          18,
+          49
+        ],
+        "reached": 6,
+        "robot": "amr-02",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-8/0/s0",
+        "map": "map-sh47ao",
+        "nodes": [
+          40
+        ],
+        "reached": 0,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          73,
+          76,
+          78,
+          36,
+          133
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-3/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          48,
+          47,
+          29,
+          8,
+          62
+        ],
+        "reached": 8,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          64,
+          21,
+          99,
+          96,
+          22,
+          3
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-6/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          43,
+          10,
+          20,
+          53,
+          21,
+          3,
+          9
+        ],
+        "reached": 6,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          60,
+          117,
+          121,
+          122,
+          90
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          41,
+          12,
+          58,
+          59,
+          23,
+          22
+        ],
+        "reached": 2,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n050",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "sequence": 12,
+          "x": 23.26437427366053,
+          "y": -24.688523578634964
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n062",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-8-s0",
+          "sequence": 0,
+          "x": 47.39530015867709,
+          "y": -14.707943040843078
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n017",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-3-s1",
+          "sequence": 16,
+          "x": 4.3008497079118095,
+          "y": -28.956820983517687
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n018",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-6-s1",
+          "sequence": 12,
+          "x": 23.24490584073809,
+          "y": -18.079280105529378
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n080",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+          "sequence": 4,
+          "x": 43.50172846671131,
+          "y": -11.973325346029366
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ]
+  },
+  "B25-736": {
+    "line": 3362,
+    "wire": 235,
+    "at_ms": 1798142375003,
+    "control_state": {
+      "cancelled": true,
+      "connection": 2,
+      "driving": true,
+      "input": 2,
+      "node": "n081",
+      "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+      "pass": 736,
+      "paused": false,
+      "robot": "amr-06",
+      "sequence": 6,
+      "steady_us": 1776573785,
+      "type": "robot",
+      "update": 2
+    },
+    "held": [
+      {
+        "edges": [
+          66,
+          19,
+          95,
+          92,
+          8,
+          32,
+          34,
+          17,
+          83
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-11/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          44,
+          7,
+          19,
+          52,
+          14,
+          4,
+          28,
+          5,
+          18,
+          49
+        ],
+        "reached": 7,
+        "robot": "amr-02",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-8/0/s0",
+        "map": "map-sh47ao",
+        "nodes": [
+          40
+        ],
+        "reached": 0,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          73,
+          76,
+          78,
+          36,
+          133
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-3/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          48,
+          47,
+          29,
+          8,
+          62
+        ],
+        "reached": 8,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          64,
+          21,
+          99,
+          96,
+          22,
+          3,
+          4,
+          32
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-6/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          43,
+          10,
+          20,
+          53,
+          21,
+          3,
+          9,
+          4,
+          28
+        ],
+        "reached": 6,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          60,
+          117,
+          121,
+          122,
+          90
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          41,
+          12,
+          58,
+          59,
+          23,
+          22
+        ],
+        "reached": 3,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n008",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "sequence": 14,
+          "x": 23.19208306305697,
+          "y": -28.43627242518068
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n062",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-8-s0",
+          "sequence": 0,
+          "x": 47.39530015867709,
+          "y": -14.707943040843078
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n017",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-3-s1",
+          "sequence": 16,
+          "x": 4.3008497079118095,
+          "y": -28.956820983517687
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n018",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-6-s1",
+          "sequence": 12,
+          "x": 23.24398104482859,
+          "y": -18.084175252320186
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n081",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+          "sequence": 6,
+          "x": 43.64210488078334,
+          "y": -14.248087169746354
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ]
+  },
+  "small-200": {
+    "line": 462,
+    "continuation": {
+      "action": "replace_tail",
+      "applied": true,
+      "before": {
+        "blocker": "",
+        "detour": {
+          "edges": [
+            24,
+            4,
+            15,
+            13,
+            3,
+            0,
+            7,
+            27,
+            29,
+            31
+          ],
+          "nodes": [
+            15,
+            5,
+            2,
+            11,
+            1,
+            4,
+            0,
+            6,
+            7,
+            16,
+            17
+          ],
+          "seconds": 47.807861890116605
+        },
+        "granted": true,
+        "nodes": 13,
+        "reason": "lane n071_n009 overlaps the footprint of robot amr-01 (free detour 47.81s)",
+        "wait": null
+      },
+      "edges": 2,
+      "free_nodes": 0,
+      "passage": {
+        "options": [
+          {
+            "blocker": "amr-01",
+            "clear": 0,
+            "delayed": [],
+            "edges": 0,
+            "metres": 21.17207993324631,
+            "release_ms": null,
+            "result": "unknown_exit"
+          },
+          {
+            "blocker": "",
+            "clear": 10,
+            "delayed": [],
+            "edges": 2,
+            "metres": 47.807861890116605,
+            "release_ms": 0,
+            "result": "drive"
+          }
+        ],
+        "selected": 1
+      },
+      "path": {
+        "edges": [
+          24,
+          4,
+          15,
+          13,
+          3,
+          0,
+          7,
+          27,
+          29,
+          31
+        ],
+        "nodes": [
+          15,
+          5,
+          2,
+          11,
+          1,
+          4,
+          0,
+          6,
+          7,
+          16,
+          17
+        ],
+        "seconds": 47.807861890116605
+      },
+      "scores": [
+        null,
+        {
+          "drive_ms": 47812,
+          "penalty_ms": 0,
+          "usable": true,
+          "wait_ms": 0
+        }
+      ],
+      "waiting_for": ""
+    }
+  },
+  "B25-692-direct": {
+    "line": 3143,
+    "wire": 218,
+    "at": 1798142369503,
+    "map": "B25",
+    "wanted": {
+      "edges": [
+        64,
+        21,
+        99,
+        96,
+        22,
+        3,
+        4,
+        32,
+        34,
+        17,
+        55
+      ],
+      "key": "wsl-v10-renewal20b2-B25-20261224-225739-6/0/s1",
+      "map": "map-sh47ao",
+      "nodes": [
+        43,
+        10,
+        20,
+        53,
+        21,
+        3,
+        9,
+        4,
+        28,
+        5,
+        18,
+        37
+      ],
+      "reached": 6,
+      "robot": "amr-05",
+      "terminal_parking": false,
+      "version": 10
+    },
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n030",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-4-s1",
+          "sequence": 16,
+          "x": 38.0529498542584,
+          "y": -9.41951671249674
+        },
+        "radius": 0.55,
+        "robot": "amr-01",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n050",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "sequence": 12,
+          "x": 23.26437427366053,
+          "y": -24.688523578634964
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n081",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-1-s1",
+          "sequence": 22,
+          "x": 43.341662546580345,
+          "y": -14.504807842827793
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n051",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-3-s1",
+          "sequence": 14,
+          "x": 7.727077982732253,
+          "y": -28.775501752711712
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n018",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-6-s1",
+          "sequence": 12,
+          "x": 23.24490584073809,
+          "y": -18.079280105529378
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n080",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+          "sequence": 4,
+          "x": 43.500608834277116,
+          "y": -11.968452315841455
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ],
+    "held": [
+      {
+        "edges": [
+          62,
+          51,
+          103,
+          100,
+          0,
+          11,
+          107,
+          104
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-4/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          42,
+          0,
+          34,
+          54,
+          1,
+          2,
+          15,
+          55,
+          16
+        ],
+        "reached": 8,
+        "robot": "amr-01",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          66,
+          19,
+          95,
+          92,
+          8,
+          32,
+          34,
+          17,
+          83
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-11/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          44,
+          7,
+          19,
+          52,
+          14,
+          4,
+          28,
+          5,
+          18,
+          49
+        ],
+        "reached": 6,
+        "robot": "amr-02",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          52,
+          79,
+          77,
+          72,
+          35,
+          33,
+          5,
+          2,
+          25,
+          91,
+          123,
+          118
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-1/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          35,
+          29,
+          47,
+          48,
+          5,
+          28,
+          4,
+          9,
+          3,
+          22,
+          23,
+          59,
+          40
+        ],
+        "reached": 11,
+        "robot": "amr-03",
+        "terminal_parking": true,
+        "version": 10
+      },
+      {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          73,
+          76,
+          78,
+          36,
+          133
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-3/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          48,
+          47,
+          29,
+          8,
+          62
+        ],
+        "reached": 7,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          64,
+          21,
+          99,
+          96,
+          22,
+          3
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-6/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          43,
+          10,
+          20,
+          53,
+          21,
+          3,
+          9
+        ],
+        "reached": 6,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          60,
+          117
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          41,
+          12,
+          58
+        ],
+        "reached": 2,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "following": {
+      "leader": "amr-02",
+      "stop": "n007"
+    },
+    "gate": {
+      "blocker": "amr-02",
+      "detour": null,
+      "granted": false,
+      "nodes": 7,
+      "reason": "node n050 is reserved by robot amr-02",
+      "wait": null
+    },
+    "peers": [
+      {
+        "robot": "amr-02",
+        "state": {
+          "cancelled": true,
+          "connection": 2,
+          "driving": true,
+          "input": 2,
+          "node": "n050",
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "pass": 692,
+          "paused": false,
+          "robot": "amr-02",
+          "sequence": 12,
+          "steady_us": 1771074249,
+          "type": "robot",
+          "update": 4
+        },
+        "move": {
+          "attempt": 1,
+          "base_request": false,
+          "confirmed": 4,
+          "index": 6,
+          "node": "n050",
+          "rejected": false,
+          "released": 10,
+          "revision": 4,
+          "step": "s1",
+          "waiting": false
+        },
+        "position": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "sequence": 12,
+          "x": 23.26437427366053,
+          "y": -24.688523578634964
+        },
+        "step": 1,
+        "total": 12,
+        "age": 4
+      }
+    ]
+  },
+  "B25-725-direct": {
+    "line": 3312,
+    "wire": 231,
+    "at": 1798142373402,
+    "map": "B25",
+    "wanted": {
+      "edges": [
+        64,
+        21,
+        99,
+        96,
+        22,
+        3,
+        4,
+        32,
+        34,
+        17,
+        55
+      ],
+      "key": "wsl-v10-renewal20b2-B25-20261224-225739-6/0/s1",
+      "map": "map-sh47ao",
+      "nodes": [
+        43,
+        10,
+        20,
+        53,
+        21,
+        3,
+        9,
+        4,
+        28,
+        5,
+        18,
+        37
+      ],
+      "reached": 6,
+      "robot": "amr-05",
+      "terminal_parking": false,
+      "version": 10
+    },
+    "occupants": [
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n030",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-4-s1",
+          "sequence": 16,
+          "x": 38.0529498542584,
+          "y": -9.41951671249674
+        },
+        "radius": 0.55,
+        "robot": "amr-01",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n008",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "sequence": 14,
+          "x": 23.19208306305697,
+          "y": -28.43627242518068
+        },
+        "radius": 0.55,
+        "robot": "amr-02",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n062",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-8-s0",
+          "sequence": 0,
+          "x": 47.39530015867709,
+          "y": -14.707943040843078
+        },
+        "radius": 0.55,
+        "robot": "amr-03",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n017",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-3-s1",
+          "sequence": 16,
+          "x": 4.3008497079118095,
+          "y": -28.956820983517687
+        },
+        "radius": 0.55,
+        "robot": "amr-04",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n018",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-6-s1",
+          "sequence": 12,
+          "x": 23.24490584073809,
+          "y": -18.079280105529378
+        },
+        "radius": 0.55,
+        "robot": "amr-05",
+        "stationary": false
+      },
+      {
+        "has_mission": true,
+        "map": "map-sh47ao",
+        "node": "n080",
+        "pose": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-2-s1",
+          "sequence": 4,
+          "x": 43.50172846671131,
+          "y": -11.973325346029366
+        },
+        "radius": 0.55,
+        "robot": "amr-06",
+        "stationary": false
+      }
+    ],
+    "held": [
+      {
+        "edges": [
+          62,
+          51,
+          103,
+          100,
+          0,
+          11,
+          107,
+          104,
+          105,
+          106
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-4/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          42,
+          0,
+          34,
+          54,
+          1,
+          2,
+          15,
+          55,
+          16,
+          55,
+          15
+        ],
+        "reached": 8,
+        "robot": "amr-01",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          66,
+          19,
+          95,
+          92,
+          8,
+          32,
+          34,
+          17,
+          83
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-11/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          44,
+          7,
+          19,
+          52,
+          14,
+          4,
+          28,
+          5,
+          18,
+          49
+        ],
+        "reached": 7,
+        "robot": "amr-02",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-8/0/s0",
+        "map": "map-sh47ao",
+        "nodes": [
+          40
+        ],
+        "reached": 0,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          56,
+          81,
+          82,
+          16,
+          73,
+          76,
+          78,
+          36,
+          133
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-3/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          38,
+          6,
+          49,
+          18,
+          5,
+          48,
+          47,
+          29,
+          8,
+          62
+        ],
+        "reached": 8,
+        "robot": "amr-04",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          64,
+          21,
+          99,
+          96,
+          22,
+          3
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-6/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          43,
+          10,
+          20,
+          53,
+          21,
+          3,
+          9
+        ],
+        "reached": 6,
+        "robot": "amr-05",
+        "terminal_parking": false,
+        "version": 10
+      },
+      {
+        "edges": [
+          60,
+          117,
+          121,
+          122,
+          90
+        ],
+        "key": "wsl-v10-renewal20b2-B25-20261224-225739-2/0/s1",
+        "map": "map-sh47ao",
+        "nodes": [
+          41,
+          12,
+          58,
+          59,
+          23,
+          22
+        ],
+        "reached": 2,
+        "robot": "amr-06",
+        "terminal_parking": false,
+        "version": 10
+      }
+    ],
+    "gate": {
+      "blocker": "amr-02",
+      "detour": null,
+      "granted": true,
+      "nodes": 9,
+      "reason": "node n008 is reserved by robot amr-02",
+      "wait": null
+    },
+    "peers": [
+      {
+        "robot": "amr-02",
+        "state": {
+          "cancelled": true,
+          "connection": 2,
+          "driving": true,
+          "input": 2,
+          "node": "n008",
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "pass": 725,
+          "paused": false,
+          "robot": "amr-02",
+          "sequence": 14,
+          "steady_us": 1774973459,
+          "type": "robot",
+          "update": 4
+        },
+        "move": {
+          "attempt": 1,
+          "base_request": false,
+          "confirmed": 4,
+          "index": 7,
+          "node": "n008",
+          "rejected": false,
+          "released": 10,
+          "revision": 4,
+          "step": "s1",
+          "waiting": false
+        },
+        "position": {
+          "order": "wsl-v10-renewal20b2-B25-20261224-225739-11-s1",
+          "sequence": 14,
+          "x": 23.19208306305697,
+          "y": -28.43627242518068
+        },
+        "step": 1,
+        "total": 12,
+        "age": 5
+      }
+    ]
+  }
+}

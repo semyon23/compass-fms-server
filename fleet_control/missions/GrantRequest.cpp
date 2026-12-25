@@ -5,6 +5,7 @@
 #include "traffic/ClearBeforeDetour.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "traffic/TransitYield.hpp"
+#include <algorithm>
 #include <format>
 
 using nlohmann::json;
@@ -102,6 +103,7 @@ void MissionRunner::GrantRequest::begin_capture() const {
              {"base_request", progress.base_requested()},
              {"allow_following_approach", allow_following_approach}, {"wanted", wanted}, {"held", pass.reservations.held()},
              {"occupants", pass.snapshot.occupants()}, {"can_wait", json::object()}, {"observations", json::object()}};
+        if (at_boundary) f["following_chain"] = following();
         // Отмечаем возврат только в кадре диагностики. Выданная base не меняется.
         if (const auto via = traffic::replay::confirmed_return_via(current))
             f["confirmed_return_via"] = graph->nodes.at(*via).id;
@@ -110,6 +112,40 @@ void MissionRunner::GrantRequest::begin_capture() const {
                 {"choice", turn->approach ? "approach" : turn->moves() ? "first" : "yield"},
                 {"limit", graph->nodes[turn->limit.nodes.back()].id}};
     });
+}
+
+const std::vector<traffic::FollowingQueue::Link>& MissionRunner::GrantRequest::following() const {
+    if (following_) return *following_;
+    // Робот с полностью выданным шагом может удерживать выезд.
+    // Читаем его State и прогресс, даже если он не просит продление.
+    const auto read = [&](const traffic::TrafficOccupant& owner, const traffic::ProtectedRoute* base) {
+        const auto* state = runner.live_traffic_state(owner.robot);
+        traffic::FollowingQueue::Peer peer{state};
+        if (!state || !base) return peer;
+        const auto* job = runner.missions_.find(state->mission_id());
+        if (!job || job->state != "RUNNING" || job->robot_id != owner.robot ||
+            job->map_id != graph->map_id || !job->current_step || *job->current_step < 0) return peer;
+        const auto i = static_cast<std::size_t>(*job->current_step);
+        const auto it = runner.plans_.find(job->id);
+        if (it == runner.plans_.end() ||
+            base->key != std::format("{}/{}/s{}", job->id, runner.journal_attempt(job->id), i)) return peer;
+        const auto& p = it->second;
+        if (p.traffic_version != graph->version || i >= p.progress.size() || i >= p.step_attempts.size())
+            return peer;
+
+        peer.step.emplace(traffic::TrafficChanges::Step{p.status_instance, job->robot_id, job->id,
+            i, p.step_attempts[i], p.progress[i], runner.extensions_.contains(job->id)});
+        if (p.progress[i].waiting_for_release() && !peer.step->sending) {
+            const auto entry = std::ranges::find_if(pass.ordered, [&](const auto& c) {
+                return c.mission == job && c.step == i;
+            });
+            if (entry != pass.ordered.end()) peer.plan = requested_path(*graph, *entry, *base);
+        }
+        return peer;
+    };
+    const traffic::FollowingQueue queue{*graph, pass.snapshot.occupants(), pass.reservations.held(),
+                                         runner.mission_stream_instance_, pass.now, read};
+    return following_.emplace(queue.inspect(wanted));
 }
 
 bool MissionRunner::GrantRequest::stop_available(std::uint32_t node) const {
