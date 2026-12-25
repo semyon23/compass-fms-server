@@ -710,7 +710,7 @@ void MissionRunner::finish(Mission& mission, const std::string& state, std::opti
 }
 
 std::vector<MissionRunner::Finishing> MissionRunner::finishing_moves(
-    const Graph& graph, routing::Router& router) const {
+    const Graph& graph, routing::Router& router, ForecastScope scope) const {
     std::vector<Finishing> result;
     if (!traffic_ready()) return result;
     const auto now = now_ms();
@@ -721,6 +721,7 @@ std::vector<MissionRunner::Finishing> MissionRunner::finishing_moves(
         const auto sample = millis(state->last_state_at());
         const auto* m = missions_.find(state->mission_id());
         if (!sample || !m || !m->current_step || *m->current_step < 0 || extensions_.contains(m->id)) continue;
+        if (scope == ForecastScope::Missions && !m->yield_from.empty()) continue;
         const auto step = static_cast<std::size_t>(*m->current_step);
         const auto it = plans_.find(m->id);
         if (it == plans_.end() || it->second.status_instance != mission_stream_instance_ ||

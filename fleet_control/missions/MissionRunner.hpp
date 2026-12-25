@@ -123,7 +123,9 @@ public:
         std::uint32_t end_node;
         double edge_seconds;
     };
-    std::vector<Finishing> finishing_moves(const Graph& graph, routing::Router& router) const;
+    enum class ForecastScope { Missions, IncludeYields };
+    std::vector<Finishing> finishing_moves(const Graph& graph, routing::Router& router,
+                                          ForecastScope scope = ForecastScope::Missions) const;
 
     // c2. Маршруты роботов для UI (GET /routes): что осталось проехать по текущему шагу и цели шагов
     struct RobotRoute {

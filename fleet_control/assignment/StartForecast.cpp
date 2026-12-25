@@ -48,7 +48,7 @@ std::size_t before_merge(const routing::Route& lead, const routing::Route& next)
 
 std::optional<ArrivalWait> ArrivalWait::begin(const Graph& graph, routing::Router& router,
     const Mission& job, const Start& incoming, const fms::v1::RobotStatus& state,
-    double approach_seconds, Time now) {
+    double approach_seconds, Time now, std::optional<ApproachCost> after_release) {
     using namespace std::chrono;
     if (!eligible(job) || job.map_id != graph.map_id || incoming.robot != state.robot_id() ||
         !state.driving() || state.observed_order().idle() || state.observed_order().order_id().empty()) return {};
@@ -60,18 +60,24 @@ std::optional<ArrivalWait> ArrivalWait::begin(const Graph& graph, routing::Route
         incoming.edge_seconds > max_wait.count() || !std::isfinite(approach_seconds)) return {};
     const auto budget = ceil<milliseconds>(duration<double>(incoming.edge_seconds)) +
                         milliseconds(traffic::passage_margin);
-    if (budget > max_wait || duration<double>(approach_seconds) <= budget) return {};
+    if (after_release && (after_release->local || !std::isfinite(after_release->seconds) ||
+                          after_release->seconds <= 0)) return {};
+    const auto travel = after_release ? after_release->seconds : 0.;
+    if (budget > max_wait || duration<double>(approach_seconds - travel) <= budget) return {};
 
     // Для станции с несколькими въездами совпадения имени недостаточно.
     const auto first = graph.find_node(job.steps.front().node_id);
     const auto next = graph.find_node(job.steps[1].node_id);
     if (!first || !next) return {};
     const auto targets = graph.arrival_nodes(*first);
-    if (targets.size() != 1 || targets.front() != incoming.node) return {};
-    const auto exit = router.route(incoming.node, graph.arrival_nodes(*next));
+    if (targets.size() != 1) return {};
+    const bool needs_approach = targets.front() != incoming.node;
+    if (needs_approach != after_release.has_value()) return {};
+    const auto exit = router.route(targets.front(), graph.arrival_nodes(*next));
     if (!exit || exit->edges.empty()) return {};
     const auto& order = state.observed_order();
-    return ArrivalWait{incoming.robot, order.order_id(), order.update_id(), graph.version, now + budget};
+    return ArrivalWait{incoming.robot, order.order_id(), order.update_id(), graph.version,
+                       now + budget, {}, after_release};
 }
 
 std::optional<ArrivalWait::Time> ArrivalWait::review(const Graph& graph,
@@ -80,8 +86,9 @@ std::optional<ArrivalWait::Time> ArrivalWait::review(const Graph& graph,
     // Обновление State не открывает новое окно. Если освободился более
     // близкий робот, сравниваем его путь с остатком первоначального срока.
     const auto& current = state.observed_order();
+    const auto travel = after_release ? after_release->seconds : 0.;
     if (now >= deadline || !std::isfinite(approach_seconds) ||
-        duration<double>(approach_seconds) <= deadline - now ||
+        duration<double>(approach_seconds - travel) <= deadline - now ||
         state.robot_id() != robot || graph.version != version || current.order_id() != order ||
         current.update_id() != revision || !state.localized() || state.pose().map_id() != graph.map_id ||
         state.connection() != fms::v1::CONNECTION_STATE_ONLINE || state.paused() || !state.errors().empty() ||

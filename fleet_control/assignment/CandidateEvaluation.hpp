@@ -8,7 +8,9 @@
 
 namespace assignment {
 
-enum class Availability { Idle, Finishing };
+// Назначить можно только Idle. Для прогноза с последующим подъездом
+// требуем ровно одно подтверждённое ребро до конца текущего заказа.
+enum class Availability { Idle, Finishing, LastEdge };
 
 // Одна пара «робот — заявка». Прогноз не даёт права запустить следующий заказ.
 struct CandidateEvaluation {

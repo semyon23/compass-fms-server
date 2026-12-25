@@ -14,6 +14,8 @@ struct ArrivalWait {
     std::uint32_t revision, version;
     Time deadline;
     std::optional<Time> sync_until{};
+    // Учитываем подъезд после освобождения отдельно от срока завершения.
+    std::optional<ApproachCost> after_release{};
 
     // Синхронизация может приблизить проверку, но не сдвинуть исходный срок.
     Time wake_at() const { return sync_until.value_or(deadline); }
@@ -25,7 +27,7 @@ struct ArrivalWait {
     // Входящий робот уже прошёл проверку finishing_moves().
     static std::optional<ArrivalWait> begin(const Graph& graph, routing::Router& router,
         const Mission& job, const Start& incoming, const fms::v1::RobotStatus& state,
-        double approach_seconds, Time now);
+        double approach_seconds, Time now, std::optional<ApproachCost> after_release = {});
 
     std::optional<Time> review(const Graph& graph, const fms::v1::RobotStatus& state,
         bool confirmed, double approach_seconds, Time now);

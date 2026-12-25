@@ -40,6 +40,7 @@ bool CandidateEvaluator::matches(const Start& start, Availability availability) 
     const auto& base = held->second;
     const auto state = traffic_.observation(start.robot);
     if (!state.moving_order || state.moving_order->map_version != graph.version) return false;
+    if (availability == Availability::LastEdge && state.confirmed_exit_edges != 1) return false;
     return base.map == graph.map_id && base.terminal_parking && base.reached < base.edges.size() &&
            state.confirmed_exit_edges == base.edges.size() - base.reached &&
            base.nodes.back() == start.node && graph.nodes[base.nodes[base.reached]].id == robot->node &&
@@ -80,7 +81,7 @@ std::optional<CandidateEvaluation> CandidateEvaluator::evaluate(
     if (!goal) return {};
 
     // Для занятого робота берём только свободный путь от конца принятой base.
-    const bool finishing = availability == Availability::Finishing;
+    const bool finishing = availability != Availability::Idle;
     auto path = traffic_.assess(scene_.router, start.robot, start.node, graph.arrival_nodes(*goal), finishing);
     if (!path) return {};
     const auto metres = cost(graph, path->route).metres;

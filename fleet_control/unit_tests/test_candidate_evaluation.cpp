@@ -34,6 +34,10 @@ RecordedMove recorded_move(const Graph& graph, const ProtectedRoute& base, const
     const auto revision = row.at("revision").get<unsigned>();
     const auto step = row.at("step").get<int>();
     Mission old{.id=id, .map_id=graph.map_id, .robot_id=base.robot, .state="RUNNING", .current_step=step};
+    if (row.contains("yield_from")) {
+        old.yield_from = row.at("yield_from").get<std::string>();
+        old.requested_robot_id = base.robot;
+    }
     for (const auto& node : row.at("steps")) old.steps.push_back({node.get<std::string>()});
     v::RobotStatus robot;
     robot.set_robot_id(base.robot);
@@ -401,6 +405,220 @@ void check_round(const Graph& g, routing::Router& router, const QueueExample& ex
     REQUIRE(std::holds_alternative<SelectedStart>(expired.result));
     CHECK(std::get<SelectedStart>(expired.result).start.robot == pick->start.robot);
     CHECK((*focus)->robot_id.empty());
+}
+
+// Состояние очереди восстанавливаем до назначения. Для B22-freed оставляем
+// AMR 01 на месте, как если бы он ещё не получил заявку на строке 3120.
+struct ReleaseRound {
+    RecordedQueue queue;
+    std::vector<assignment::AdmittedStart> idle;
+    std::vector<assignment::FinishingStart> incoming;
+
+    ReleaseRound(const Graph& g, routing::Router& router, const json& frame,
+                 const replay::LinkedFrame& saved, const std::map<std::string, RecordedMove>& moves)
+        : queue(frame) {
+        for (auto* job : queue.jobs) {
+            job->map_id = g.map_id;
+            for (const auto& robot : saved.fleet) {
+                if (!robot.has_mission && robot.stationary)
+                    idle.push_back({*job, {robot.robot, g.node_index.at(robot.node)}});
+            }
+        }
+        for (const auto& base : saved.bases) {
+            const auto& move = moves.at(base.robot);
+            if (move.finishing)
+                incoming.push_back({{base.robot, base.nodes.back(), assignment::remaining_seconds(base, router)},
+                                    &move.state});
+        }
+    }
+};
+
+TEST_CASE("B21 B22 B25 and both orders of the A pair use only known arrivals",
+          "[release-assignment][assignment-replay][assignment-round]") {
+    using namespace assignment;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_fork_followers.json")).at("map");
+    const auto frames = json::parse(std::ifstream(dir / "v10_release_assignment.json"));
+    const auto g = replay::read_map(map);
+    routing::Router router(g, map.at("speed").get<double>());
+    const TimedDetourPlanner planner(g, map.at("speed").get<double>());
+    struct Example {
+        const char* name;
+        const char* mission;
+        Reason reason;
+        double metres;
+    };
+    const Example examples[] = {
+        {"B21-9",     "-9",  Reason::QueueOrder,       27.885},
+        {"B22-freed", "-9",  Reason::QueueOrder,       27.885},
+        {"B25-12",    "-12", Reason::ClearAlternative,  0.000},
+        {"B25-7",     "-7",  Reason::ProtectedTurn,    40.831},
+        {"B25-9",     "-9",  Reason::QueueOrder,       27.885},
+        {"A21-10",    "-10", Reason::ClearAlternative, 38.137},
+        {"A21-4",     "-4",  Reason::UnknownTime,      57.851},
+        {"A-4",       "-4",  Reason::UnknownTime,      18.586},
+        {"A-10",      "-10", Reason::UnknownTime,      30.614},
+        {"A23-10",    "-10", Reason::ClearAlternative, 38.137},
+        {"A23-4",     "-4",  Reason::UnknownTime,      57.851}
+    };
+    REQUIRE(frames.size() == std::size(examples) + 2);
+    for (const auto& example : examples) {
+        const auto& frame = frames.at(example.name);
+        CAPTURE(example.name, frame.at("control"));
+        on_snapshot(g, router, planner, frame, [&](const auto& saved, const auto&,
+                                                   const auto& moves, const auto& candidates) {
+            ReleaseRound r(g, router, frame, saved, moves);
+            const auto plan = plan_assignment(g, router, candidates, r.queue.jobs, r.queue.turns,
+                                              r.idle, r.incoming, {});
+            const auto* pick = std::get_if<SelectedStart>(&plan.result);
+            REQUIRE(pick);
+            CAPTURE(pick->start.robot, pick->mission, assignment_reason(plan.reason));
+            CHECK(plan.reason == example.reason);
+            CHECK(pick->mission.ends_with(example.mission));
+            CHECK(pick->start.robot == frame.at("idle").get<std::string>());
+            CHECK(pick->seconds.has_value() == (example.reason != Reason::UnknownTime));
+            CHECK(std::abs(cost(g, pick->route).metres - example.metres) < 0.001);
+            if (pick->mission.ends_with("-12")) CHECK(pick->counted_overtake);
+            if (frame.contains("completed")) {
+                CHECK(r.idle.size() == 2);
+                CHECK(frame.at("at_ms").get<Time>() - frames.at("B22-9").at("at_ms").get<Time>() == 483);
+            }
+        });
+    }
+}
+
+TEST_CASE("B22 waits for one confirmed release without giving a busy robot the next job",
+          "[release-assignment][assignment-replay][assignment-round]") {
+    using namespace assignment;
+    using namespace std::chrono_literals;
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto map = json::parse(std::ifstream(dir / "v10_fork_followers.json")).at("map");
+    const auto frames = json::parse(std::ifstream(dir / "v10_release_assignment.json"));
+    const auto& frame = frames.at("B22-9");
+    const auto g = replay::read_map(map);
+    routing::Router router(g, map.at("speed").get<double>());
+    const TimedDetourPlanner planner(g, map.at("speed").get<double>());
+    on_snapshot(g, router, planner, frame, [&](const auto& saved, const auto&,
+                                               const auto& moves, const auto& candidates) {
+        ReleaseRound r(g, router, frame, saved, moves);
+        const auto& head = *r.queue.jobs.front();
+        const ArrivalWait::Time now{};
+        const auto service = std::ranges::find_if(frame.at("routes"), [](const auto& route) {
+            return route.at("robot") == "amr-06";
+        });
+        REQUIRE(service != frame.at("routes").end());
+        const auto reserved = std::ranges::find(saved.bases, "amr-06", &ProtectedRoute::robot);
+        REQUIRE(reserved != saved.bases.end());
+        auto wrong = *service;
+        wrong["yield_from"] = "n050";
+        CHECK_FALSE(recorded_move(g, *reserved, wrong, planner.forecast, frame.at("at_ms").get<Time>()).finishing);
+        for (const auto& peer : r.incoming) {
+            if (peer.start.robot != "amr-02") continue;
+            REQUIRE(candidates.evaluate(head, peer.start, Availability::Finishing));
+            CHECK_FALSE(candidates.evaluate(head, peer.start, Availability::LastEdge));
+        }
+        const auto run = [&](auto time, std::optional<PendingArrival> previous = {}) {
+            return plan_assignment(g, router, candidates, r.queue.jobs, r.queue.turns,
+                                   r.idle, r.incoming, time, previous);
+        };
+        const auto before = plan_assignment(g, router, candidates, r.queue.jobs, r.queue.turns, r.idle, {}, now);
+        const auto* immediate = std::get_if<SelectedStart>(&before.result);
+        REQUIRE(immediate);
+        CHECK(immediate->start.robot == "amr-01");
+        CHECK(std::abs(cost(g, immediate->route).metres - 48.004) < 0.001);
+        const auto result = run(now);
+        REQUIRE(result.reason == Reason::FinishNearby);
+        const auto& wait = std::get<ArrivalWait>(result.result);
+        REQUIRE(wait.after_release);
+        CHECK(wait.robot == "amr-06");
+        CHECK(std::abs(wait.after_release->metres - 27.885) < 0.001);
+        CHECK(wait.deadline == now + 6621ms);
+        auto state = moves.at(wait.robot).state;
+        const PendingArrival pending{head, wait, &state};
+        const auto repeated = run(now + 200ms, pending);
+        REQUIRE(std::holds_alternative<ArrivalWait>(repeated.result));
+        CHECK(std::get<ArrivalWait>(repeated.result).deadline == wait.deadline);
+        // Между назначением и финишем уступки AMR 05 принял ещё два ребра.
+        // Проверяем новый снимок с тем же сроком ожидания AMR 06.
+        const auto& middle = frames.at("B22-review");
+        const auto elapsed = std::chrono::milliseconds(middle.at("at_ms").get<Time>() - frame.at("at_ms").get<Time>());
+        REQUIRE(elapsed == 349ms);
+        on_snapshot(g, router, planner, middle, [&](const auto& next, const auto& held,
+                                                    const auto& robots, const auto& fresh) {
+            ReleaseRound review(g, router, middle, next, robots);
+            CHECK(held.at("amr-05").nodes.size() == 8);
+            const auto& job = *review.queue.jobs.front();
+            REQUIRE(job.id == head.id);
+            const auto without_wait = plan_assignment(g, router, fresh, review.queue.jobs, review.queue.turns,
+                review.idle, review.incoming, now + elapsed);
+            CHECK(without_wait.reason == Reason::UnknownTime);
+            const auto plan = plan_assignment(g, router, fresh, review.queue.jobs, review.queue.turns,
+                review.idle, review.incoming, now + elapsed, PendingArrival{job, wait, &robots.at(wait.robot).state});
+            REQUIRE(plan.reason == Reason::FinishNearby);
+            const auto& kept = std::get<ArrivalWait>(plan.result);
+            CHECK(kept.robot == wait.robot);
+            CHECK(kept.deadline == wait.deadline);
+            const auto stopped = plan_assignment(g, router, fresh, review.queue.jobs, review.queue.turns,
+                review.idle, {}, now + elapsed, PendingArrival{job, wait, &robots.at(wait.robot).state});
+            CHECK(stopped.reason == Reason::UnknownTime);
+            const auto expired = plan_assignment(g, router, fresh, review.queue.jobs, review.queue.turns,
+                review.idle, review.incoming, wait.deadline, PendingArrival{job, wait, &robots.at(wait.robot).state});
+            CHECK(expired.reason == Reason::UnknownTime);
+        });
+        const auto check_start = [](const AssignmentPlan& plan) {
+            const auto* pick = std::get_if<SelectedStart>(&plan.result);
+            REQUIRE(pick);
+            CHECK(pick->start.robot == "amr-01");
+        };
+        check_start(run(wait.deadline, pending));
+        state.set_paused(true);
+        check_start(run(now + 250ms, pending));
+        state.set_paused(false);
+        state.mutable_observed_order()->set_update_id(wait.revision + 1);
+        check_start(run(now + 250ms, pending));
+        state.mutable_observed_order()->set_update_id(wait.revision);
+        check_start(run(now + 250ms, PendingArrival{head, wait, nullptr}));
+        Mission other{.id="also-queued", .map_id=g.map_id, .priority=0};
+        r.queue.jobs.push_back(&other);
+        check_start(run(now));
+        r.queue.jobs.pop_back();
+        std::erase_if(r.incoming, [&](const auto& peer) { return peer.start.robot == wait.robot; });
+        check_start(run(now)); // У второго кандидата впереди три ребра.
+        check_start(run(now + 250ms, pending)); // Закрыт путь или потеряно подтверждение.
+        state.set_driving(false);
+        const auto stop = run(now + 375ms, pending);
+        REQUIRE(std::holds_alternative<ArrivalWait>(stop.result));
+        const auto& closing = std::get<ArrivalWait>(stop.result);
+        CHECK(closing.wake_at() == now + 875ms);
+        state.set_last_node_id("n050");
+        state.mutable_observed_order()->set_idle(true);
+        state.mutable_observed_order()->set_node_sequence(6);
+        const PendingArrival sync{head, closing, &state};
+        const auto again = run(now + 479ms, sync);
+        REQUIRE(std::holds_alternative<ArrivalWait>(again.result));
+        CHECK(std::get<ArrivalWait>(again.result).wake_at() == closing.wake_at());
+        check_start(run(closing.wake_at(), sync));
+        // IDLE и закрытие уступки разделены четырьмя миллисекундами.
+        // Только второй снимок допускает AMR 06 к обычному сравнению.
+        const auto& freed = frames.at("B22-freed");
+        on_snapshot(g, router, planner, freed, [&](const auto& next, const auto&,
+                                                   const auto& robots, const auto& fresh) {
+            ReleaseRound after(g, router, freed, next, robots);
+            REQUIRE(after.idle.size() == 2);
+            const auto& job = *after.queue.jobs.front();
+            REQUIRE(job.id == head.id);
+            const auto plan = plan_assignment(g, router, fresh, after.queue.jobs, after.queue.turns,
+                after.idle, after.incoming, now + 483ms, PendingArrival{job, closing, &state});
+            const auto* pick = std::get_if<SelectedStart>(&plan.result);
+            REQUIRE(pick);
+            CHECK(pick->start.robot == wait.robot);
+            CHECK(pick->start.node == g.node_index.at("n050"));
+            CHECK(pick->start.edge_seconds == 0.);
+            CHECK(std::abs(cost(g, pick->route).metres - wait.after_release->metres) < 0.001);
+        });
+        CHECK(head.state == "QUEUED");
+        CHECK(head.robot_id.empty());
+    });
 }
 
 TEST_CASE("Compare dispatch, waiting and independent work on B17 and A",

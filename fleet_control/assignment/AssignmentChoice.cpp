@@ -1,4 +1,5 @@
 #include "assignment/AssignmentChoice.hpp"
+#include "fms_types.pb.h"
 
 #include <algorithm>
 #include <cmath>
@@ -75,8 +76,7 @@ bool open_without_stop(const Mission& head, Offers offers) {
     });
 }
 
-// Только начало на месте после подтверждённого завершения. Прогноз поездки
-// занятого робота по новому пути не является основанием задержать заявку.
+// При закрытом подъезде сохраняем прежнее правило старта на месте.
 bool finishes_here(const AssignmentOffer& incoming, const AssignmentOffer& idle) {
     const auto& e = incoming.evaluation;
     const auto& start = incoming.start;
@@ -116,6 +116,75 @@ std::optional<ArrivalWait> wait_for_arrival(const Graph& graph, routing::Router&
     return {};
 }
 
+// После освобождения нужен известный путь к той же точке.
+// Время последнего ребра уже входит в срок ожидания.
+std::optional<ApproachCost> nearby_approach(const AssignmentOffer& peer, const AssignmentOffer& idle,
+                                            double limit_metres) {
+    const auto& e = peer.evaluation;
+    if (&peer.job != &idle.job || !peer.state || peer.start.robot == idle.start.robot ||
+        e.availability != Availability::LastEdge || !e.arrival_seconds || e.departure ||
+        !std::isfinite(*e.arrival_seconds) || !std::isfinite(e.approach.seconds) ||
+        e.approach.seconds <= 0 || e.approach.edges.empty() ||
+        e.approach.nodes.size() != e.approach.edges.size() + 1 ||
+        e.approach.nodes.front() != peer.start.node ||
+        e.approach.nodes.back() != idle.evaluation.approach.nodes.back() ||
+        !std::isfinite(e.empty_metres) || e.empty_metres < 0 || e.empty_metres >= limit_metres) return {};
+    return ApproachCost{e.approach.seconds, e.empty_metres};
+}
+
+// Сравниваем с доступным выездом. Время с последнего State не доказывает
+// движение робота и не уменьшает оценку последнего ребра.
+std::optional<ArrivalWait> wait_for_nearby(const Graph& graph, routing::Router& router,
+    const AssignmentOffer& idle, Offers offers, ArrivalWait::Time now, std::optional<PendingArrival> previous) {
+    const auto& job = idle.job;
+    if (idle.evaluation.approach.edges.empty()) return {};
+    if (previous && (&previous->job != &job || !previous->wait.after_release || !previous->state))
+        return {};
+    const auto direct = nominal_cost(graph, router, idle.start.node, job);
+    if (!direct || direct->local) return {};
+    // Если сосед продлил base, время выезда свободного робота может
+    // стать неизвестным. Проверяем выигрыш даже для свободной карты.
+    const auto seconds = std::min(direct->seconds, idle.evaluation.arrival_seconds.value_or(infinity));
+    const auto metres = std::min(direct->metres, idle.evaluation.empty_metres);
+
+    // У финиша State может опередить закрытие прежнего заказа.
+    // Сохраняем только штатный срок сверки, без нового прогноза.
+    if (previous && !previous->state->driving()) {
+        auto wait = previous->wait;
+        // Если робот уже допущен к выбору, решает текущий маршрут.
+        // Доезд по старому прогнозу больше не влияет на выбор исполнителя.
+        const bool released = std::ranges::any_of(offers, [&](const auto& offer) {
+            return &offer.job == &job && offer.start.robot == wait.robot &&
+                   offer.evaluation.availability == Availability::Idle;
+        });
+        if (!released && wait.after_release->metres < metres &&
+            wait.review(graph, *previous->state, false, seconds, now)) return wait;
+        return {};
+    }
+
+    std::optional<ArrivalWait> best;
+    const auto rank = [now](const ArrivalWait& wait) {
+        const auto left = std::chrono::duration<double>(wait.deadline - now).count();
+        return std::tuple{left + wait.after_release->seconds, wait.after_release->metres,
+                          std::string_view(wait.robot)};
+    };
+    for (const auto& peer : offers) {
+        const auto travel = nearby_approach(peer, idle, metres);
+        if (!travel) continue;
+        if (previous) {
+            if (previous->wait.robot != peer.start.robot) continue;
+            auto wait = previous->wait;
+            wait.after_release = travel;
+            if (wait.review(graph, *previous->state, true, seconds, now)) return wait;
+            return {};
+        }
+        auto wait = ArrivalWait::begin(graph, router, job, peer.start, *peer.state, seconds, now, travel);
+        if (wait && wait->review(graph, *peer.state, true, seconds, now) &&
+            (!best || rank(*wait) < rank(*best))) best = std::move(wait);
+    }
+    return best;
+}
+
 } // namespace
 
 std::span<Mission* const> automatic_cohort(std::span<Mission* const> queue) {
@@ -123,6 +192,13 @@ std::span<Mission* const> automatic_cohort(std::span<Mission* const> queue) {
     // Не переносим обгон через ручную заявку, действие или зависимость.
     const auto end = std::ranges::find_if(jobs, [](const Mission* job) { return !comparable_move(*job); });
     return jobs.first(end - jobs.begin());
+}
+
+bool may_wait_nearby(std::span<Mission* const> queue) {
+    if (queue.empty() || !ArrivalWait::eligible(*queue.front())) return false;
+    return std::ranges::none_of(queue.subspan(1), [&](const Mission* other) {
+        return other->map_id == queue.front()->map_id;
+    });
 }
 
 AssignmentChoice choose_assignment(const Graph& graph, routing::Router& router,
@@ -144,9 +220,18 @@ AssignmentChoice choose_assignment(const Graph& graph, routing::Router& router,
                 choice.counted_overtake || open_without_stop(head, offers)};
 
     const auto& first = *choice.candidate;
-    if (!first.clear && !turns.protected_job(head)) {
-        auto wait = wait_for_arrival(graph, router, offers[first.index], offers, now, previous);
-        if (wait) return {Action::WaitForArrival, Reason::FinishOnSite, {}, std::move(wait)};
+    if (!turns.protected_job(head)) {
+        const auto& idle = offers[first.index];
+        // Начинаем сравнение только при открытом выезде. Если выезд закрылся,
+        // проверяем прежний прогноз без переноса срока и без смены робота.
+        const bool reviewing = previous && previous->wait.after_release;
+        if ((first.clear || reviewing) && may_wait_nearby(queue)) {
+            auto wait = wait_for_nearby(graph, router, idle, offers, now, previous);
+            if (wait) return {Action::WaitForArrival, Reason::FinishNearby, {}, std::move(wait)};
+        } else if (!first.clear && !reviewing) {
+            auto wait = wait_for_arrival(graph, router, idle, offers, now, previous);
+            if (wait) return {Action::WaitForArrival, Reason::FinishOnSite, {}, std::move(wait)};
+        }
     }
     if (!first.allowed) return {Action::Recheck, Reason::BlockedDeparture};
     // Неизвестное время подхода сохраняем и после выбора исполнителя.

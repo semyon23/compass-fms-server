@@ -95,7 +95,7 @@ assignment::AssignmentPlan MissionAssigner::plan_automatic(
 
     std::vector<assignment::FinishingStart> incoming;
     if (!turns_.protected_job(head) && assignment::ArrivalWait::eligible(head)) {
-        for (const auto& peer : runner_.finishing_moves(graph, router)) {
+        for (const auto& peer : runner_.finishing_moves(graph, router, MissionRunner::ForecastScope::IncludeYields)) {
             if (previous ? previous->wait.robot != peer.robot_id : waiting_for_arrival(peer.robot_id)) continue;
             if (const auto* state = status(peer.robot_id))
                 incoming.push_back({{peer.robot_id, peer.end_node, peer.edge_seconds}, state});
@@ -537,7 +537,9 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
 
         const auto starts = admission.collect(jobs);
         if (starts.empty()) continue;
-        auto plan = plan_automatic(*graph, router, snapshot_for_map(), jobs, starts, requested);
+        // Сравниваем только допущенные пары. Для решения об ожидании также
+        // видим остальные заявки карты, включая заявки другого приоритета.
+        auto plan = plan_automatic(*graph, router, snapshot_for_map(), remaining, starts, requested);
         const auto reason = assignment::assignment_reason(plan.reason);
         if (const auto* wait = std::get_if<assignment::ArrivalWait>(&plan.result)) {
             auto [entry, fresh] = arrivals_.insert_or_assign(oldest.id, *wait);

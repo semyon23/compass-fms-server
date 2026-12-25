@@ -9,18 +9,21 @@ namespace {
 using Action = AssignmentChoice::Action;
 using Reason = AssignmentChoice::Reason;
 
-// Только старшая заявка может ждать. Имеет смысл проверять лишь того,
-// кто завершит свою поездку прямо в точке её начала.
-void add_finishes(const Graph& graph, const Mission& head, const CandidateEvaluator& evaluator,
+// Отсекаем дальние старты до поиска маршрута.
+void add_finishes(const Graph& graph, std::span<Mission* const> queue, const CandidateEvaluator& evaluator,
                   std::span<const FinishingStart> incoming, std::vector<AssignmentOffer>& offers) {
+    const auto& head = *queue.front();
     if (incoming.empty() || !ArrivalWait::eligible(head)) return;
     const auto goal = graph.find_node(head.steps.front().node_id);
     if (!goal) return;
     const auto nodes = graph.arrival_nodes(*goal);
     if (nodes.size() != 1) return;
+    const bool nearby = may_wait_nearby(queue);
     for (const auto& peer : incoming) {
-        if (!peer.state || peer.start.node != nodes.front()) continue;
-        if (auto e = evaluator.evaluate(head, peer.start, Availability::Finishing))
+        const bool local = peer.start.node == nodes.front();
+        if (!peer.state || (!local && !nearby)) continue;
+        const auto mode = local ? Availability::Finishing : Availability::LastEdge;
+        if (auto e = evaluator.evaluate(head, peer.start, mode))
             offers.push_back({head, peer.start, std::move(*e), peer.state});
     }
 }
@@ -38,7 +41,7 @@ AssignmentPlan plan_assignment(
             offers.push_back({job, start, std::move(*e)});
     }
     const auto idle_count = offers.size();
-    add_finishes(graph, *queue.front(), evaluator, incoming, offers);
+    add_finishes(graph, queue, evaluator, incoming, offers);
     auto choice = choose_assignment(graph, router, queue, turns, offers, now, previous);
     if (choice.action == Action::WaitForArrival && choice.wait)
         return {choice.reason, std::move(*choice.wait)};
@@ -68,6 +71,7 @@ std::string_view assignment_reason(Reason reason) {
     case Reason::UnknownTime: return "unknown_time";
     case Reason::ProtectedTurn: return "protected_turn";
     case Reason::FinishOnSite: return "finish_on_site";
+    case Reason::FinishNearby: return "finish_nearby";
     case Reason::ClearAlternative: return "clear_alternative";
     }
     return "ineligible";

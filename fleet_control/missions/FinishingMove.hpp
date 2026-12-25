@@ -14,7 +14,7 @@ inline bool finishing_move(const Mission& m, const Graph& graph, const traffic::
                            const fms::v1::MoveProgress& progress, const fms::v1::RobotStatus& state,
                            std::int64_t age_ms) {
     if (m.state != "RUNNING" || !m.current_step || *m.current_step < 0 || m.error ||
-        !m.yield_from.empty() || m.transit_yield || m.robot_id != state.robot_id() ||
+        m.robot_id != state.robot_id() ||
         base.robot != m.robot_id || m.map_id != graph.map_id || base.map != graph.map_id ||
         base.version != graph.version || !base.terminal_parking ||
         age_ms < 0 || age_ms > traffic::DetourTiming::state_interval ||
@@ -23,6 +23,13 @@ inline bool finishing_move(const Mission& m, const Graph& graph, const traffic::
     const auto step = static_cast<std::size_t>(*m.current_step);
     if (step + 1 != m.steps.size() || !m.steps[step].actions.empty() ||
         base.edges.size() + 1 != base.nodes.size() || base.reached >= base.edges.size()) return false;
+    // Уступка тоже заканчивается освобождением робота. Учитываем только
+    // его собственный отвод от указанной точки на последнем ребре.
+    if (!m.yield_from.empty() || m.transit_yield) {
+        if (m.yield_from.empty() || step != 0 || m.requested_robot_id != m.robot_id ||
+            graph.find_node(m.yield_from) != base.nodes.front() ||
+            base.edges.size() - base.reached != 1) return false;
+    }
     const auto goal = graph.find_node(m.steps[step].node_id);
     if (!goal || !std::ranges::contains(graph.arrival_nodes(*goal), base.nodes.back())) return false;
     // Проверяем весь путь от последнего подтверждённого узла до финиша.

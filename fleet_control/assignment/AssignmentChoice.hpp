@@ -30,7 +30,7 @@ struct AssignmentChoice {
     // Владелец очереди может записать причину без повторного расчёта.
     enum class Reason {
         Ineligible, IncompleteSnapshot, NoIdleCandidate, BlockedDeparture, QueueOrder,
-        UnknownTime, ProtectedTurn, FinishOnSite, ClearAlternative
+        UnknownTime, ProtectedTurn, FinishOnSite, FinishNearby, ClearAlternative
     };
     Action action = Action::Recheck;
     Reason reason = Reason::Ineligible;
@@ -41,6 +41,10 @@ struct AssignmentChoice {
 
 // Прерываем сравнение перед первой заявкой со специальными правилами.
 [[nodiscard]] std::span<Mission* const> automatic_cohort(std::span<Mission* const> queue);
+
+// Не задерживаем открытый выезд старшей заявки ради прогноза, если
+// освобождённого исполнителя может забрать другая заявка той же карты.
+[[nodiscard]] bool may_wait_nearby(std::span<Mission* const> queue);
 
 // Очередь отсортирована MissionStore. previous относится только к её первой заявке.
 // Сравнение не меняет очередь, действующий срок, задания и резервы.

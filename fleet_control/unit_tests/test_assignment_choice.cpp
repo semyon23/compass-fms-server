@@ -68,6 +68,90 @@ struct Round {
     }
 };
 
+TEST_CASE("A nearby finish must save both time and empty travel", "[release-assignment][assignment-choice]") {
+    Round s;
+    s.open();
+    s.graph.nodes.push_back({"D"});
+    s.graph.node_index.emplace("D", 3);
+    s.graph.edges.push_back({"DB", 3, 1, 5.});
+    s.graph.edge_index.emplace("DB", 2);
+    s.offers[0].evaluation.same_goal.clear();
+    auto& p = s.offers[1];
+    p.start.node = 3;
+    p.evaluation = {Availability::LastEdge, {{3,1},{2},5.}, 5., 10.};
+    routing::Router router(s.graph, 1.);
+    const auto choose = [&] {
+        return choose_assignment(s.graph, router, std::span(s.queue).first(1), s.turns, s.offers, s.now);
+    };
+    const auto first = choose();
+    REQUIRE(first.wait);
+    CHECK(first.reason == Reason::FinishNearby);
+    CHECK(first.wait->deadline == s.now + 8s);
+    CHECK_FALSE(first.selected);
+    SECTION("same time including the margin") {
+        p.evaluation.approach.seconds = 12.;
+        p.evaluation.arrival_seconds = 17.;
+    }
+    SECTION("same distance") { p.evaluation.empty_metres = 20.; }
+    SECTION("not the last edge") { p.evaluation.availability = Availability::Finishing; }
+    SECTION("unknown arrival of the moving robot") { p.evaluation.arrival_seconds.reset(); }
+    SECTION("unknown access for the idle robot") { s.offers[0].evaluation.arrival_seconds.reset(); }
+    SECTION("bad cost") { p.evaluation.approach.seconds = std::numeric_limits<double>::quiet_NaN(); }
+    SECTION("a protected turn") { s.turns.overtaken(s.head); }
+    SECTION("a high priority move") { s.head.priority = 2; }
+    SECTION("stopped by an obstacle") { s.state.set_driving(false); }
+    SECTION("off line") { s.state.set_connection(fms::v1::CONNECTION_STATE_OFFLINE); }
+    SECTION("the actual approach is blocked once the previous order closes") {
+        s.state.set_driving(false);
+        auto e = s.offers.front().evaluation;
+        e.approach = {{3,1},{2},5.};
+        e.arrival_seconds.reset();
+        e.empty_metres = 5.;
+        e.departure->result = Result::UnknownExit;
+        s.offers.pop_back();
+        s.offers.push_back({s.head, {"P",3}, e});
+        const auto choice = choose_assignment(s.graph, router, std::span(s.queue).first(1),
+            s.turns, s.offers, s.now + 100ms, PendingArrival{s.head, *first.wait, &s.state});
+        CHECK_FALSE(choice.wait);
+        CHECK(choice.selected == 0);
+        return;
+    }
+    SECTION("a shorter trip by another idle robot") {
+        auto e = s.offers.front().evaluation;
+        e.approach = {{3,1},{2},5.};
+        e.arrival_seconds = e.empty_metres = 5.;
+        s.offers.push_back({s.head, {"closer",3}, e});
+        const auto choice = choose_assignment(s.graph, router, std::span(s.queue).first(1),
+            s.turns, s.offers, s.now + 100ms, PendingArrival{s.head, *first.wait, &s.state});
+        CHECK_FALSE(choice.wait);
+        CHECK(choice.selected == 2);
+        return;
+    }
+    SECTION("equal forecasts are independent of input order") {
+        auto q = s.state;
+        q.set_robot_id("Q");
+        AssignmentOffer alternative{s.head, {"Q",3,5.}, p.evaluation, &q};
+        s.offers.push_back(alternative);
+        const auto check_first = [&] {
+            const auto choice = choose();
+            REQUIRE(choice.wait);
+            CHECK(choice.wait->robot == "P");
+        };
+        check_first();
+        const auto other = s.offers[1];
+        s.offers.pop_back();
+        s.offers.pop_back();
+        s.offers.push_back(alternative);
+        s.offers.push_back(other);
+        check_first();
+        return;
+    }
+    const auto choice = choose();
+    CHECK_FALSE(choice.wait);
+    CHECK(choice.action == Action::StartHead);
+    CHECK(choice.selected == 0);
+}
+
 TEST_CASE("Only a free robot can start a job and a forecast expires once", "[assignment-choice]") {
     Round s;
     const auto pending = s.choose();
