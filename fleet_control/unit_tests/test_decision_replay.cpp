@@ -1,4 +1,5 @@
 #include "LinkedFrame.hpp"
+#include "FollowingScene.hpp"
 #include "ReplayScene.hpp"
 #include "fleet/Availability.hpp"
 #include "assignment/ReadyAllocation.hpp"
@@ -220,6 +221,7 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
     }
     REQUIRE(actual_record.dump() == frame.at("gate").dump());
     // Сначала сверили предложение gate. Теперь отделяем ожидание от выдачи.
+    bool following_wait = false;
     if (const auto row = frame.find("following_choice"); row != frame.end() && row->at("action") != "detour") {
         REQUIRE(actual.granted);
         REQUIRE(actual.detour);
@@ -237,7 +239,10 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
         REQUIRE(row->at("direct_ms") == direct->drive + direct->penalty);
         REQUIRE(row->at("detour_ms") == via->drive + via->penalty);
         const auto left = row->at("left_ms").get<Time>();
-        REQUIRE(left > 0);
+        const bool approach = row->at("action") == "approach";
+        const bool before_window = approach && row->contains("detour_edges") && row->at("detour_edges") == 0;
+        if (before_window) REQUIRE(left >= 0);
+        else REQUIRE(left > 0);
         REQUIRE(left <= DetourTiming::max_exit_wait);
         REQUIRE(left <= via->drive + via->penalty - direct->drive - direct->penalty);
         if (row->at("action") == "sync") {
@@ -247,12 +252,22 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
             REQUIRE(chain.back().at("state") == "moving");
             REQUIRE(chain.back().at("recheck_at") != "");
         }
-        if (row->at("action") != "approach") {
+        if (!approach) {
             REQUIRE((row->at("action") == "wait" || row->at("action") == "sync"));
-            REQUIRE_FALSE(frame.contains("window_edges"));
             REQUIRE(can_wait(wanted.nodes[old - 1]));
-            return {.released_nodes = old};
+            if (!row->contains("detour_edges")) {
+                REQUIRE_FALSE(frame.contains("window_edges"));
+                return {.released_nodes = old};
+            }
+            // Пересчитаем и окно отклонённого объезда. Пустое окно не даёт срока.
+            REQUIRE(row->at("detour_edges").get<std::size_t>() > 0);
+            REQUIRE(row->at("detour_edges") == frame.at("window_edges"));
+            following_wait = true;
         }
+    }
+    if (const auto row = frame.find("following_choice"); row != frame.end() && row->at("action") == "approach") {
+        const auto& chain = frame.at("following_chain");
+        const auto& window = planner.grant_window;
         const auto advance = row->value("advance_edges", std::size_t{0});
         if (advance) {
             REQUIRE(chain.size() == 1);
@@ -456,6 +471,7 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
         REQUIRE_FALSE(frame.value("hold_before_fork", false));
     }
     REQUIRE(result == frame.at("window_edges").get<std::size_t>());
+    if (following_wait) return {.released_nodes = old};
     if (yielding) {
         REQUIRE(group == frame.end());
         REQUIRE(TransitYield::should_check(actual, old, result));
@@ -469,6 +485,44 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
                          frame.at("occupants").get<std::vector<TrafficOccupant>>(), compare_history, tick);
 }
 } // namespace
+
+TEST_CASE("A usable detour window can lead to waiting on the original first base",
+          "[following-first][following-departure][decision-replay]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto rows = json::parse(std::ifstream(dir / "following_departure.json"));
+    for (const auto* key : {"B27-8-847", "B28-8-846"}) {
+        CAPTURE(key);
+        const auto& row = rows.at(key);
+        following_test::Frame scene("", &row);
+        TimedDetourPlanner planner(scene.graph, 1.);
+        routing::Router router(scene.graph, 1.);
+        auto f = row.at("context");
+        for (auto k : {"wanted", "held", "occupants"}) f[k] = row.at(k);
+        const auto links = scene.queue();
+        f["following_chain"] = links;
+        const auto original = replay_frame(scene.graph, router, planner, f);
+        REQUIRE(original.detour);
+        REQUIRE(f.at("stage_first_base") == true);
+        REQUIRE(f.at("window_edges") == 2);
+        // Моделируем ответ допуска для свободной стартовой точки. До этой
+        // правки FMS не запрашивала остановку на ней в первой выдаче.
+        const auto start = scene.wanted.nodes.front();
+        REQUIRE_FALSE(planner.grant_window.is_junction(start));
+        f["can_wait"][std::to_string(start)] = true;
+        FollowingReview review;
+        const auto choice = review.choose({scene.graph, planner.grant_window, scene.wanted,
+            *original.detour, links, {}, {}, true, false, 0, true});
+        REQUIRE(choice.action == FollowingReview::Action::Wait);
+        f["following_choice"] = {{"action","wait"}, {"peer",choice.peer}, {"advance_edges",0},
+            {"detour_edges",f.at("window_edges")}, {"direct_ms",choice.direct_ms},
+            {"detour_ms",choice.detour_ms},
+            {"left_ms",std::chrono::duration_cast<std::chrono::milliseconds>(choice.until.time_since_epoch()).count()}};
+        const auto kept = replay_frame(scene.graph, router, planner, f);
+        CHECK_FALSE(kept.granted);
+        CHECK_FALSE(kept.detour);
+        CHECK(kept.released_nodes == 1);
+    }
+}
 
 TEST_CASE("v10 can reserve a shared goal on the last approach edge",
           "[rolling-point][decision-replay]") {

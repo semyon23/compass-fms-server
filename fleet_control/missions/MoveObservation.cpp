@@ -45,8 +45,10 @@ std::optional<Renewal> MoveObservation::renewal(const TimedDetourPlanner& planne
     return Renewal{*time, !requested};
 }
 
-bool MoveObservation::at_last_edge_end() const {
-    if (base.reached + 2 != base.nodes.size() || base.nodes.back() >= graph.nodes.size()) return false;
+bool at_last_edge_end(const Graph& graph, const ProtectedRoute& base, const fms::v1::RobotStatus& state) {
+    if (!state.has_pose() || state.pose().map_id() != graph.map_id || base.nodes.size() < 2 ||
+        base.reached != base.nodes.size() - 2 || base.nodes.back() >= graph.nodes.size() ||
+        base.nodes[base.reached] >= graph.nodes.size()) return false;
     const auto& from = graph.nodes[base.nodes[base.reached]];
     const auto& end = graph.nodes[base.nodes.back()];
     const auto& pose = state.pose();
@@ -103,7 +105,7 @@ DetourObservation MoveObservation::motion(const TrafficForecast& forecast, Time 
     if (state.driving() || age_ms <= DetourTiming::limits.max_sample_age)
         observation.confirmed_exit_edges = progress.released_nodes() - reached - 1;
     if (observation.confirmed_exit_edges && on_node) observation.departure_state_ms = sample_ms;
-    if (observation.confirmed_exit_edges == 1 && stopped && at_last_edge_end())
+    if (observation.confirmed_exit_edges == 1 && stopped && at_last_edge_end(graph, base, state))
         observation.arrival = DetourObservation::Arrival{sample_ms, {graph.version, revision}};
     if (!observation.fresh) return observation;
 

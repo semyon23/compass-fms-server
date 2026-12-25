@@ -28,6 +28,7 @@ struct FollowingQueue {
         std::uint32_t revision{}; // Номер принятой роботом команды.
         bool has_exit{};
         bool adjacent_update{}; // Два сообщения одного заказа на соседних узлах.
+        bool arriving{}; // Остановка у конца последнего ребра. Узел ещё не подтверждён.
     };
 
     const Graph& graph;

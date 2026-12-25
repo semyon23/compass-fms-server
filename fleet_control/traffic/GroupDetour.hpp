@@ -145,6 +145,7 @@ std::optional<GroupTurn> group_detour(
     std::size_t grant, const ProtectedRoute& leader, const DetourObservation& motion,
     std::span<const ReadyPassage> peers, GroupTurn::Clock::time_point now,
     const FixedRouteGate::CanWait& safe, const DepartureOrder* order = nullptr,
-    const DetourWait* waiting = nullptr);
+    const DetourWait* waiting = nullptr,
+    std::optional<GroupTurn::Clock::time_point> following_until = {});
 
 } // namespace traffic

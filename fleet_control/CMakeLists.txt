@@ -190,6 +190,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_traffic_decision.cpp
             unit_tests/test_base_boundary.cpp
             unit_tests/test_following_queue.cpp
+            unit_tests/test_following_departure.cpp
             unit_tests/test_rolling_renewal.cpp
             unit_tests/test_move_observation.cpp
             unit_tests/test_deadlock.cpp

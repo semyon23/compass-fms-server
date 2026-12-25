@@ -41,6 +41,9 @@ struct MissionRunner::GrantRoute {
 
     void run();
     bool wait_for_yield();
+    // До расчёта границы возможен только подъезд. После расчёта — только ожидание.
+    bool review_following(std::size_t detour_edges);
+    std::optional<traffic::GrantTime> following_group(const traffic::ProtectedRoute& leader) const;
 
 private:
     traffic::RouteContinuation evaluate(Tail mode, const routing::Route* detour);
@@ -53,11 +56,10 @@ private:
     bool stop_for_review();
     void check_previous_approach();
     void check_service_turn();
-    bool review_following();
     bool can_review_following() const;
+    std::optional<traffic::GrantTime> following_deadline() const;
     bool following_stop(std::size_t offset) const;
     traffic::GateResult following_prefix(const traffic::FollowingQueue::Link& leader);
-    std::optional<traffic::GrantTime> following_deadline() const;
     bool request_yield();
     bool try_side_exit();
     bool try_junction();

@@ -1,4 +1,5 @@
 #include "missions/FollowingQueue.hpp"
+#include "missions/MoveObservation.hpp"
 #include "fleet/Availability.hpp"
 #include "traffic/PointPassage.hpp"
 #include "traffic/RouteTail.hpp"
@@ -91,7 +92,7 @@ bool adjacent_update(const FollowingQueue& queue, const TrafficOccupant& owner,
         base.version != path.version || base.nodes.size() != base.edges.size() + 1) return false;
     const auto& s = *peer.robot;
     const auto& move = peer.step->move;
-    if (!s.driving() || !s.localized() || s.pose().map_id() != path.map ||
+    if (!s.localized() || s.pose().map_id() != path.map ||
         owner.map != path.map || owner.node != s.last_node_id() ||
         owner.pose->order != s.observed_order().order_id() ||
         owner.pose->sequence != s.observed_order().node_sequence() || owner.pose->sequence % 2 ||
@@ -99,6 +100,10 @@ bool adjacent_update(const FollowingQueue& queue, const TrafficOccupant& owner,
         move.released_nodes() != base.nodes.size() || move.last_node_index() != base.reached)
         return false;
     const std::size_t index = owner.pose->sequence / 2;
+    // У конца base State с новым узлом может прийти первым. Разрешена
+    // только сверка. Остановку на промежуточном ребре так не трактуем.
+    if (!s.driving() && (index != base.reached + 1 || index != base.edges.size() ||
+                        !stopped_on_node(s, queue.graph, owner.node))) return false;
     const auto [low, high] = std::minmax(index, base.reached);
     if (high >= base.nodes.size() || high != low + 1 ||
         queue.graph.find_node(owner.node) != base.nodes[index] ||
@@ -139,7 +144,8 @@ void to_json(nlohmann::json& out, const FollowingQueue::Link& link) {
     out = {{"robot", link.robot}, {"target", link.target}, {"state", reason(link.state)},
            {"direction", direction}, {"occupied", link.occupied}, {"progress", link.progress},
            {"recheck_at", link.recheck_at}, {"key", link.key}, {"free_edges", link.free_edges},
-           {"adjacent_update", link.adjacent_update}, {"revision", link.revision}, {"has_exit", link.has_exit}};
+           {"adjacent_update", link.adjacent_update}, {"revision", link.revision}, {"has_exit", link.has_exit},
+           {"arriving", link.arriving}};
 }
 
 std::vector<FollowingQueue::Link> FollowingQueue::inspect(const ProtectedRoute& wanted) const {
@@ -176,6 +182,7 @@ std::vector<FollowingQueue::Link> FollowingQueue::inspect(const ProtectedRoute& 
 
         link.revision = peer.step->move.confirmed_revision();
         link.has_exit = base->reached < base->edges.size();
+        link.arriving = link.state == State::Stopped && at_last_edge_end(graph, *base, *peer.robot);
         const auto& route = link.state == State::WaitingBase ? *peer.plan : *base;
         const bool same = follows(path, next, *base, route);
         link.direction = same ? Direction::Same : Direction::Other;

@@ -8,6 +8,11 @@ using Path = std::span<const std::uint32_t>;
 constexpr auto horizon = GrantWindow::intersection_lookahead;
 constexpr Time margin = DetourTiming::limits.release_margin;
 
+// Стоимость очереди и первый выезд должны использовать один порядок.
+bool ahead(const ReadyPassage& a, const ReadyPassage& b) {
+    return a.rank != b.rank ? a.rank > b.rank : a.path.key < b.path.key;
+}
+
 // Конец встречного участка в каждом из двух путей. Совпадения узла мало.
 std::pair<std::size_t, std::size_t> overlap(Path a, Path b, GrantWindow::PassageEdges* touched = nullptr,
                                             GrantWindow::PassageEdges* reverse = nullptr) {
@@ -344,7 +349,8 @@ std::optional<GroupTurn> group_detour(
     const GrantWindow& window, const ReadyPassage& self, const routing::Route& via,
     std::size_t grant, const ProtectedRoute& leader, const DetourObservation& motion,
     std::span<const ReadyPassage> peers, GroupTurn::Clock::time_point now,
-    const FixedRouteGate::CanWait& safe, const DepartureOrder* order, const DetourWait* waiting) {
+    const FixedRouteGate::CanWait& safe, const DepartureOrder* order, const DetourWait* waiting,
+    std::optional<GroupTurn::Clock::time_point> following_until) {
     const auto& a = self.path;
     const auto valid = [&](const ProtectedRoute& p) {
         return p.map == a.map && p.version == a.version && p.nodes.size() == p.edges.size() + 1 &&
@@ -362,6 +368,10 @@ std::optional<GroupTurn> group_detour(
     const auto straight = drive(edges), detour = drive(via.edges);
     if (detour == kForever || detour <= straight) return {};
     const auto budget = std::min(detour - straight, GroupTurn::max_wait);
+    // У ведомого и встречных может быть общая часть даже на объезде.
+    // Ранее закреплённый порядок проверяется по прежним условиям.
+    const bool following = !order && following_until.has_value();
+    if (following && *following_until <= now) return {};
     // Готовность встречного сама по себе не отменяет очередь. Проверяем
     // разворот, тот же заказ лидера и ещё действующее ожидание.
     const bool agreed = order && waiting && waiting->confirmed_exit && !waiting->review &&
@@ -392,14 +402,17 @@ std::optional<GroupTurn> group_detour(
     const auto travel = drive(Path(leader.edges).subspan(leader.reached, count));
     if (travel >= budget - margin) return {};
     const auto release = travel + margin;
-    if (!agreed && release <= DetourTiming::max_exit_wait) return {};
+    if (!following && !agreed && release <= DetourTiming::max_exit_wait) return {};
 
     GroupTurn turn;
     turn.detour.add(detour, 0);
     turn.direct.add(straight, release);
-    // Считаем время до первого узла ПОСЛЕ конфликта. Для проезда
-    // встречных первыми проверяем оптимистичный вариант, без очереди за лидером.
-    struct Bid { Time drive, clear; bool can_pass; };
+    // Учитываем время до освобождения общей части, а не до входа на неё.
+    struct Bid {
+        const ReadyPassage* peer;
+        Time drive, clear, crossing;
+        bool can_pass;
+    };
     std::vector<Bid> bids;
     Time after_peers = release;
     bool queue_on_detour = false;
@@ -420,26 +433,51 @@ std::optional<GroupTurn> group_detour(
         const auto through = clear(edges, end), around_time = clear(via.edges, via_end);
         const auto duration = drive(tail);
         if (through >= kForever - release || duration == kForever) return {};
-        turn.detour.add(duration, around_time);
+        // Проезд независимого соседа не задерживаем из-за чужого выезда.
+        const bool behind = following && std::ranges::any_of(
+            Path(leader.nodes).subspan(leader.reached, count),
+            [&](auto node) { return std::ranges::contains(nodes, node); });
+        const auto start = behind ? release : Time{};
+        turn.detour.add(duration, std::max(around_time, start));
         turn.direct.add(duration, end ? release + through : 0);
         turn.participants.push_back(b.key);
         last = std::max(last, end);
         queue_on_detour |= around_time > through;
         // Тот, кому нужна наша стартовая точка, первым проехать не может.
-        const bool can_pass = end && !via_end && !std::ranges::contains(nodes, path.front());
+        const bool can_pass = end && (following || !via_end) && !std::ranges::contains(nodes, path.front());
+        Time crossing = 0;
         if (can_pass) {
             if (back >= tail.size()) return {};
             turn.yielding.push_back(b.key);
-            after_peers = std::max(after_peers, clear(tail, back));
+            if (following) {
+                GrantWindow::PassageEdges reverse;
+                const auto exit = opposing_exit(window, path, nodes, reverse);
+                if (!exit || exit <= back) return {};
+                crossing = clear(tail, exit - 1);
+            } else {
+                after_peers = std::max(after_peers, clear(tail, back));
+            }
         }
-        bids.push_back({duration, through, can_pass});
+        bids.push_back({&peer, duration, through, crossing, can_pass});
     }
-    if ((!queue_on_detour && !agreed) || turn.yielding.empty()) return {};
+    if ((!queue_on_detour && !agreed && !following) || turn.yielding.empty()) return {};
+    if (following) {
+        std::ranges::sort(bids, [](const Bid& a, const Bid& b) { return ahead(*a.peer, *b.peer); });
+        // Встречные освобождают полосу по очереди. Каждый доезжает до своего выхода.
+        for (const auto& bid : bids) {
+            if (!bid.can_pass) continue;
+            turn.peers_first.add(bid.drive, after_peers);
+            after_peers += std::min(bid.crossing, kForever - after_peers);
+        }
+    }
     turn.peers_first.add(straight, after_peers);
-    for (const auto& bid : bids)
+    for (const auto& bid : bids) {
+        if (following && bid.can_pass) continue;
         turn.peers_first.add(bid.drive, bid.can_pass || !bid.clear ? 0 :
             after_peers + std::min(bid.clear, kForever - after_peers));
-    const bool peers_first = after_peers < budget && !turn.direct.beats(turn.peers_first);
+    }
+    const bool peers_first = following ? turn.peers_first.beats(turn.direct) :
+        after_peers < budget && !turn.direct.beats(turn.peers_first);
     // При изменении выгодного порядка новая проверка не навязывает старое решение.
     if (agreed && peers_first) return {};
     const auto best = peers_first ? turn.peers_first : turn.direct;
@@ -461,8 +499,7 @@ std::optional<GroupTurn> group_detour(
         const ReadyPassage* first = nullptr;
         for (const auto& candidate : peers) {
             if (!std::ranges::contains(turn.yielding, candidate.path.key)) continue;
-            if (first && (candidate.rank < first->rank ||
-                (candidate.rank == first->rank && candidate.path.key >= first->path.key))) continue;
+            if (first && !ahead(candidate, *first)) continue;
             const auto& b = candidate.path;
             const auto nodes = Path(b.nodes).subspan(b.reached, 1 + std::min(horizon, b.edges.size() - b.reached));
             GrantWindow::PassageEdges reverse;
@@ -491,6 +528,7 @@ std::optional<GroupTurn> group_detour(
     turn.exit_node = leader.nodes[leave];
     turn.revision = motion.moving_order->revision;
     turn.until = now + std::chrono::milliseconds(budget);
+    if (following) turn.until = std::min(turn.until, *following_until);
     if (agreed) {
         using std::chrono::milliseconds;
         turn.order = *order;

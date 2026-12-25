@@ -15,7 +15,11 @@ bool MissionRunner::GrantWindowCheck::deferred() {
     }
     if (wait_for_group() || try_joint_exit()) return true;
     find_early_exit();
+    // Не тратим срок на закрытый выезд. Выбранную очередь здесь не меняем.
+    const bool following = detour && !group && !hold_for_review && grant_edges &&
+        reviewed.review_following(grant_edges);
     pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
+    if (following) return true;
     if (hold_for_review) {
         if (hold_branch && reviewed.timing.branch && job.candidate.rank.wait_ms < traffic::DetourTiming::max_exit_wait) {
             // Повторный State сохраняет исходный срок на этой границе.
@@ -48,8 +52,12 @@ bool MissionRunner::GrantWindowCheck::wait_for_group() {
             runner.has_ready_opposing(*job.graph, *job.mission, pass.opposing, direct_nodes, pass.now, &peers);
             runner.has_ready_opposing(*job.graph, *job.mission, pass.opposing, next_nodes.first(grant_edges + 1), pass.now, &peers);
             const auto* order = check_order ? &pass.branches.orders.at(reviewed.timing.waiting->blocker) : nullptr;
+            // Сравниваем выезды, пока ещё нет выданной или согласованной очереди.
+            const auto until = group && !group->order && !group->retained_order && !peers.empty()
+                ? reviewed.following_group(*leader) : std::nullopt;
             auto proposal = traffic::group_detour(window, {job.wanted, job.candidate.rank}, *detour, grant_edges,
-                *leader, reviewed.timing.observe(*leader), peers, job.decision_tick, job.can_wait, order, reviewed.timing.waiting);
+                *leader, reviewed.timing.observe(*leader), peers, job.decision_tick, job.can_wait, order,
+                reviewed.timing.waiting, until);
             if (const auto* turn = runner.passage_order_.consider(job.mission->id, std::move(proposal), pass.follow_turn)) {
                 pass.capture.observe([&](json& f) {
                     f["group_wait"] = {{"leader", turn->key}, {"leave", turn->leave},
@@ -57,6 +65,10 @@ bool MissionRunner::GrantWindowCheck::wait_for_group() {
                         {"first", turn->first().key}, {"exit", turn->first().nodes.back()},
                         {"finish_ms", {turn->detour.finish, turn->direct.finish, turn->peers_first.finish}}};
                     if (turn->order) f["group_wait"]["departure_order"] = true;
+                    if (until) {
+                        f["group_wait"]["following"] = true;
+                        f["group_wait"]["wait_ms"] = {turn->detour.wait, turn->direct.wait, turn->peers_first.wait};
+                    }
                 });
                 spdlog::info("[traffic] group wait: {} for {} to {} (detour/direct/others {} / {} / {} ms)",
                     job.mission->id, turn->key, job.graph->nodes[turn->exit_node].id,
