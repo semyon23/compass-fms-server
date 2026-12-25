@@ -484,7 +484,7 @@ private:
         DepartureProtection& protection, std::optional<traffic::TrafficPassages>& passages);
     std::optional<routing::Route> point_departure_path(const Graph& graph, std::uint32_t from, const std::string& robot,
         std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
-        std::optional<std::uint32_t> destination = {});
+        std::optional<std::uint32_t> destination = {}, const Mission* guest = nullptr);
     const traffic::ProtectedRoute* confirmed_transit_base(const Mission& move) const;
     std::optional<traffic::TransitClearance> transit_clearance(
         const GrantCandidate& candidate, const Graph& graph, const traffic::ProtectedRoute& current,

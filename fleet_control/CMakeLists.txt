@@ -108,6 +108,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/JointBase.cpp
         traffic/LinkedPassages.cpp
         traffic/TransitYield.cpp
+        traffic/ServiceParking.cpp
         traffic/Deadlock.cpp
         traffic/DeadlockPlanner.cpp
         traffic/GrantWindow.cpp
@@ -196,6 +197,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_parking_exit.cpp
             unit_tests/test_transit_yield.cpp
             unit_tests/test_work_point.cpp
+            unit_tests/test_service_parking.cpp
             unit_tests/test_recovery_admission.cpp
             routing/Router.cpp
             maps/Graph.cpp
@@ -248,6 +250,7 @@ if(FMS_BUILD_TESTS)
             traffic/JointBase.cpp
             traffic/LinkedPassages.cpp
             traffic/TransitYield.cpp
+            traffic/ServiceParking.cpp
             traffic/GrantWindow.cpp
             traffic/AssignmentTraffic.cpp
     )

@@ -5,6 +5,7 @@
 #include "traffic/TransitYield.hpp"
 
 #include <algorithm>
+#include <format>
 #include <iterator>
 #include <unordered_map>
 #include <unordered_set>
@@ -309,6 +310,25 @@ std::optional<routing::Route> departure(
     return {};
 }
 
+std::optional<traffic::ServiceVisit> service_visit(const Graph& graph, std::uint32_t point,
+    const Mission& guest, std::uint32_t attempt, const traffic::ProtectedRoute& base,
+    std::span<const std::vector<std::string>> routes) {
+    const auto step = current_stop(guest);
+    if (!step || guest.state != "RUNNING" || !guest.current_step || guest.robot_id.empty() ||
+        guest.map_id != graph.map_id || guest.robot_id != base.robot || base.map != graph.map_id ||
+        base.version != graph.version || base.reached >= base.nodes.size() || point >= graph.nodes.size() ||
+        base.key != std::format("{}/{}/s{}", guest.id, attempt, *step) ||
+        *step >= routes.size() || routes[*step].empty() || routes[*step].back() != graph.nodes[point].id) return {};
+
+    // При нескольких въездах на станцию нужен именно выбранный физический узел.
+    // Без плана следующего шага можно оценить только подъезд.
+    const auto next = *step + 1;
+    traffic::ServiceVisit visit{guest.robot_id, base.nodes.back(), {}};
+    if (next < guest.steps.size() && next < routes.size() && !routes[next].empty() &&
+        routes[next].front() == graph.nodes[point].id) visit.next = graph.find_node(routes[next].back());
+    return visit;
+}
+
 std::optional<routing::Route> departure_with_traffic(
     const Graph& graph, routing::Router& router, const traffic::GrantWindow& window,
     std::uint32_t from, std::string_view robot, const DepartureTraffic& traffic_state,
@@ -376,11 +396,18 @@ std::optional<routing::Route> departure_with_traffic(
     if (approach)
         others.push_back({approach->robot, approach->key, graph.map_id, graph.version,
                           {waiting->node}, {}, 0, true});
-    auto near = traffic::near_point_departure(graph, router, window,
-        {occupants, others, traffic_state.goals, continuations, nearby->passages},
-        std::string(robot), from, nearby->destination);
-    if (near && (!regular || near->seconds < regular->seconds)) return near;
-    return regular;
+    const traffic::TransitSnapshot snapshot{occupants, others, traffic_state.goals, continuations, nearby->passages};
+    auto near = traffic::near_point_departure(graph, router, window, snapshot,
+                                              std::string(robot), from, nearby->destination);
+    auto nearest = near && (!regular || near->seconds < regular->seconds) ? std::move(near) : std::move(regular);
+    if (!nearest || !nearby->visit || nearby->destination || waiting) return nearest;
+    // Собственную base пропускали при проверке соседей. Если владельцу
+    // уже выдали задание, начинать новый служебный переезд нельзя.
+    if (traffic_state.held.contains(std::string(robot))) return {};
+    auto choice = traffic::choose_service_parking(graph, router, window, snapshot, std::string(robot),
+                                                   *nearby->visit, std::move(*nearest));
+    if (choice.selected.action == traffic::ParkingCost::Action::NoExit) return {};
+    return std::move(choice.route);
 }
 
 bool approach_keeps_exit(

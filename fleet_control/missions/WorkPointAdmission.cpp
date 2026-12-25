@@ -293,7 +293,7 @@ bool MissionRunner::work_point_assignment(const Mission& mission, const Graph& g
 
 std::optional<routing::Route> MissionRunner::point_departure_path(const Graph& graph, std::uint32_t from,
     const std::string& robot, std::span<Mission* const> active, std::span<const traffic::TrafficOccupant> occupants,
-    std::optional<std::uint32_t> destination) {
+    std::optional<std::uint32_t> destination, const Mission* guest) {
     auto* router = maps_.router(graph.map_id);
     const auto* planner = maps_.timed_detour(graph.map_id);
     if (!router || !planner) return {};
@@ -303,7 +303,17 @@ std::optional<routing::Route> MissionRunner::point_departure_path(const Graph& g
     const bool check_near = traffic_ready();
     if (destination && !check_near) return {};
     const auto protection = departure_protection(graph, active, robot, check_near);
-    const work_point::NearbyExit nearby{protection.passages, destination};
+    work_point::NearbyExit nearby{protection.passages, destination};
+    // Учитываем следующий шаг только при выборе стоянки. Повторный допуск
+    // уже созданного переезда не может подменить его цель.
+    if (check_near && guest && !destination) {
+        const auto plan = plans_.find(guest->id);
+        const auto base = traffic_routes_.find(guest->robot_id);
+        if (plan != plans_.end() && base != traffic_routes_.end() &&
+            plan->second.traffic_version == graph.version && plan->second.status_instance == mission_stream_instance_)
+            nearby.visit = work_point::service_visit(graph, from, *guest, journal_attempt(guest->id),
+                                                      base->second, plan->second.routes);
+    }
     return work_point::departure_with_traffic(graph, *router, planner->grant_window, from, robot,
         {occupants, traffic_routes_, protection.goals, protection.exits}, {}, check_near ? &nearby : nullptr);
 }
@@ -399,7 +409,7 @@ std::optional<yielding::Request> MissionRunner::point_departure() {
         if (next->state == "QUEUED" && (next->requested_robot_id.empty() || next->requested_robot_id == robot.robot_id) &&
             work_point_assignment(*next, *graph, robot.robot_id, *from)) continue;
 
-        const auto path = point_departure_path(*graph, *from, robot.robot_id, active, occupants);
+        const auto path = point_departure_path(*graph, *from, robot.robot_id, active, occupants, {}, next);
         if (!path) {
             if (!was_waiting && !waiting_for_point_departure_) {
                 spdlog::info("[traffic] robot {} waits for a free parking spot to clear work point {}",

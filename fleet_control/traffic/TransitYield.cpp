@@ -2,11 +2,30 @@
 
 #include "missions/WorkPoint.hpp"
 #include "traffic/PointPassage.hpp"
+#include "traffic/ServiceParking.hpp"
 
 #include <algorithm>
 #include <utility>
 
 namespace traffic {
+
+std::vector<TrafficOccupant> parking_fleet(const Graph& graph, const TransitSnapshot& snapshot,
+                                           std::span<const TrafficOccupant> fleet) {
+    std::vector<TrafficOccupant> parked(fleet.begin(), fleet.end());
+    for (auto& robot : parked) {
+        const auto base = std::ranges::find(snapshot.bases, robot.robot, &ProtectedRoute::robot);
+        if (base != snapshot.bases.end() && base->map == graph.map_id &&
+            base->terminal_parking && !base->nodes.empty()) {
+            robot.node = graph.nodes[base->nodes.back()].id;
+            robot.pose.reset();
+        } else if (!robot.stationary || robot.has_mission) {
+            robot.node.clear();
+            robot.pose.reset();
+        }
+    }
+    return parked;
+}
+
 namespace {
 
 constexpr std::size_t max_parking_choices = 3;
@@ -25,15 +44,20 @@ PointPassage body_at_stop(const Graph& graph, const TransitSnapshot& snapshot,
     return PointPassage(graph, dimensions, {}, ProjectedStop{robot, stop});
 }
 
+} // namespace
+
 bool preserves_passages_at_stop(const Graph& graph, const TransitSnapshot& snapshot,
-                               const std::string& robot, std::uint32_t stop) {
+                                const std::string& robot, std::uint32_t stop) {
     if (snapshot.passages.empty()) return true;
     const auto parked = body_at_stop(graph, snapshot, robot, stop);
     return !parked.unknown_geometry() && std::ranges::none_of(snapshot.passages, [&](const auto& passage) {
-        return passage.robot != robot && parked.edge_blocker(passage.robot, passage.edge).has_value();
+        if (passage.robot == robot) return false;
+        const auto& edge = graph.edges.at(passage.edge);
+        return edge.from == stop || edge.to == stop || parked.edge_blocker(passage.robot, passage.edge).has_value();
     });
 }
 
+namespace {
 std::optional<routing::Route> parking_path(const Graph& graph, routing::Router& router,
     const GrantWindow& window, const TransitSnapshot& snapshot, const std::string& robot,
     std::uint32_t from, const std::function<bool(std::uint32_t)>& can_park,
@@ -133,23 +157,8 @@ bool keeps_continuations(const Graph& graph, routing::Router& router, const Tran
     if (snapshot.exits.empty()) return true;
     // Для будущего движения оставляем в геометрии стоянки. Проезжающий
     // робот нужен для своих габаритов, его текущая поза здесь временная.
-    const auto parking_geometry = [&](std::span<const TrafficOccupant> fleet) {
-        std::vector<TrafficOccupant> parked(fleet.begin(), fleet.end());
-        for (auto& robot : parked) {
-            const auto base = std::ranges::find(snapshot.bases, robot.robot, &ProtectedRoute::robot);
-            if (base != snapshot.bases.end() && base->map == graph.map_id &&
-                base->terminal_parking && !base->nodes.empty()) {
-                robot.node = graph.nodes[base->nodes.back()].id;
-                robot.pose.reset();
-            } else if (!robot.stationary || robot.has_mission) {
-                robot.node.clear();
-                robot.pose.reset();
-            }
-        }
-        return PointPassage(graph, parked, {});
-    };
-    const auto before = parking_geometry(snapshot.occupants);
-    const auto after = parking_geometry(projected);
+    const PointPassage before(graph, parking_fleet(graph, snapshot, snapshot.occupants), {});
+    const PointPassage after(graph, parking_fleet(graph, snapshot, projected), {});
     const auto reaches = [&](const ParkingContinuation& step, const PointPassage& geometry) {
         return !geometry.node_blocker(step.robot, step.from) &&
             router.route(step.from, std::span(&step.goal, 1),

@@ -5,6 +5,7 @@
 #include "traffic/GrantWindow.hpp"
 #include "traffic/ParkingExit.hpp"
 #include "traffic/PointPassage.hpp"
+#include "traffic/ServiceParking.hpp"
 
 #include <functional>
 #include <map>
@@ -116,7 +117,13 @@ struct DepartureTraffic {
 struct NearbyExit {
     std::span<const traffic::TransitPassage> passages;
     std::optional<std::uint32_t> destination{};
+    std::optional<traffic::ServiceVisit> visit{};
 };
+
+// Берём только поездку первого участника очереди по действующему плану.
+std::optional<traffic::ServiceVisit> service_visit(const Graph& graph, std::uint32_t point,
+    const Mission& guest, std::uint32_t attempt, const traffic::ProtectedRoute& base,
+    std::span<const std::vector<std::string>> routes);
 
 // Если задана остановка подходящего робота, проверяем выезд после его прибытия.
 std::optional<routing::Route> departure_with_traffic(
