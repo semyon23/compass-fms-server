@@ -37,12 +37,16 @@ bool confirmed(const QueueRoute& scene, const ProtectedRoute& head) {
         state.confirmed_exit_edges >= head.edges.size() - head.reached;
 }
 
-// Участник уже свернул на другой путь. Не учитываем его старый horizon.
-// При пересечении с действующей base нужен новый расчёт всей группы.
-bool left_queue(const ProtectedRoute& base, const Entry& entry) {
-    return base.reached > entry.anchor && base.reached <= base.edges.size() &&
-        base.nodes.size() == base.edges.size() + 1 && !entry.edges.empty() &&
-        base.edges[entry.anchor] != entry.edges.front();
+// Новый резерв уже заменил прежнее направление. Робот может ещё стоять
+// на границе. Не сдвигаем reached и не принимаем horizon за разрешение.
+bool has_bypass(const QueueRoute& q, const ProtectedRoute& base, const Entry& entry) {
+    const auto at = entry.anchor;
+    if (at > base.reached || at >= base.edges.size() || entry.edges.empty() ||
+        entry.edges.front() >= q.graph.edges.size() || base.edges[at] == entry.edges.front()) return false;
+    const auto& original = q.graph.edges[entry.edges.front()];
+    if (original.from != base.nodes[at] || original.to == base.nodes[at + 1]) return false;
+    return tail_cost(q.graph, q.window, std::span(base.nodes).subspan(at),
+                     std::span(base.edges).subspan(at)).has_value();
 }
 
 struct Group {
@@ -54,12 +58,14 @@ struct Group {
 std::optional<Group> members(const QueueRoute& q, const ProtectedRoute& wanted) {
     Group group;
     for (const auto& entry : q.order.sequence) {
+        if (std::ranges::count(q.order.sequence, entry.robot, &Entry::robot) != 1) return {};
         const auto* base = find_path(q.held, entry);
         if (!base || base->map != q.graph.map_id || base->version != q.graph.version ||
             base->nodes.size() != base->edges.size() + 1 || base->reached > base->edges.size()) return {};
         const bool first = group.paths.empty();
         if (first && !confirmed(q, *base)) return {};
-        if (!first && left_queue(*base, entry)) {
+        if (!first && has_bypass(q, *base, entry)) {
+            if (entry.robot == wanted.robot || find_path(q.waiting, entry)) return {};
             group.departed.push_back(base);
             continue;
         }
@@ -79,15 +85,17 @@ std::optional<Group> members(const QueueRoute& q, const ProtectedRoute& wanted) 
         if (!tail_cost(q.graph, q.window, nodes, edges)) return {};
         group.paths.push_back({.nodes=nodes, .ready=true, .edges=edges, .robot=path->robot});
     }
-    if (!group.self || group.paths.size() < 3) return {};
+    // В исходной очереди было не менее трёх участников. После выдачи
+    // независимого объезда могут остаться только лидер и следующий робот.
+    if (!group.self) return {};
     return group;
 }
 
-bool independent(const DepartureGeometry& scene, const Group& group) {
+bool independent(const DepartureGeometry& scene, const Group& group, const routing::Route& via) {
     for (const auto* base : group.departed) {
-        const auto nodes = std::span(base->nodes).subspan(base->reached);
         for (const auto& path : group.paths)
-            if (scene.clear_after(base->robot, nodes, path.robot, path.nodes) != 0) return false;
+            if (!scene.independent(*base, path.robot, path.nodes)) return false;
+        if (!scene.independent(*base, group.paths[group.self].robot, via.nodes)) return false;
     }
     return true;
 }
@@ -97,7 +105,6 @@ bool independent(const DepartureGeometry& scene, const Group& group) {
 std::optional<Estimate> estimate(const QueueRoute& q, const Group& group, Time cost,
                                  std::size_t hold_before = 0) {
     const DepartureGeometry scene{q.graph, q.fleet};
-    if (!independent(scene, group)) return {};
     DepartureSchedule plan{};
     const auto& paths = group.paths;
     std::vector<std::size_t> order(paths.size());
@@ -140,10 +147,27 @@ std::size_t approach(const QueueRoute& q, const Group& group, const ProtectedRou
     }
     return 0;
 }
+
+void select_route(QueueRoute::Decision& result, QueueRoute::Limit limit) {
+    using Action = QueueRoute::Action;
+    result.available = std::clamp(limit.left, Time{0}, result.budget);
+    const auto better = [&](const std::optional<Estimate>& candidate, Time left) {
+        return candidate && candidate->delay < left && candidate->group.beats(result.detour.group);
+    };
+    if (better(result.approach, result.available)) result.action = Action::Approach;
+    else if (better(result.wait, result.available)) result.action = Action::Wait;
+    else if (limit.continuing && result.available > 0 && result.bypasses.empty() &&
+             better(result.wait, result.budget)) {
+        // Пока очередь выполняет прежний план, сохраняем начатое ожидание.
+        // При уходе на объезд состав меняется. Старый прогноз больше не применяем.
+        result.action = Action::Wait;
+        result.kept = true;
+    }
+}
 } // namespace
 
 std::optional<QueueRoute::Decision> QueueRoute::compare(const ProtectedRoute& wanted,
-    const routing::Route& via, std::size_t free_edges, const CanHold& can_hold) const {
+    const routing::Route& via, std::size_t free_edges, const CanHold& can_hold, Limit limit) const {
     if (order.sequence.size() > max_passage_group || !can_hold || wanted.reached >= wanted.edges.size() ||
         free_edges >= wanted.edges.size() - wanted.reached) return {};
     auto group = members(*this, wanted);
@@ -156,9 +180,12 @@ std::optional<QueueRoute::Decision> QueueRoute::compare(const ProtectedRoute& wa
     const auto direct = tail_cost(graph, window, self.nodes, self.edges);
     const auto bypass = tail_cost(graph, window, via.nodes, via.edges);
     if (!direct || !bypass || via.nodes.front() != self.nodes.front() || via.nodes.back() != self.nodes.back()) return {};
+    // При конфликте хотя бы с одним вариантом предыдущая очередь неприменима.
+    if (!independent({graph, fleet}, *group, via)) return {};
     const auto straight = direct->drive + direct->penalty;
     const auto alternate = bypass->drive + bypass->penalty;
     Decision result{};
+    for (const auto* base : group->departed) result.bypasses.push_back(base->key);
     result.advance = approach(*this, *group, wanted, free_edges, can_hold);
     if (result.advance) result.approach = estimate(*this, *group, straight);
     if (!window.is_junction(self.nodes.front()) && can_hold(0) && leaves_exits({graph, fleet}, *group, 0))
@@ -171,11 +198,7 @@ std::optional<QueueRoute::Decision> QueueRoute::compare(const ProtectedRoute& wa
     if (!other) return {};
     result.detour = *other;
     result.budget = std::clamp(alternate - straight, Time{0}, GroupTurn::max_wait);
-    const auto better = [&](const std::optional<Estimate>& candidate) {
-        return candidate && candidate->delay < result.budget && candidate->group.beats(other->group);
-    };
-    if (better(result.approach)) result.action = Action::Approach;
-    else if (better(result.wait)) result.action = Action::Wait;
+    select_route(result, limit);
     return result;
 }
 } // namespace traffic

@@ -315,6 +315,15 @@ TEST_CASE("The issued successor keeps the same queue on the recorded lane",
     const auto until = e.review.limit_wait(e.wanted,h.now + milliseconds(choice->budget));
     CHECK(until == e.until);
     CHECK(until == h.now + 7919ms);
+    const auto unchanged = review.compare(h.request(),h.scene(),{},stop,7919);
+    REQUIRE(unchanged);
+    CHECK(unchanged->action == QueueRoute::Action::Wait);
+    CHECK(unchanged->kept);
+    CHECK(unchanged->available == 7919);
+    const auto expired = review.compare(h.request(),h.scene(),{},stop,0);
+    REQUIRE(expired);
+    CHECK(expired->action == QueueRoute::Action::Detour);
+    CHECK_FALSE(expired->kept);
     const auto old_left = milliseconds(h.frame->at("limit").get<Time>());
     REQUIRE(old_left == 4334ms);
     DetourWait old{e.wanted.key,"amr-06",review.released_key,9,h.now + old_left};

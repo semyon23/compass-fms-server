@@ -1,0 +1,1195 @@
+{
+ "source": "wsl-v10-queue20f2-B33-20261226-170602",
+ "mapFile": "v10_fork_followers.json",
+ "orderPass": 392,
+ "sequence": [
+  {
+   "robot": "amr-06",
+   "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+   "anchor": 2,
+   "edges": [121,122,90,24,3,4,32,34,73,74]
+  },
+  {
+   "robot": "amr-05",
+   "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+   "anchor": 4,
+   "edges": [22,3,4,32,34,17,55]
+  },
+  {
+   "robot": "amr-03",
+   "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+   "anchor": 2,
+   "edges": [77,72,35,33,5,2,25,91,123,118]
+  },
+  {
+   "robot": "amr-04",
+   "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+   "anchor": 2,
+   "edges": [82,16,35,33,5,2,49]
+  }
+ ],
+ "revision": 2,
+ "reservation": {
+  "line": 2853,
+  "pass": 632,
+  "revision": 2,
+  "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1"
+ },
+ "samples": [
+  {
+   "line": 2574,
+   "pass": 575,
+   "self": "amr-03",
+   "paths": [
+    {
+     "edges": [62,51,103,100,0,11,107,104,12,117,121,125,126,59],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-4/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [42,0,34,54,1,2,15,55,16,12,58,59,60,27,39],
+     "reached": 12,
+     "robot": "amr-01",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [66,19,95,92,8,32,34,17,83,80,57],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14,4,28,5,18,49,6,38],
+     "reached": 2,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79,77,72,35,33,5,2,25,91,123,118],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47,48,5,28,4,9,3,22,23,59,40],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81,82,16,35,33,5,2,49,46,45,42,41,69],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49,18,5,28,4,9,3,33,2,32,11,31,45],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96,22,3,4,32,34,17,55],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21,3,9,4,28,5,18,37],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 7,
+     "robot": "amr-06",
+     "terminal_parking": false,
+     "version": 10
+    }
+   ],
+   "held": [
+    {
+     "edges": [62,51,103,100,0,11,107,104,12,117,121,125,126,59],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-4/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [42,0,34,54,1,2,15,55,16,12,58,59,60,27,39],
+     "reached": 12,
+     "robot": "amr-01",
+     "terminal_parking": true,
+     "version": 10
+    },
+    {
+     "edges": [66,19,95,92],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14],
+     "reached": 2,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 7,
+     "robot": "amr-06",
+     "terminal_parking": true,
+     "version": 10
+    }
+   ],
+   "link": {
+    "adjacent_update": false,
+    "arriving": false,
+    "direction": "other",
+    "free_edges": 0,
+    "has_exit": true,
+    "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+    "occupied": "n018",
+    "progress": "n018",
+    "recheck_at": "n058",
+    "revision": 2,
+    "robot": "amr-06",
+    "state": "moving",
+    "target": "n070"
+   },
+   "occupants": [
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n082",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-4-s1",
+      "sequence": 24,
+      "x": 43.79434898540459,
+      "y": -17.306411293910394
+     },
+     "radius": 0.55,
+     "robot": "amr-01",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n041",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-11-s1",
+      "sequence": 4,
+      "x": 6.889903195075287,
+      "y": -21.252037597020767
+     },
+     "radius": 0.55,
+     "robot": "amr-02",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n069",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-1-s1",
+      "sequence": 4,
+      "x": 12.536801701833088,
+      "y": -28.82824670129427
+     },
+     "radius": 0.55,
+     "robot": "amr-03",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n071",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-3-s1",
+      "sequence": 4,
+      "x": 33.73453207224511,
+      "y": -28.76749959740588
+     },
+     "radius": 0.55,
+     "robot": "amr-04",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n043",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-6-s1",
+      "sequence": 8,
+      "x": 19.541763810372494,
+      "y": -14.943130553002868
+     },
+     "radius": 0.55,
+     "robot": "amr-05",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n018",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-2-s1",
+      "sequence": 14,
+      "x": 23.189268403401954,
+      "y": -17.72216184425435
+     },
+     "radius": 0.55,
+     "robot": "amr-06",
+     "stationary": false
+    }
+   ],
+   "observations": {
+    "amr-01": {
+     "confirmed_exit_edges": 2,
+     "fresh": true,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 7
+     },
+     "progress": {
+      "confirmed_edges": 2,
+      "incoming_remaining": 338,
+      "observed_at": 1998,
+      "remaining_fraction": 1
+     }
+    },
+    "amr-02": {
+     "confirmed_exit_edges": 2,
+     "fresh": true,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": {
+      "confirmed_edges": 2,
+      "incoming_remaining": 301,
+      "observed_at": 1797,
+      "remaining_fraction": 1
+     }
+    },
+    "amr-04": {
+     "fresh": false,
+     "progress": null
+    },
+    "amr-05": {
+     "fresh": false,
+     "progress": null
+    },
+    "amr-06": {
+     "confirmed_exit_edges": 5,
+     "fresh": true,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": {
+      "confirmed_edges": 5,
+      "incoming_remaining": 362,
+      "observed_at": 298,
+      "remaining_fraction": 1
+     }
+    }
+   },
+   "can_wait": {
+    "8": true,
+    "47": true
+   },
+   "detour": {
+    "edges": [78,36,133,134,139,136,141,142,51,103,100,0,11,107,104,12,117,121,118],
+    "nodes": [47,29,8,62,7,63,10,64,0,34,54,1,2,15,55,16,12,58,59,40],
+    "seconds": 76.62234485703009
+   },
+   "decision": {
+    "action": "wait",
+    "advance_edges": 0,
+    "approach": null,
+    "detour": {
+     "delay_ms": 0,
+     "finish_ms": 76631,
+     "wait_ms": 38222
+    },
+    "left_ms": 28087,
+    "sequence": [
+     "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1"
+    ],
+    "wait": {
+     "delay_ms": 24394,
+     "finish_ms": 72938,
+     "wait_ms": 65105
+    }
+   },
+   "at_ms": 78502,
+   "ready_opposing": [
+    {
+     "path": [47,48,5,28,4,9,3,22,23,59,40],
+     "queued": true
+    },
+    {
+     "path": [47,29,8,62,7,63,10,64,0,34,54,1,2,15,55,16,12,58,59,40],
+     "queued": false
+    }
+   ]
+  },
+  {
+   "line": 2845,
+   "pass": 632,
+   "self": "amr-03",
+   "paths": [
+    {
+     "edges": [66,19,95,92,8,32,34,17,83,80,57],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14,4,28,5,18,49,6,38],
+     "reached": 3,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79,77,72,35,33,5,2,25,91,123,118],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47,48,5,28,4,9,3,22,23,59,40],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81,82,16,35,33,5,2,49,46,45,42,41,69],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49,18,5,28,4,9,3,33,2,32,11,31,45],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96,22,3,4,32,34,17,55],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21,3,9,4,28,5,18,37],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 10,
+     "robot": "amr-06",
+     "terminal_parking": false,
+     "version": 10
+    }
+   ],
+   "held": [
+    {
+     "edges": [66,19,95,92],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14],
+     "reached": 3,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 10,
+     "robot": "amr-06",
+     "terminal_parking": true,
+     "version": 10
+    }
+   ],
+   "link": {
+    "adjacent_update": false,
+    "arriving": false,
+    "direction": "other",
+    "free_edges": 0,
+    "has_exit": true,
+    "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+    "occupied": "n008",
+    "progress": "n008",
+    "recheck_at": "n058",
+    "revision": 2,
+    "robot": "amr-06",
+    "state": "moving",
+    "target": "n070"
+   },
+   "occupants": [
+    {
+     "has_mission": false,
+     "map": "map-sh47ao",
+     "node": "n061",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-4-s1",
+      "sequence": 28,
+      "x": 47.341377884602295,
+      "y": -20.94716989796369
+     },
+     "radius": 0.55,
+     "robot": "amr-01",
+     "stationary": true
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n074",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-11-s1",
+      "sequence": 6,
+      "x": 12.18707935543095,
+      "y": -21.241939993092515
+     },
+     "radius": 0.55,
+     "robot": "amr-02",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n069",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-1-s1",
+      "sequence": 4,
+      "x": 12.536801701833088,
+      "y": -28.82824670129427
+     },
+     "radius": 0.55,
+     "robot": "amr-03",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n071",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-3-s1",
+      "sequence": 4,
+      "x": 33.73453207224511,
+      "y": -28.76749959740588
+     },
+     "radius": 0.55,
+     "robot": "amr-04",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n043",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-6-s1",
+      "sequence": 8,
+      "x": 19.541763810372494,
+      "y": -14.943130553002868
+     },
+     "radius": 0.55,
+     "robot": "amr-05",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n008",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-2-s1",
+      "sequence": 20,
+      "x": 23.190911850413343,
+      "y": -28.398928155131035
+     },
+     "radius": 0.55,
+     "robot": "amr-06",
+     "stationary": false
+    }
+   ],
+   "observations": {
+    "amr-02": {
+     "confirmed_exit_edges": 1,
+     "fresh": false,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": null
+    },
+    "amr-04": {
+     "boundary_state_ms": 1798294060073,
+     "fresh": false,
+     "progress": null
+    },
+    "amr-05": {
+     "fresh": false,
+     "progress": null
+    },
+    "amr-06": {
+     "confirmed_exit_edges": 2,
+     "fresh": true,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": {
+      "confirmed_edges": 2,
+      "incoming_remaining": 306,
+      "observed_at": 1444,
+      "remaining_fraction": 1
+     }
+    }
+   },
+   "can_wait": {
+    "8": true,
+    "47": true
+   },
+   "detour": {
+    "edges": [78,36,133,134,139,136,141,142,51,103,100,0,11,107,104,12,117,121,118],
+    "nodes": [47,29,8,62,7,63,10,64,0,34,54,1,2,15,55,16,12,58,59,40],
+    "seconds": 76.62234485703009
+   },
+   "decision": {
+    "action": "wait",
+    "advance_edges": 0,
+    "approach": null,
+    "detour": {
+     "delay_ms": 0,
+     "finish_ms": 76631,
+     "wait_ms": 28700
+    },
+    "left_ms": 18434,
+    "sequence": [
+     "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1"
+    ],
+    "wait": {
+     "delay_ms": 19633,
+     "finish_ms": 68177,
+     "wait_ms": 50822
+    }
+   },
+   "at_ms": 88156,
+   "ready_opposing": [
+    {
+     "path": [47,48,5,28,4,9,3,22,23,59,40],
+     "queued": true
+    },
+    {
+     "path": [47,29,8,62,7,63,10,64,0,34,54,1,2,15,55,16,12,58,59,40],
+     "queued": false
+    }
+   ]
+  },
+  {
+   "line": 2847,
+   "pass": 632,
+   "self": "amr-04",
+   "paths": [
+    {
+     "edges": [66,19,95,92,8,32,34,17,83,80,57],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14,4,28,5,18,49,6,38],
+     "reached": 3,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79,77,72,35,33,5,2,25,91,123,118],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47,48,5,28,4,9,3,22,23,59,40],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81,82,16,35,33,5,2,49,46,45,42,41,69],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49,18,5,28,4,9,3,33,2,32,11,31,45],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96,22,3,4,32,34,17,55],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21,3,9,4,28,5,18,37],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 10,
+     "robot": "amr-06",
+     "terminal_parking": false,
+     "version": 10
+    }
+   ],
+   "held": [
+    {
+     "edges": [66,19,95,92],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14],
+     "reached": 3,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 10,
+     "robot": "amr-06",
+     "terminal_parking": true,
+     "version": 10
+    }
+   ],
+   "link": {
+    "adjacent_update": false,
+    "arriving": false,
+    "direction": "other",
+    "free_edges": 1,
+    "has_exit": true,
+    "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+    "occupied": "n008",
+    "progress": "n008",
+    "recheck_at": "n070",
+    "revision": 2,
+    "robot": "amr-06",
+    "state": "moving",
+    "target": "n008"
+   },
+   "occupants": [
+    {
+     "has_mission": false,
+     "map": "map-sh47ao",
+     "node": "n061",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-4-s1",
+      "sequence": 28,
+      "x": 47.341377884602295,
+      "y": -20.94716989796369
+     },
+     "radius": 0.55,
+     "robot": "amr-01",
+     "stationary": true
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n074",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-11-s1",
+      "sequence": 6,
+      "x": 12.18707935543095,
+      "y": -21.241939993092515
+     },
+     "radius": 0.55,
+     "robot": "amr-02",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n069",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-1-s1",
+      "sequence": 4,
+      "x": 12.536801701833088,
+      "y": -28.82824670129427
+     },
+     "radius": 0.55,
+     "robot": "amr-03",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n071",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-3-s1",
+      "sequence": 4,
+      "x": 33.73453207224511,
+      "y": -28.76749959740588
+     },
+     "radius": 0.55,
+     "robot": "amr-04",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n043",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-6-s1",
+      "sequence": 8,
+      "x": 19.541763810372494,
+      "y": -14.943130553002868
+     },
+     "radius": 0.55,
+     "robot": "amr-05",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n008",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-2-s1",
+      "sequence": 20,
+      "x": 23.190911850413343,
+      "y": -28.398928155131035
+     },
+     "radius": 0.55,
+     "robot": "amr-06",
+     "stationary": false
+    }
+   ],
+   "observations": {
+    "amr-02": {
+     "confirmed_exit_edges": 1,
+     "fresh": false,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": null
+    },
+    "amr-03": {
+     "fresh": false,
+     "progress": null
+    },
+    "amr-05": {
+     "fresh": false,
+     "progress": null
+    },
+    "amr-06": {
+     "confirmed_exit_edges": 2,
+     "fresh": true,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": {
+      "confirmed_edges": 2,
+      "incoming_remaining": 306,
+      "observed_at": 1444,
+      "remaining_fraction": 1
+     }
+    }
+   },
+   "can_wait": {
+    "18": false,
+    "26": true,
+    "49": false
+   },
+   "detour": {
+    "edges": [80,29,131,128,127,124,120,116,6,109,110,14,41,69],
+    "nodes": [49,6,26,61,27,60,59,58,12,13,56,17,11,31,45],
+    "seconds": 61.39975368164346
+   },
+   "decision": {
+    "action": "detour",
+    "advance_edges": 0,
+    "approach": null,
+    "detour": {
+     "delay_ms": 50003,
+     "finish_ms": 111410,
+     "wait_ms": 69636
+    },
+    "sequence": [
+     "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1"
+    ],
+    "wait": null
+   },
+   "at_ms": 88156,
+   "ready_opposing": [
+    {
+     "path": [49,18,5,28,4,9,3,33,2,32,11,31,45],
+     "queued": true
+    },
+    {
+     "path": [49,6,26,61,27,60,59,58,12,13,56,17,11,31,45],
+     "queued": false
+    }
+   ]
+  },
+  {
+   "line": 2857,
+   "pass": 633,
+   "self": "amr-03",
+   "paths": [
+    {
+     "edges": [66,19,95,92,8,32,34,17,83,80,57],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14,4,28,5,18,49,6,38],
+     "reached": 3,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79,77,72,35,33,5,2,25,91,123,118],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47,48,5,28,4,9,3,22,23,59,40],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81,80,29,131,128,127,124,120,116,6,109,110,14,41,69],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49,6,26,61,27,60,59,58,12,13,56,17,11,31,45],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96,22,3,4,32,34,17,55],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21,3,9,4,28,5,18,37],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 10,
+     "robot": "amr-06",
+     "terminal_parking": false,
+     "version": 10
+    }
+   ],
+   "held": [
+    {
+     "edges": [66,19,95,92],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-11/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [44,7,19,52,14],
+     "reached": 3,
+     "robot": "amr-02",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [52,79],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-1/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [35,29,47],
+     "reached": 2,
+     "robot": "amr-03",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [56,81,80,29],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-3/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [38,6,49,6,26],
+     "reached": 2,
+     "robot": "amr-04",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [64,21,99,96],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-6/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [43,10,20,53,21],
+     "reached": 4,
+     "robot": "amr-05",
+     "terminal_parking": false,
+     "version": 10
+    },
+    {
+     "edges": [60,117,121,122,90,24,3,4,32,34,73,74],
+     "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+     "map": "map-sh47ao",
+     "nodes": [41,12,58,59,23,22,3,9,4,28,5,48,36],
+     "reached": 10,
+     "robot": "amr-06",
+     "terminal_parking": true,
+     "version": 10
+    }
+   ],
+   "link": {
+    "adjacent_update": false,
+    "arriving": false,
+    "direction": "other",
+    "free_edges": 0,
+    "has_exit": true,
+    "key": "wsl-v10-queue20f2-B33-20261226-170602-2/0/s1",
+    "occupied": "n008",
+    "progress": "n008",
+    "recheck_at": "n058",
+    "revision": 2,
+    "robot": "amr-06",
+    "state": "moving",
+    "target": "n070"
+   },
+   "occupants": [
+    {
+     "has_mission": false,
+     "map": "map-sh47ao",
+     "node": "n061",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-4-s1",
+      "sequence": 28,
+      "x": 47.341377884602295,
+      "y": -20.94716989796369
+     },
+     "radius": 0.55,
+     "robot": "amr-01",
+     "stationary": true
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n074",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-11-s1",
+      "sequence": 6,
+      "x": 12.18707935543095,
+      "y": -21.241939993092515
+     },
+     "radius": 0.55,
+     "robot": "amr-02",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n069",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-1-s1",
+      "sequence": 4,
+      "x": 12.536801701833088,
+      "y": -28.82824670129427
+     },
+     "radius": 0.55,
+     "robot": "amr-03",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n071",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-3-s1",
+      "sequence": 4,
+      "x": 33.73453207224511,
+      "y": -28.76749959740588
+     },
+     "radius": 0.55,
+     "robot": "amr-04",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n043",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-6-s1",
+      "sequence": 8,
+      "x": 19.541763810372494,
+      "y": -14.943130553002868
+     },
+     "radius": 0.55,
+     "robot": "amr-05",
+     "stationary": false
+    },
+    {
+     "has_mission": true,
+     "map": "map-sh47ao",
+     "node": "n008",
+     "pose": {
+      "order": "wsl-v10-queue20f2-B33-20261226-170602-2-s1",
+      "sequence": 20,
+      "x": 23.190911850413343,
+      "y": -28.398928155131035
+     },
+     "radius": 0.55,
+     "robot": "amr-06",
+     "stationary": false
+    }
+   ],
+   "observations": {
+    "amr-02": {
+     "confirmed_exit_edges": 1,
+     "fresh": false,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": null
+    },
+    "amr-04": {
+     "boundary_state_ms": 1798294060073,
+     "fresh": false,
+     "progress": null
+    },
+    "amr-05": {
+     "fresh": false,
+     "progress": null
+    },
+    "amr-06": {
+     "confirmed_exit_edges": 2,
+     "fresh": true,
+     "moving_order": {
+      "map_version": 10,
+      "revision": 2
+     },
+     "progress": {
+      "confirmed_edges": 2,
+      "incoming_remaining": 306,
+      "observed_at": 1431,
+      "remaining_fraction": 1
+     }
+    }
+   },
+   "can_wait": {
+    "8": true,
+    "47": true
+   },
+   "detour": {
+    "edges": [78,36,133,134,139,136,141,142,51,103,100,0,11,107,104,12,117,121,118],
+    "nodes": [47,29,8,62,7,63,10,64,0,34,54,1,2,15,55,16,12,58,59,40],
+    "seconds": 76.62234485703009
+   },
+   "at_ms": 88169,
+   "ready_opposing": [
+    {
+     "path": [47,48,5,28,4,9,3,22,23,59,40],
+     "queued": true
+    },
+    {
+     "path": [47,29,8,62,7,63,10,64,0,34,54,1,2,15,55,16,12,58,59,40],
+     "queued": false
+    }
+   ]
+  }
+ ]
+}

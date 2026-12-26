@@ -22,6 +22,7 @@ public:
         const FollowingQueue::Link& head;
         std::uint32_t revision;
         std::span<const ProtectedRoute> held{};
+        std::span<const TrafficOccupant> fleet{};
 
         bool moving(const ProtectedRoute& owner) const;
     };
@@ -34,12 +35,15 @@ public:
 
         bool supersedes(const DetourWait& wait) const;
         [[nodiscard]] std::optional<QueueRoute::Decision> compare(const Request&, const QueueRoute&,
-            std::span<const ReadyPassage> peers, const QueueRoute::CanHold& can_hold) const;
+            std::span<const ReadyPassage> peers, const QueueRoute::CanHold& can_hold,
+            Time left = kForever) const;
     };
 
     // Вызывать только после сравнения путей и проверки окна объезда.
-    explicit QueueWait(const Request&, std::string released_key = {});
+    explicit QueueWait(const Request&, std::string released_key = {},
+                       std::span<const std::string> bypasses = {});
     [[nodiscard]] Review review(const Request&, const ProtectedRoute& owner) const;
+    [[nodiscard]] bool on_bypass(const DepartureOrder::Entry&) const;
 
     // Срок принадлежит FollowingReview. Сверка может только сократить ожидание.
     [[nodiscard]] std::optional<Hold> resume(const Request&, const ProtectedRoute& owner,
@@ -56,6 +60,11 @@ private:
     std::uint32_t revision_;
     std::string released_key_;
     std::optional<Tick> sync_until_;
+    struct Bypass {
+        ProtectedRoute base;
+        TrafficOccupant body;
+    };
+    std::vector<Bypass> bypasses_;
 };
 
 } // namespace traffic

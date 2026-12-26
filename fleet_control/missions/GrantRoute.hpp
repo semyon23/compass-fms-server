@@ -60,8 +60,12 @@ private:
     bool stop_for_review();
     void check_previous_approach();
     void check_service_turn();
-    // Срок запускается только при наличии допустимого окна на объезде.
-    std::optional<traffic::GrantTime> queue_until;
+    // Предложение действует только до проверки окна объезда в этом проходе.
+    struct QueueOffer {
+        traffic::GrantTime until;
+        std::vector<std::string> bypasses;
+    };
+    std::optional<QueueOffer> queue_offer;
     void review_queue();
     struct QueueDecision;
     std::optional<traffic::QueueWait::Request> queue_request() const;

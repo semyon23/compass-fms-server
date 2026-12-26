@@ -76,21 +76,51 @@ bool confirms_reached(const Graph& graph, const ProtectedRoute& base, const Traf
     return !retry.empty() && std::ranges::all_of(retry, [](char c) { return c >= '0' && c <= '9'; });
 }
 
+const TrafficOccupant* body(const DepartureGeometry& scene, std::string_view id) {
+    const auto it = std::ranges::find(scene.fleet, id, &TrafficOccupant::robot);
+    if (it == scene.fleet.end() || it->map != scene.graph.map_id || !it->radius ||
+        !std::isfinite(*it->radius) || *it->radius < 0) return nullptr;
+    return &*it;
+}
+
 } // namespace
+
+bool DepartureGeometry::independent(const ProtectedRoute& base, std::string_view other,
+                                    std::span<const std::uint32_t> path) const {
+    if (base.robot == other || base.reached >= base.nodes.size() || path.size() < 2 ||
+        base.nodes.size() != base.edges.size() + 1 || base.map != graph.map_id ||
+        base.version != graph.version) return false;
+    const auto* a = body(*this, base.robot);
+    const auto* b = body(*this, other);
+    if (!a || !b || graph.nodes.at(base.nodes[base.reached]).id != a->node) return false;
+    if (a->pose && (!std::isfinite(a->pose->x) || !std::isfinite(a->pose->y) ||
+                    !confirms_reached(graph, base, *a))) return false;
+
+    const auto pos = [&](auto v) { return position(graph.nodes.at(v)); };
+    const auto here = a->pose ? Point{a->pose->x, a->pose->y} : pos(base.nodes[base.reached]);
+    const auto gap = *a->radius + *b->radius;
+    using Segment = bg::model::segment<Point>;
+    for (std::size_t j = 1; j < path.size(); ++j) {
+        const Segment lane{pos(path[j - 1]), pos(path[j])};
+        if (!(bg::distance(here, lane) > gap)) return false;
+        // Рёбра могут пересекаться и без общей вершины на карте.
+        for (auto i = base.reached; i < base.edges.size(); ++i) {
+            const Segment reserved{pos(base.nodes[i]), pos(base.nodes[i + 1])};
+            if (!(bg::distance(reserved, lane) > gap)) return false;
+        }
+    }
+    return true;
+}
 
 std::optional<std::size_t> DepartureGeometry::clear_after(
     std::string_view leader, std::span<const std::uint32_t> first,
     std::string_view follower, std::span<const std::uint32_t> second) const {
     if (first.size() < 2 || second.size() < 2 || leader.empty() || follower.empty() ||
         leader == follower) return {};
-    const auto radius = [&](std::string_view id) -> std::optional<double> {
-        const auto it = std::ranges::find(fleet, id, &TrafficOccupant::robot);
-        if (it == fleet.end() || it->map != graph.map_id || !it->radius ||
-            !std::isfinite(*it->radius) || *it->radius < 0) return {};
-        return it->radius;
-    };
-    const auto a = radius(leader), b = radius(follower);
-    if (!a || !b) return {};
+    const auto* first_body = body(*this, leader);
+    const auto* second_body = body(*this, follower);
+    if (!first_body || !second_body) return {};
+    const auto a = first_body->radius, b = second_body->radius;
 
     // Проверяем те же пары точка–ребро, что и при выдаче. Одно и то же
     // препятствие может появиться несколько раз. Нужен последний конфликт.

@@ -23,11 +23,18 @@ struct QueueRoute {
         GroupTurn::Cost group; // Последний выезд и сумма задержек всей очереди.
         Time delay;            // Ожидание рассматриваемого робота.
     };
+    struct Limit {
+        Time left;             // Остаток исходного срока в миллисекундах.
+        bool continuing;       // Уже согласованное ожидание у той же границы.
+    };
     struct Decision {
         Action action = Action::Detour;
         std::optional<Estimate> wait, approach;
         Estimate detour;
-        Time budget{};         // Верхняя граница. Повторный State не продлевает срок.
+        Time budget{};         // Выигрыш короткого пути с ограничением по времени.
+        Time available{};      // Сколько из него ещё доступно.
+        std::vector<std::string> bypasses; // Ключи выданных независимых объездов.
+        bool kept{};           // Действует прежнее решение без нового ожидания.
         std::size_t advance{};
     };
 
@@ -35,7 +42,8 @@ struct QueueRoute {
     // дополнительно проверяем весь префикс по габаритам и действующим base.
     using CanHold = std::function<bool(std::size_t offset)>;
     [[nodiscard]] std::optional<Decision> compare(const ProtectedRoute& wanted,
-        const routing::Route& via, std::size_t free_edges, const CanHold& can_hold) const;
+        const routing::Route& via, std::size_t free_edges, const CanHold& can_hold,
+        Limit limit = {kForever, false}) const;
 };
 
 } // namespace traffic

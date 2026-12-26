@@ -10,9 +10,23 @@ using Source = QueueWait::Review::Source;
 using namespace std::chrono;
 }
 
-QueueWait::QueueWait(const Request& r, std::string released_key)
+QueueWait::QueueWait(const Request& r, std::string released_key, std::span<const std::string> bypasses)
     : path_(r.path), via_(r.via.edges), order_(r.order),
-      target_(r.head.target), revision_(r.revision), released_key_(std::move(released_key)) {}
+      target_(r.head.target), revision_(r.revision), released_key_(std::move(released_key)) {
+    // Запоминаем только объезды, которые QueueRoute уже проверил на этом снимке.
+    for (const auto& key : bypasses) {
+        const auto base = std::ranges::find(r.held, key, &ProtectedRoute::key);
+        if (base == r.held.end()) continue;
+        const auto body = std::ranges::find(r.fleet, base->robot, &TrafficOccupant::robot);
+        if (body != r.fleet.end()) bypasses_.push_back({*base, *body});
+    }
+}
+
+bool QueueWait::on_bypass(const DepartureOrder::Entry& entry) const {
+    return std::ranges::any_of(bypasses_, [&](const auto& b) {
+        return b.base.robot == entry.robot && b.base.key == entry.key;
+    });
+}
 
 bool QueueWait::Request::moving(const ProtectedRoute& owner) const {
     return head.state == State::Moving && head.direction == FollowingQueue::Direction::Other &&
@@ -45,12 +59,14 @@ bool QueueWait::Review::supersedes(const DetourWait& wait) const {
 }
 
 std::optional<QueueRoute::Decision> QueueWait::Review::compare(const Request& r,
-    const QueueRoute& scene, std::span<const ReadyPassage> peers, const QueueRoute::CanHold& can_hold) const {
-    // После старта следующего лидера список стоящих встречных может опустеть.
-    // Продолжить можно только проверенную очередь со всеми её участниками.
-    if (peers.empty() && (released_key.empty() || scene.waiting.size() + 1 != r.order.sequence.size()))
-        return {};
-    return scene.compare(r.path, r.via, r.head.free_edges, can_hold);
+    const QueueRoute& scene, std::span<const ReadyPassage> peers,
+    const QueueRoute::CanHold& can_hold, Time left) const {
+    if (peers.empty() && source == Source::New) return {};
+    // QueueRoute проверяет каждого по ключу. Число остановившихся уже
+    // не описывает всю очередь, если кому-то выдали другой путь.
+    auto choice = scene.compare(r.path, r.via, r.head.free_edges, can_hold, {left, source != Source::New});
+    if (peers.empty() && released_key.empty() && choice && choice->bypasses.empty()) return {};
+    return choice;
 }
 
 std::optional<QueueWait::Hold> QueueWait::sync(Reason reason, Tick now, Tick end) {
@@ -66,6 +82,10 @@ std::optional<QueueWait::Hold> QueueWait::resume(const Request& r, const Protect
     if (now >= deadline) return {};
     const auto match = review(r, owner);
     if (match.source == Source::New) return {};
+    // Без свежего прогноза сохраняем только уже проверенное расположение.
+    // Другая позиция или новая base требуют повторной проверки геометрии.
+    for (const auto& b : bypasses_)
+        if (!std::ranges::contains(r.held, b.base) || !std::ranges::contains(r.fleet, b.body)) return {};
 
     // Итоговый State может опередить обновление резерва.
     if (r.head.state == State::OutOfSync && r.head.final_update && owner.reached + 1 == owner.edges.size())

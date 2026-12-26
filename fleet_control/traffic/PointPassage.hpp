@@ -27,6 +27,10 @@ struct DepartureGeometry {
     std::optional<std::size_t> clear_after(
         std::string_view leader, std::span<const std::uint32_t> first,
         std::string_view follower, std::span<const std::uint32_t> second) const;
+
+    // Проверяем корпус и весь оставшийся резерв, даже до первого State об отъезде.
+    bool independent(const ProtectedRoute& base, std::string_view other,
+                     std::span<const std::uint32_t> path) const;
 };
 
 // Геометрия уже занятых точек и выданных проездов одной версии карты.

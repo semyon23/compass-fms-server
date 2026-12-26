@@ -15,7 +15,12 @@ json cost(const std::optional<Route::Estimate>& estimate) {
 
 void record_choice(json& row, const Route::Decision& choice, Route::Action action,
                    const traffic::DepartureOrder& order, const Wait::Review& review) {
-    for (const auto& e : order.sequence) row["sequence"].push_back(e.key);
+    for (const auto& e : order.sequence)
+        if (!std::ranges::contains(choice.bypasses, e.key)) row["sequence"].push_back(e.key);
+    if (!choice.bypasses.empty()) row["bypasses"] = choice.bypasses;
+    row["budget_ms"] = choice.budget;
+    row["available_ms"] = choice.available;
+    if (choice.kept) row["kept"] = true;
     row["wait"] = cost(choice.wait);
     row["approach"] = cost(choice.approach);
     row["detour"] = cost(choice.detour);
@@ -35,6 +40,7 @@ struct MissionRunner::GrantRoute::QueueDecision {
     MissionRunner& runner = pass.runner;
     const traffic::ProtectedRoute& owner = pass.reservations.base(request.head.robot);
     Wait::Review review = previous();
+    const std::optional<Wait::Tick> deadline = grant.following_deadline(review);
 
     void compare();
     bool hold();
@@ -58,7 +64,7 @@ std::optional<Wait::Request> MissionRunner::GrantRoute::queue_request() const {
     if (it == pass.branches.orders.end() || it->second.epoch != pass.branches.epoch ||
         !it->second.checked_exits) return {};
     return Wait::Request{job.wanted, *allowed.detour, it->second, head, job.progress.revision(),
-                         pass.reservations.held()};
+                         pass.reservations.held(), pass.snapshot.occupants()};
 }
 
 void MissionRunner::GrantRoute::review_queue() {
@@ -68,7 +74,7 @@ void MissionRunner::GrantRoute::review_queue() {
 
 bool MissionRunner::GrantRoute::hold_queue() {
     auto& saved = job.plan.queue_wait;
-    if (!queue_until && !saved) return false;
+    if (!queue_offer && !saved) return false;
     const auto r = queue_request();
     if (r && QueueDecision{*this, *r}.hold()) return true;
     saved.reset();
@@ -109,14 +115,17 @@ void MissionRunner::GrantRoute::QueueDecision::compare() {
     const auto motion = grant.timing.observe(owner);
     const Route scene{*job.graph, job.timed->grant_window, pass.snapshot.occupants(),
                       request.held, request.order, motion, waiting};
-    const auto choice = review.compare(request, scene, peers, [&](auto n) { return grant.following_stop(n); });
+    const auto left = deadline ? std::chrono::ceil<std::chrono::milliseconds>(*deadline - job.decision_tick).count()
+                               : traffic::kForever;
+    const auto choice = review.compare(request, scene, peers, [&](auto n) { return grant.following_stop(n); }, left);
     if (choice) apply(*choice);
 }
 
 void MissionRunner::GrantRoute::QueueDecision::apply(const Route::Decision& choice) {
     auto action = choice.action;
-    auto until = job.decision_tick + std::chrono::milliseconds(choice.budget);
-    if (const auto end = grant.following_deadline(review)) until = std::min(until, *end);
+    auto until = job.decision_tick + std::chrono::milliseconds(choice.available);
+    // Округление до миллисекунд не должно сдвинуть первоначальный срок.
+    if (deadline) until = std::min(until, *deadline);
     if (until <= job.decision_tick) action = Route::Action::Detour;
     if (action != Route::Action::Wait) job.plan.queue_wait.reset();
     if (action == Route::Action::Approach) {
@@ -128,7 +137,7 @@ void MissionRunner::GrantRoute::QueueDecision::apply(const Route::Decision& choi
         grant.following_edges = choice.advance;
         grant.allowed = std::move(prefix);
     }
-    if (action == Route::Action::Wait) grant.queue_until = until;
+    if (action == Route::Action::Wait) grant.queue_offer = QueueOffer{until, choice.bypasses};
     pass.capture.observe([&](json& f) {
         record_choice(f["queue_route"], choice, action, request.order, review);
     });
@@ -136,8 +145,12 @@ void MissionRunner::GrantRoute::QueueDecision::apply(const Route::Decision& choi
 
 std::optional<traffic::Time> MissionRunner::GrantRoute::QueueDecision::age(
     const traffic::DepartureOrder::Entry& entry) const {
-    const auto member = grant.waiting_member(request.order, entry);
-    if (!member || !entry.matches(member->path)) return {};
+    // Робот на проверенном объезде уже не обязан стоять в очереди.
+    // Свежесть и исправность его State проверяем по общим правилам.
+    if (!job.plan.queue_wait->on_bypass(entry)) {
+        const auto member = grant.waiting_member(request.order, entry);
+        if (!member || !entry.matches(member->path)) return {};
+    }
     if (const auto stamp = pass.snapshot.state_time(entry.robot)) return pass.now - *stamp;
     // Проверяем причину пропуска. Паузу, ошибку и потерю связи не продлеваем.
     const auto* state = runner.live_traffic_state(entry.robot);
@@ -150,7 +163,6 @@ std::optional<traffic::Time> MissionRunner::GrantRoute::QueueDecision::age(
 std::optional<Wait::Hold> MissionRunner::GrantRoute::QueueDecision::resume() const {
     using Mode = traffic::BranchGuard::Review;
     const auto mode = request.head.final_update ? Mode::Release : Mode::Choice;
-    const auto deadline = grant.following_deadline(review);
     if (!deadline || job.decision_tick >= *deadline || review.source == Source::New ||
         !grant.can_review_following(&request.order, mode) || !grant.following_stop(0)) return {};
     std::vector<traffic::ReadyPassage> peers;
@@ -160,11 +172,11 @@ std::optional<Wait::Hold> MissionRunner::GrantRoute::QueueDecision::resume() con
 }
 
 bool MissionRunner::GrantRoute::QueueDecision::hold() {
-    if (grant.queue_until) {
+    if (grant.queue_offer) {
         // Меняем владельца ожидания только после проверки окна объезда.
-        const auto until = job.plan.following_review.limit_wait(job.current, *grant.queue_until);
+        const auto until = job.plan.following_review.limit_wait(job.current, grant.queue_offer->until);
         if (until <= job.decision_tick) return false;
-        job.plan.queue_wait.emplace(request, review.released_key);
+        job.plan.queue_wait.emplace(request, review.released_key, grant.queue_offer->bypasses);
         watch(until);
         return true;
     }
@@ -185,7 +197,7 @@ void MissionRunner::GrantRoute::QueueDecision::watch(Wait::Tick until) const {
     for (const auto& peer : request.order.sequence)
         if (peer.robot != job.current.robot) runner.traffic_wakeup_.watch(peer.robot, until);
     pass.capture.observe([&](json& f) {
-        f[grant.queue_until ? "queue_route" : "queue_hold"]["left_ms"] =
+        f[grant.queue_offer ? "queue_route" : "queue_hold"]["left_ms"] =
             std::chrono::ceil<std::chrono::milliseconds>(until - job.decision_tick).count();
     });
 }
