@@ -63,6 +63,7 @@ add_executable(fleet_control fc_main.cpp
         missions/WorkPointAdmission.cpp
         missions/WorkPoint.cpp
         missions/IntersectionAdmission.cpp
+        missions/DepartureReview.cpp
         api/RouteApi.cpp
         alarms/AlarmRules.cpp
         journal/RobotEvents.cpp
@@ -93,6 +94,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/FixedRouteGate.cpp
         traffic/TrafficSnapshot.cpp
         traffic/DepartureComparison.cpp
+        traffic/DepartureQueue.cpp
         traffic/GroupDetour.cpp
         traffic/RouteAlternatives.cpp
         traffic/RouteEvaluation.cpp
@@ -239,6 +241,7 @@ if(FMS_BUILD_TESTS)
             traffic/FixedRouteGate.cpp
             traffic/TrafficSnapshot.cpp
             traffic/DepartureComparison.cpp
+            traffic/DepartureQueue.cpp
             traffic/GroupDetour.cpp
             traffic/RouteAlternatives.cpp
             traffic/RouteEvaluation.cpp

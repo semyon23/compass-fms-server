@@ -200,6 +200,7 @@ private:
     void resolve_waits(const TurnPass&, std::span<const BlockedGrant>, traffic::GrantTime tick);
     void try_maneuver(const TurnPass&, const BlockedGrant&, const BlockedGrant&, bool check_next_goal);
     struct FirstGrant;
+    struct DepartureReview;
     struct Crossing;
     struct PendingGrant;
     struct PassageRanking;

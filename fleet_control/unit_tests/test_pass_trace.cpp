@@ -5,7 +5,8 @@
 #include "ReplayScene.hpp"
 #include "missions/PassTrace.hpp"
 #include "traffic/GroupPassage.hpp"
-#include "traffic/DepartureComparison.hpp"
+#include "traffic/DepartureQueue.hpp"
+#include "traffic/JointBase.hpp"
 #include "traffic/TrafficSnapshot.hpp"
 #include <catch2/generators/catch_generators.hpp>
 #include <filesystem>
@@ -30,12 +31,12 @@ struct Sample {
     const json map = fixture(data.at("mapFile").get<std::string>()).at("map");
     const Graph graph = replay::read_map(map);
     const GrantWindow window{graph, map.at("speed").get<double>()};
-    const json& frame;
+    const json frame;
     BaseManager manager;
     replay::PassTrace trace;
     std::vector<json> events;
 
-    explicit Sample(const char* series) : frame(data.at(series)) {
+    explicit Sample(const char* series) : frame(std::string_view(series) == "B31" ? fixture("departure_b31.json") : data.at(series)) {
         std::string ids;
         for (const auto& row : frame.at("held")) {
             const auto base = row.get<ProtectedRoute>();
@@ -101,6 +102,11 @@ struct Group {
         });
     }
 
+    bool safe(const Graph& graph, const TrafficSnapshot& snapshot, std::size_t i, std::size_t n) const {
+        return outside(i, n) && FixedRouteGate{}.check(graph, snapshot.occupants(), snapshot.held(),
+            prefix(snapshot, i, n)).granted;
+    }
+
     ProtectedRoute prefix(const TrafficSnapshot& snapshot, std::size_t i, std::size_t count) const {
         const auto& s = stops.at(i);
         auto base = snapshot.base(std::string(s.robot));
@@ -118,15 +124,8 @@ std::size_t approach_limit(const StoppedPassage& s, const StoppedPassage& leader
     return *limit;
 }
 
-TEST_CASE("B19-B22 replay the first group from the snapshot before reservation",
-          "[group-snapshot][traffic-pass][decision-replay][base-boundary][grant-queue]") {
-    const auto run = GENERATE("B19", "B20", "B21", "B22");
-    CAPTURE(run);
-    Sample sample(run);
-    const auto snapshot = sample.snapshot();
-    PassReservations work(snapshot);
-    const auto& frame = sample.frame;
-    const auto& rows = frame.at("members");
+auto read_queue(const Sample& sample, const TrafficSnapshot& snapshot) {
+    const auto& rows = sample.frame.at("members");
     REQUIRE(rows.size() == 4);
     // Как в IntersectionAdmission, вход упорядочен по идентификатору миссии.
     // Приоритет и длину выезда определяет сам алгоритм.
@@ -147,17 +146,181 @@ TEST_CASE("B19-B22 replay the first group from the snapshot before reservation",
             count == edges.size(), r.robot});
     }
     group.index();
-    const auto safe = [&](std::size_t i, std::size_t end) {
-        return group.outside(i, end) && FixedRouteGate{}.check(sample.graph, snapshot.occupants(),
-            snapshot.held(), group.prefix(snapshot, i, end)).granted;
-    };
     std::vector<PassageTiming> bids;
     for (std::size_t i = 0; i < wanted.size(); ++i) {
         const auto& s = group.stops[i];
         bids.push_back({sample.window.remaining_time(s.edges.first(s.first_common), {0, 1}),
                         sample.window.remaining_time(s.edges.subspan(s.first_common), {0, 1}), s.rank,
-                        s.ends_step && safe(i, s.edges.size()), PassageCredit{1, rows.at(i).at("passed_robots")}});
+                        s.ends_step && group.safe(sample.graph, snapshot, i, s.edges.size()), PassageCredit{1, rows.at(i).at("passed_robots")}});
     }
+    return std::tuple{std::move(wanted), std::move(group), std::move(bids)};
+}
+
+TEST_CASE("B31 weighs the confirmed approach behind the opposing group",
+          "[departure-queue][traffic-pass][decision-replay]") {
+    Sample sample("B31");
+    const auto snapshot = sample.snapshot();
+    const auto& frame = sample.frame;
+    const auto& rows = frame.at("members");
+    auto [wanted, group, bids] = read_queue(sample, snapshot);
+    const auto safe = [&](std::size_t i, std::size_t n) {
+        return group.safe(sample.graph, snapshot, i, n);
+    };
+    std::vector<std::size_t> order;
+    const auto result = plan_opposing_passage(sample.window, bids, group.stops, safe, {},
+        DepartureGeometry{sample.graph, snapshot.occupants()}, {}, &order);
+    REQUIRE(result);
+    REQUIRE(result->member == 0);
+    REQUIRE(result->edges == 10);
+    const DepartureGeometry scene{sample.graph, snapshot.occupants()};
+    routing::Router router(sample.graph, sample.map.at("speed").get<double>());
+    const DepartureChecks checks{safe, [&](std::span<const std::size_t> lengths) {
+        std::vector<ProtectedRoute> trials;
+        for (std::size_t i = 0; i < lengths.size(); ++i)
+            if (lengths[i]) trials.push_back(group.prefix(snapshot, i, lengths[i]));
+        return !joint_base_issue(sample.graph, router, snapshot.occupants(), sample.manager.routes(), trials, {});
+    }};
+    const auto compare = [&] {
+        return compare_departures(sample.window, scene, bids, group.stops, *result, order, checks);
+    };
+    auto options = compare();
+    REQUIRE(options);
+    const auto& expected = frame.at("expected");
+    CHECK(options->current.order == expected.at("current").at("order").get<std::vector<std::size_t>>());
+    CHECK(options->current.last_exit == expected.at("current").at("last_exit_ms"));
+    CHECK(options->current.total_wait == expected.at("current").at("total_wait_ms"));
+    REQUIRE_FALSE(options->shorter);
+    CHECK(options->usable_stops == 0);
+    REQUIRE(options->other_first.size() == 3);
+    for (std::size_t i = 0; i < options->other_first.size(); ++i) {
+        const auto& other = options->other_first[i];
+        const auto& saved = expected.at("other_first").at(i);
+        CHECK(other.order == saved.at("order").get<std::vector<std::size_t>>());
+        CHECK(other.total_wait == saved.at("total_wait_ms"));
+        CHECK(other.last_exit == saved.at("last_exit_ms"));
+    }
+
+    // Кадр 1598 содержит маршрут №4 до выдачи. Кадры 1658 и 1661
+    // содержат резерв и подтверждение ревизии 4 в проходе 393.
+    auto route = frame.at("follower").get<ProtectedRoute>();
+    const auto& base = snapshot.base(route.robot);
+    auto observation = replay::read_motion(frame, base);
+    QueueRequest request{base, route, observation, frame.at("revision"), [](auto) { return true; }};
+    const auto approach = [&]() {
+        return queue_approach(sample.window, scene, snapshot.held(), group.stops, 1, request);
+    };
+    const auto peer = approach();
+    REQUIRE(peer);
+    REQUIRE(sample.graph.nodes[peer->path.nodes.front()].id == "n030");
+    REQUIRE(sample.graph.nodes[peer->path.nodes.back()].id == "n082");
+    const auto select = [&](std::span<const QueueApproach> following) {
+        auto comparison = compare();
+        REQUIRE(comparison);
+        choose_departure(sample.window, scene, group.stops, bids, *result, checks, following, *comparison);
+        return *comparison;
+    };
+    const std::span following{&*peer, 1};
+    const auto projected = select(following);
+    CHECK(peer->available_ms == 13419);
+    CHECK(projected.current.total_wait == 242288);
+    CHECK(projected.chosen().total_wait == 215900);
+    CHECK(projected.chosen().last_exit == 128455);
+    CHECK(projected.chosen().initial_edges == std::vector<std::size_t>{0,10,0,0});
+    sample.trace.comparison(rows.at(1).at("mission"), projected);
+    REQUIRE(sample.events.size() == 1);
+    CHECK(sample.events.front().at("choice") == "other_first");
+    CHECK(sample.events.front().at("current").at("following_wait_ms") == 53056);
+    CHECK(sample.events.front().at("selected") == json::array({1,3,0,2}));
+    CHECK(projected.choice == DepartureComparison::Choice::OtherFirst);
+    CHECK(projected.chosen().order == std::vector<std::size_t>{1,3,0,2});
+    CHECK(projected.chosen().last_exit == projected.current.last_exit);
+    CHECK(projected.chosen().total_wait < projected.current.total_wait);
+    CHECK(projected.chosen().following_wait == 0);
+    CHECK(projected.current.following_wait > 0);
+    CHECK(snapshot.base(route.robot) == base);
+    const auto& original = group.stops[0];
+    REQUIRE(sample.graph.nodes[original.nodes[7]].id == "n044");
+    CHECK_FALSE(GrantWindow::opposing_stop_allowed(7, original.edges.size(), false,
+        [&](auto e) { return original.shared[e]; }));
+    CHECK(select({}).choice == DepartureComparison::Choice::Current);
+
+    SECTION("only the chosen first robot gets a base proposal") {
+        const auto i = projected.chosen().order.front();
+        const auto& r = group.stops[i];
+        const auto& start = snapshot.base(std::string(r.robot));
+        const auto count = projected.chosen().initial_edges[i];
+        const BoundaryOrder limit{BoundaryOrder::Limit{true,count,r.shared}, true};
+        const BoundaryRequest request{.issued=std::span(start.nodes).last(1), .path={r.nodes,r.edges,0},
+            .clear=count, .order=limit, .waiting_for_release=true, .at_boundary=true};
+        const auto boundary = choose_boundary(sample.window, request, {
+            .can_wait=[](auto) { return true; }, .parking=[&](auto n) { return safe(i, n); },
+            .opposing=[&](auto e) { return r.shared[e]; }, .ready=[] { return true; }});
+        REQUIRE(boundary.edges == 10);
+        REQUIRE(sample.graph.nodes[r.nodes[boundary.edges]].id == "n058");
+        const auto trial = group.prefix(snapshot, i, boundary.edges);
+        CHECK(snapshot.base(std::string(r.robot)) == start);
+        CHECK_FALSE(FixedRouteGate{}.check(sample.graph, scene.fleet, snapshot.held(), route).granted);
+        CHECK(FixedRouteGate{}.check(sample.graph, scene.fleet, snapshot.held(), trial).granted);
+    }
+    SECTION("a new restriction cancels the proposed first grant") {
+        auto changed = checks;
+        changed.together = [](auto lengths) { return lengths[1] == 0; };
+        choose_departure(sample.window, scene, group.stops, bids, *result, changed, following, *options);
+        CHECK(options->choice == DepartureComparison::Choice::Current);
+    }
+    SECTION("late follower cannot change the first grant") {
+        auto late = *peer;
+        late.available_ms = projected.current.last_exit;
+        CHECK(select({&late, 1}).choice == DepartureComparison::Choice::Current);
+    }
+    SECTION("no estimate after pause, loss of confirmation, route change or blocked exit") {
+        const auto original = observation;
+        observation.progress.reset();
+        CHECK_FALSE(approach());
+        observation = original;
+        observation.fresh = false;
+        CHECK_FALSE(approach());
+        observation = original;
+        ++request.revision;
+        CHECK_FALSE(approach());
+        --request.revision;
+        --observation.confirmed_exit_edges;
+        CHECK_FALSE(approach());
+        observation = original;
+        request.can_hold = [](auto) { return false; };
+        CHECK_FALSE(approach());
+        request.can_hold = [](auto) { return true; };
+        route.key += "/other";
+        CHECK_FALSE(approach());
+    }
+    SECTION("a third body at the exit invalidates the forecast") {
+        auto occupants = frame.at("occupants").get<std::vector<TrafficOccupant>>();
+        occupants.push_back({"parked",sample.graph.map_id,"n082",true,false,0.55});
+        REQUIRE_FALSE(queue_approach(sample.window, {sample.graph, occupants},
+            snapshot.held(), group.stops, 1, request));
+    }
+    SECTION("priority and a previous concession protect the first robot") {
+        bids[0].credit->priority++;
+        CHECK(select(following).choice == DepartureComparison::Choice::Current);
+        bids[0].credit->priority--;
+        ++bids[0].credit->passed;
+        CHECK(select(following).choice == DepartureComparison::Choice::Current);
+    }
+}
+
+TEST_CASE("B19-B22 replay the first group from the snapshot before reservation",
+          "[group-snapshot][traffic-pass][decision-replay][base-boundary][grant-queue]") {
+    const auto run = GENERATE("B19", "B20", "B21", "B22");
+    CAPTURE(run);
+    Sample sample(run);
+    const auto snapshot = sample.snapshot();
+    PassReservations work(snapshot);
+    const auto& frame = sample.frame;
+    const auto& rows = frame.at("members");
+    auto [wanted, group, bids] = read_queue(sample, snapshot);
+    const auto safe = [&](std::size_t i, std::size_t n) {
+        return group.safe(sample.graph, snapshot, i, n);
+    };
     std::vector<std::size_t> order;
     const auto result = plan_opposing_passage(sample.window, bids, group.stops, safe, {},
         DepartureGeometry{sample.graph, snapshot.occupants()}, {}, &order);
@@ -220,10 +383,10 @@ TEST_CASE("B19-B22 replay the first group from the snapshot before reservation",
     const auto id = rows.at(lead).at("mission").get<std::string>();
     auto grant = BaseGrant::extend(id, 1, previous, group.prefix(snapshot, lead, result->edges));
     sample.trace.group(id, group.stops, *result, order, false);
-    sample.trace.compare(id, [&] {
-        return compare_departures(sample.window, {sample.graph, snapshot.occupants()}, bids,
-            group.stops, *result, order, {safe, [](auto) { return true; }});
-    });
+    const auto compared = compare_departures(sample.window, {sample.graph, snapshot.occupants()}, bids,
+        group.stops, *result, order, {safe, [](auto) { return true; }});
+    REQUIRE(compared);
+    sample.trace.comparison(id, *compared);
     sample.trace.ranked(id, grant.route, {}, 0, 0);
     const BaseApplication application{sample.manager, &work};
     const auto issued = sample.trace.attempt(grant, sample.manager, [&](auto&) {

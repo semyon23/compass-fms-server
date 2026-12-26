@@ -260,8 +260,13 @@ void PassTrace::comparison(const std::string& mission, const DepartureComparison
         const auto report = [](const DepartureEstimate& trial) {
             return json{{"order", trial.order}, {"initial_edges", trial.initial_edges},
                 {"last_exit_ms", trial.last_exit}, {"total_wait_ms", trial.total_wait},
-                {"wait_ms", std::span(trial.wait).first(trial.order.size())}};
+                {"wait_ms", std::span(trial.wait).first(trial.order.size())},
+                {"following_wait_ms", trial.following_wait}, {"following_exit_ms", trial.following_exit}};
         };
+        using Choice = DepartureComparison::Choice;
+        row["choice"] = result.choice == Choice::Shorter ? "shorter" :
+                        result.choice == Choice::OtherFirst ? "other_first" : "current";
+        row["selected"] = result.chosen().order;
         row["current"] = report(result.current);
         row["shorter"] = result.shorter ? report(*result.shorter) : json(nullptr);
         row["usable_stops"] = result.usable_stops;

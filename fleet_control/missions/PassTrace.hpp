@@ -51,15 +51,7 @@ public:
 
     void group(const std::string& mission, std::span<const StoppedPassage> members,
                const PassageExit& first, std::span<const std::size_t> order, bool retained) noexcept;
-    // Расчёт тоже относится к диагностике. Отключённый журнал его не запускает.
-    void compare(const std::string& mission, auto&& calculate) noexcept {
-        if (!selected(mission)) return;
-        try {
-            if (const auto result = calculate()) comparison(mission, *result);
-        } catch (...) {
-            disable();
-        }
-    }
+    void comparison(const std::string& mission, const DepartureComparison& result) noexcept;
     void renewal(const std::string& mission, const ProtectedRoute& base, std::uint32_t revision,
                  std::string_view anchor, std::string_view proposed, const RenewalCheck& result) noexcept;
     void ranked(const std::string& mission, const ProtectedRoute& route, std::string_view after,
@@ -68,7 +60,6 @@ public:
                   std::span<const ProtectedRoute> held, bool clear) noexcept;
 
 private:
-    void comparison(const std::string& mission, const DepartureComparison& result) noexcept;
     struct Key { std::string mission, robot; };
     Key proposal(const BaseGrant&, const BaseManager&) noexcept;
     void outcome(const Key&, const BaseManager&, bool accepted, BaseCheck refusal) noexcept;

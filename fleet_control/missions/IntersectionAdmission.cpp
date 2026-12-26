@@ -4,8 +4,7 @@
 #include "traffic/EarlyPassage.hpp"
 #include "traffic/ParkingExit.hpp"
 #include "traffic/GroupPassage.hpp"
-#include "traffic/DepartureComparison.hpp"
-#include "traffic/JointBase.hpp"
+#include "missions/DepartureReview.hpp"
 
 #include <algorithm>
 #include <array>
@@ -164,22 +163,6 @@ bool MissionRunner::has_ready_opposing(const Graph& graph, const Mission& missio
     return group && !group->empty();
 }
 
-namespace {
-// Для пробной выдачи берём резервы этого прохода, включая только что выданные.
-// Совместную проверку выполняем и тогда, когда нет защищённых выездов.
-bool check_trial_bases(const traffic::DepartureGeometry& scene, routing::Router& router,
-    std::span<const traffic::ProtectedRoute> held, std::span<const traffic::ProtectedRoute> trials,
-    const auto& protect_exits) {
-    std::map<std::string, traffic::ProtectedRoute> routes;
-    for (const auto& base : held)
-        if (!routes.emplace(base.robot, base).second) return false;
-    const auto clear = [&](std::span<const traffic::RequiredDeparture> exits) {
-        return !traffic::joint_base_issue(scene.graph, router, scene.fleet, routes, trials, exits);
-    };
-    return clear({}) && protect_exits([&](auto&, auto, auto exits) { return clear(exits); });
-}
-} // namespace
-
 std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
     const OpposingRequests& opposing, const traffic::TrafficPassages& passages,
@@ -187,13 +170,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     std::span<const traffic::ProtectedRoute> held, std::int64_t now,
     const traffic::IssuedDepartures& issued,
     const routing::Route* detour, std::size_t detour_clear) {
-    struct Member {
-        GrantCandidate candidate;
-        std::size_t anchor;
-        std::span<const std::string> path;
-        std::vector<std::uint32_t> edges;
-        std::vector<std::uint32_t> nodes;
-    };
+    using Member = DepartureReview::Member;
     std::vector<std::string> detour_path;
     if (detour) {
         if (detour->nodes.size() != detour->edges.size() + 1 || !detour_clear) return std::nullopt;
@@ -311,11 +288,10 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
     }
     if (approach_window) approach_window->edges = group[approach_window->waiting].edges;
 
+    const traffic::DepartureGeometry scene{graph, occupants};
+    const DepartureReview review{*this, planner, *router, scene, opposing, passages, held, group, now};
     const auto proposed = [&](const Member& member, std::size_t count) {
-        auto base = traffic_routes_.at(member.candidate.mission->robot_id);
-        base.edges.insert(base.edges.end(), member.edges.begin(), member.edges.begin() + count);
-        base.nodes.insert(base.nodes.end(), member.nodes.begin() + 1, member.nodes.begin() + count + 1);
-        return base;
+        return review.proposed(member, count);
     };
     for (auto& member : group) {
         const auto& entry = member.candidate;
@@ -490,7 +466,6 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
         return !occupied[i] &&
             stop_admitted(mission, *entry.plan, entry.step, member.nodes[end], finishes, false);
     };
-    const traffic::DepartureGeometry scene{graph, occupants};
     // Учитываем соседа только при сравнении очередей. Резервы остаются в силе.
     const auto estimate = [&](std::size_t i) -> std::optional<traffic::Time> {
         if (!stopped[i].ready) return arrival[i];
@@ -522,32 +497,38 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::opposing_group(
                 return !first.granted && first.blocking_robot == leader;
             });
     }
+    // Все участники используют один критерий. После выдачи первой base
+    // сохранённая очередь важнее нового прогноза.
+    std::optional<traffic::DepartureComparison> options;
+    if (!previous && !detour && !approach_window && (!selected.empty() || group.size() == 2) &&
+        std::ranges::all_of(group, [](const auto& member) {
+            const auto& c = member.candidate;
+            return c.step_attempt <= 1 && !c.mission->transit_yield &&
+                   c.mission->current_step == static_cast<int>(c.step);
+        })) {
+        options = review.compare(timings, stopped, *passage, selected);
+    }
+    using Choice = traffic::DepartureComparison::Choice;
+    if (options && options->choice == Choice::OtherFirst) {
+        selected = options->chosen().order;
+        const auto first = selected.front();
+        passage->member = first;
+        passage->edges = passage->checked_edges[first];
+        passage->shared = stopped[first].shared;
+    }
     pass_trace_.group(candidate.mission->id, stopped, *passage, selected, previous != nullptr);
     const auto& winner = group[passage->member];
     const auto granted = passage->edges;
     const auto& self = *std::ranges::find_if(group, [&](const Member& member) {
         return member.candidate.mission == candidate.mission;
     });
-    // Сравниваем только до первого резерва. Возвращаем действующее решение.
-    if (&self == &winner && !previous && !detour && !approach_window &&
-        (!selected.empty() || group.size() == 2)) {
-        pass_trace_.compare(candidate.mission->id, [&] {
-            const auto can_hold = [&](std::size_t i, std::size_t end) {
-                const auto& m = group[i];
-                const auto& c = m.candidate;
-                return passages.can_wait(graph.map_id, m.path[end], c.mission->robot_id) &&
-                    stop_admitted(*c.mission, *c.plan, c.step, m.nodes[end], false, false);
-            };
-            const auto together = [&](std::span<const std::size_t> lengths) {
-                std::vector<traffic::ProtectedRoute> trials;
-                for (std::size_t i = 0; i < lengths.size(); ++i)
-                    if (lengths[i]) trials.push_back(proposed(group[i], lengths[i]));
-                return check_trial_bases(scene, *router, held, trials,
-                    [&](const auto& check) { return with_joint_exits(graph, {}, check); });
-            };
-            return traffic::compare_departures(window, scene, timings, stopped, *passage,
-                selected, {can_hold, together});
-        });
+    if (&self == &winner && options) pass_trace_.comparison(candidate.mission->id, *options);
+    if (options && options->choice == Choice::Shorter) {
+        // Это только подъезд. До фактического проезда не запоминаем выезд
+        // всей группы и не разрешаем ни одного ребра за проверенной границей.
+        const auto i = static_cast<std::size_t>(&self - group.data());
+        return GroupPassage{&self == &winner, options->chosen().initial_edges[i],
+                            winner.candidate.mission->robot_id};
     }
     if (&self == &winner) {
         GroupPassage result{true, granted, winner.candidate.mission->robot_id, passage->shared};

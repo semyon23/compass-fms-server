@@ -1,4 +1,4 @@
-#include "traffic/DepartureComparison.hpp"
+#include "traffic/DepartureQueue.hpp"
 #include "missions/PassTrace.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -136,36 +136,56 @@ TEST_CASE("Only a complete confirmed group can be compared", "[departure-compari
     CHECK_FALSE(c.compare());
 }
 
-TEST_CASE("A diagnostic failure cannot issue a grant or cache a comparison", "[departure-comparison]") {
+TEST_CASE("A diagnostic failure cannot change the comparison or issue a grant", "[departure-comparison]") {
     Crossing c;
     replay::PassTrace trace;
-    unsigned int calls = 0, writes = 0;
-    const auto calculate = [&] { ++calls; return c.compare(); };
-    trace.compare("lead", calculate);
-    trace.configure("other", [&](auto) { ++writes; });
-    trace.compare("lead", calculate);
-    CHECK(calls == 0);
-    trace.configure("lead", [&](auto) { ++writes; });
-    c.checks.together = [](auto) -> bool { throw std::runtime_error("diagnostic"); };
-    trace.compare("lead", calculate);
-    CHECK(calls == 1);
-    CHECK_FALSE(trace.selected("lead"));
+    const auto comparison = c.compare();
+    REQUIRE(comparison);
+    unsigned int writes = 0;
+    const auto write = [&](auto) { ++writes; };
+    trace.comparison("lead", *comparison);
+    trace.configure("other", write);
+    trace.comparison("lead", *comparison);
     CHECK(writes == 0);
-    c.checks.together = [](auto) { return true; };
-    trace.configure("lead", [&](auto) { ++writes; });
+    trace.configure("lead", [](auto) { throw std::runtime_error("diagnostic"); });
+    trace.comparison("lead", *comparison);
+    CHECK_FALSE(trace.selected("lead"));
+    CHECK(comparison->choice == DepartureComparison::Choice::Current);
+    trace.configure("lead", write);
     BaseManager manager;
     BaseGrant grant;
     grant.request.set_mission_id("lead");
-    trace.compare("lead", calculate);
+    trace.comparison("lead", *comparison);
     CHECK_FALSE(trace.attempt(grant, manager, [](auto&) { return false; }));
     CHECK(manager.routes().empty());
     CHECK(writes == 3);
-    c.paths[1].ready = false;
-    trace.compare("lead", calculate);
-    CHECK(writes == 3);
-    c.paths[1].ready = true;
-    std::ranges::reverse(c.order);
-    c.lead.member = 1;
-    trace.compare("lead", calculate);
-    CHECK(writes == 4);
+}
+
+TEST_CASE("Only shorten a grant when the full grant prevents the joint approach",
+          "[departure-queue][departure-comparison]") {
+    Crossing c;
+    const GrantWindow window(c.graph, 1.0);
+    const DepartureGeometry scene{c.graph, c.fleet};
+    using Choice = DepartureComparison::Choice;
+    SECTION("two independent approaches need two shorter grants") {
+        c.checks.together = [](auto n) { return n[0] == 1 && n[1] == 1; };
+    }
+    SECTION("full release keeps both approaches open") {}
+    SECTION("invalid waiting place") {
+        c.checks.can_hold = [](auto,auto) { return false; };
+    }
+    SECTION("other reservation rejects both grants") {
+        c.checks.together = [](auto) { return false; };
+    }
+    auto options = c.compare();
+    REQUIRE(options);
+    choose_departure(window, scene, c.paths, c.bids, c.lead, c.checks, {}, *options);
+    const std::array<std::size_t, 2> full{4,1}, joint{1,1};
+    if (c.checks.together(joint) && !c.checks.together(full)) {
+        CHECK(options->choice == Choice::Shorter);
+        CHECK(options->chosen().initial_edges == std::vector<std::size_t>{1,1});
+    } else {
+        CHECK(options->choice == Choice::Current);
+        CHECK(options->chosen().initial_edges == std::vector<std::size_t>{4,0});
+    }
 }
