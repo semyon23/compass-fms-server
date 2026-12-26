@@ -34,7 +34,8 @@ void record_order(nlohmann::json& row, const traffic::DepartureOrder& order,
 }
 } // namespace
 
-bool MissionRunner::GrantRoute::can_review_following(const traffic::DepartureOrder* reviewing) const {
+bool MissionRunner::GrantRoute::can_review_following(const traffic::DepartureOrder* reviewing,
+                                                       traffic::BranchGuard::Review mode) const {
     // На первом узле тоже нужен подтверждённый State с границей текущего заказа.
     if (!job.at_boundary || job.candidate.step_attempt != 1 ||
         !job.progress.waiting_for_release() || job.current.reached + 1 != job.old_size ||
@@ -44,20 +45,23 @@ bool MissionRunner::GrantRoute::can_review_following(const traffic::DepartureOrd
 
     if (timing.waiting && (timing.waiting->parallel_exit || timing.waiting->queue)) return false;
     return !runner.passage_order_.held(job.mission->id) &&
-        pass.branches.allows(*job.mission, job.step, job.wanted, job.plan.service_turn, reviewing);
+        pass.branches.allows(*job.mission, job.step, job.wanted, job.plan.service_turn, reviewing, mode);
 }
 
 bool MissionRunner::GrantRoute::following_stop(std::size_t offset) const {
     const auto at = job.current.reached;
     const auto node = job.wanted.nodes[at + offset];
     if (job.timed->grant_window.is_junction(node)) return false;
-    if (offset && runner.opposing_lane(pass.opposing, job.graph->map_id,
-        job.graph->nodes[job.wanted.nodes[at]].id, job.graph->nodes[node].id, job.mission->robot_id).shared)
-        return false;
+    for (std::size_t i = at; i < at + offset; ++i) {
+        if (runner.opposing_lane(pass.opposing, job.graph->map_id,
+            job.graph->nodes[job.wanted.nodes[i]].id, job.graph->nodes[job.wanted.nodes[i + 1]].id,
+            job.mission->robot_id).shared) return false;
+    }
     return job.can_wait(node) && runner.stop_admitted(*job.mission, job.plan, job.step, node, false, false);
 }
 
-std::optional<traffic::GrantTime> MissionRunner::GrantRoute::following_deadline() const {
+std::optional<traffic::GrantTime> MissionRunner::GrantRoute::following_deadline(
+    const traffic::QueueWait::Review& queue) const {
     auto until = job.plan.route_review.deadline_for(job.current);
     const auto cap = [&](traffic::GrantTime end) {
         if (!until || end < *until) until = end;
@@ -67,7 +71,7 @@ std::optional<traffic::GrantTime> MissionRunner::GrantRoute::following_deadline(
         it->second.route.key == job.current.key && it->second.route.reached == job.current.reached)
         cap(it->second.until);
     if (const auto* wait = timing.waiting; wait && wait->route_key == job.current.key) {
-        cap(wait->until);
+        if (!queue.supersedes(*wait)) cap(wait->until);
         if (wait->continuation_deadline) cap(*wait->continuation_deadline);
         if (wait->review) cap(wait->review->until);
     }
@@ -85,6 +89,29 @@ std::optional<traffic::GrantTime> MissionRunner::GrantRoute::following_group(
         *allowed.detour, chain, job.decision_tick, following_deadline(), following_stop(0), false}, leader);
 }
 
+std::optional<traffic::ReadyPassage> MissionRunner::GrantRoute::stopped_member(
+    const traffic::DepartureOrder& order, const traffic::DepartureOrder::Entry& entry) const {
+    if (!pass.snapshot.healthy(entry.robot)) return {};
+    return waiting_member(order, entry);
+}
+
+// Отдельно проверяем принадлежность к очереди. Запоздалый State
+// разрешает только сверку прежнего решения, без нового сравнения.
+std::optional<traffic::ReadyPassage> MissionRunner::GrantRoute::waiting_member(
+    const traffic::DepartureOrder& order, const traffic::DepartureOrder::Entry& entry) const {
+    const auto it = pass.candidates.find(entry.robot);
+    if (it == pass.candidates.end()) return {};
+    const auto& c = *it->second;
+    const auto& m = *c.mission;
+    const auto& base = pass.reservations.base(entry.robot);
+    if (base.key != entry.key || base.reached != entry.anchor || base.edges.size() != entry.anchor ||
+        c.step_attempt != 1 || runner.extensions_.contains(m.id) ||
+        pass.history.confirmations.contains(m.id) || runner.passage_order_.postponed(m.id) ||
+        !pass.branches.allows(m, c.step, base, c.plan->service_turn, &order) ||
+        !runner.confirmed_boundary(m, *c.plan, c.step, *job.graph)) return {};
+    return traffic::ReadyPassage{requested_path(*job.graph, c, base), c.rank, c.plan->grant_wait.credit(m.priority)};
+}
+
 bool MissionRunner::GrantRoute::wait_in_order(const traffic::DepartureOrder& order,
     const traffic::ProtectedRoute& leader, std::span<const traffic::ReadyPassage> opposing, std::size_t grant) {
     if (order.epoch != pass.branches.epoch || !order.checked_exits || !order.issued(leader) ||
@@ -97,17 +124,9 @@ bool MissionRunner::GrantRoute::wait_in_order(const traffic::DepartureOrder& ord
 
     std::vector<traffic::ReadyPassage> waiting;
     for (const auto& entry : rest) {
-        const auto it = pass.candidates.find(entry.robot);
-        if (it == pass.candidates.end()) return false;
-        const auto& c = *it->second;
-        const auto& m = *c.mission;
-        const auto& base = pass.reservations.base(entry.robot);
-        if (base.key != entry.key || base.reached != entry.anchor || base.edges.size() != entry.anchor ||
-            c.step_attempt != 1 || !pass.snapshot.healthy(entry.robot) || runner.extensions_.contains(m.id) ||
-            pass.history.confirmations.contains(m.id) || runner.passage_order_.postponed(m.id) ||
-            !pass.branches.allows(m, c.step, base, c.plan->service_turn, &order) ||
-            !runner.confirmed_boundary(m, *c.plan, c.step, *job.graph)) return false;
-        waiting.push_back({requested_path(*job.graph, c, base), c.rank, c.plan->grant_wait.credit(m.priority)});
+        auto member = stopped_member(order, entry);
+        if (!member) return false;
+        waiting.push_back(std::move(*member));
     }
 
     const auto motion = timing.observe(leader);

@@ -52,6 +52,8 @@ public:
     // Даже общий префикс проверяем по актуальным резервам и габаритам.
     [[nodiscard]] static GateResult approach(const Graph& graph, std::span<const TrafficOccupant> fleet,
         std::span<const ProtectedRoute> held, const ProtectedRoute& path, std::size_t count = 1);
+    // Один срок на границе для попутного движения и встречной очереди.
+    Tick limit_wait(const ProtectedRoute& path, Tick until);
     [[nodiscard]] bool expired(const ProtectedRoute& path, Tick now) const;
     [[nodiscard]] std::optional<Tick> deadline(const ProtectedRoute& path) const;
     // Предложение без изменения срока. Группа сначала сравнит все выезды.

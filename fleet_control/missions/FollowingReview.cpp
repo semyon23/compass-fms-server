@@ -1,5 +1,6 @@
 #include "missions/FollowingReview.hpp"
 #include "traffic/RouteTail.hpp"
+#include "traffic/QueueRoute.hpp"
 
 #include <algorithm>
 
@@ -58,13 +59,15 @@ bool FollowingReview::same_boundary(const ProtectedRoute& route) const {
 
 GateResult FollowingReview::approach(const Graph& graph, std::span<const TrafficOccupant> fleet,
     std::span<const ProtectedRoute> held, const ProtectedRoute& path, std::size_t count) {
-    if (!count || path.reached >= path.edges.size() || count >= path.edges.size() - path.reached ||
-        path.nodes.size() != path.edges.size() + 1) return {};
-    auto prefix = path;
-    prefix.edges.resize(path.reached + count);
-    prefix.nodes.resize(prefix.edges.size() + 1);
-    prefix.terminal_parking = false;
-    return FixedRouteGate{}.check(graph, fleet, held, prefix);
+    return checked_approach(graph, fleet, held, path, count);
+}
+
+FollowingReview::Tick FollowingReview::limit_wait(const ProtectedRoute& path, Tick until) {
+    if (!same_boundary(path))
+        limit_ = Limit{.key=path.key, .version=path.version, .boundary=path.reached, .until=until};
+    else
+        limit_->until = std::min(limit_->until, until);
+    return limit_->until;
 }
 
 bool FollowingReview::expired(const ProtectedRoute& path, Tick now) const {
@@ -178,12 +181,8 @@ FollowingReview::Choice FollowingReview::choose(const Input& in) {
         if (!same_exit && (!in.request.clear_after_exit ||
             in.now + milliseconds(in.request.clearance_ms) >= end)) return out;
     }
-    if (!same_boundary(in.wanted))
-        limit_ = Limit{.key = in.wanted.key, .version = in.wanted.version,
-                       .boundary = in.wanted.reached, .until = end};
+    auto until = limit_wait(in.wanted, end);
     auto& limit = *limit_;
-    limit.until = std::min(limit.until, end);
-    auto until = limit.until;
     if (!exiting) {
         if (!limit.sync_until) limit.sync_until = in.now + milliseconds(DetourTiming::max_state_review);
         until = std::min(until, *limit.sync_until);

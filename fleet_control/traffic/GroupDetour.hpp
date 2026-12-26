@@ -3,6 +3,7 @@
 #include "traffic/FixedRouteGate.hpp"
 #include "traffic/GrantWait.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <span>
@@ -24,6 +25,7 @@ struct DepartureOrder {
         std::size_t anchor;
         std::vector<std::uint32_t> edges;
         bool same_path(const ProtectedRoute&) const;
+        bool operator==(const Entry&) const = default;
         bool matches(const ProtectedRoute&) const;
     };
     std::vector<Entry> sequence;
@@ -33,6 +35,14 @@ struct DepartureOrder {
     bool checked_exits = false; // При выборе лидера проверили выход каждого участника.
     bool issued(const ProtectedRoute& leader) const;
     std::optional<DepartureOrder> following() const;
+
+    // Обе очереди уже выданы. У второго робота своя ревизия команды.
+    bool follows(const DepartureOrder& previous) const {
+        return checked_exits && previous.checked_exits && revision && previous.revision &&
+            map == previous.map && version == previous.version && epoch == previous.epoch &&
+            sequence.size() >= 3 && previous.sequence.size() == sequence.size() + 1 &&
+            std::ranges::equal(sequence, std::span(previous.sequence).subspan(1));
+    }
     bool precedes(const ProtectedRoute& self, std::span<const ReadyPassage> peers) const;
 };
 

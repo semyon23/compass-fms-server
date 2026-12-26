@@ -3,6 +3,7 @@
 #include "missions/GrantRequest.hpp"
 #include "missions/FirstGrant.hpp"
 #include "traffic/TrafficDecision.hpp"
+#include "traffic/QueueRoute.hpp"
 
 // Преобразует данные заявки для ContinuationPlanner.
 // Здесь нет отправки команды. Решение проходит проверку границы и очереди.
@@ -40,6 +41,7 @@ struct MissionRunner::GrantRoute {
     const traffic::JointBoundary here{job.current.key, job.current.version, job.progress.revision()};
 
     void run();
+    bool hold_queue();
     bool wait_for_yield();
     // До расчёта границы возможен только подъезд. После расчёта — только ожидание.
     bool review_following(std::size_t detour_edges, const std::optional<GroupPassage>& group);
@@ -58,8 +60,19 @@ private:
     bool stop_for_review();
     void check_previous_approach();
     void check_service_turn();
-    bool can_review_following(const traffic::DepartureOrder* reviewing = nullptr) const;
-    std::optional<traffic::GrantTime> following_deadline() const;
+    // Срок запускается только при наличии допустимого окна на объезде.
+    std::optional<traffic::GrantTime> queue_until;
+    void review_queue();
+    struct QueueDecision;
+    std::optional<traffic::QueueWait::Request> queue_request() const;
+    std::optional<traffic::ReadyPassage> waiting_member(const traffic::DepartureOrder& order,
+        const traffic::DepartureOrder::Entry& entry) const;
+    std::optional<traffic::ReadyPassage> stopped_member(const traffic::DepartureOrder& order,
+        const traffic::DepartureOrder::Entry& entry) const;
+    bool can_review_following(const traffic::DepartureOrder* reviewing = nullptr,
+        traffic::BranchGuard::Review mode = traffic::BranchGuard::Review::Choice) const;
+    std::optional<traffic::GrantTime> following_deadline(
+        const traffic::QueueWait::Review& queue = {}) const;
     bool following_stop(std::size_t offset) const;
     traffic::RouteRequest::Check before_turn(const traffic::FollowingQueue::Link& link, bool contested) const;
     traffic::GateResult following_prefix(const traffic::FollowingQueue::Link& leader);

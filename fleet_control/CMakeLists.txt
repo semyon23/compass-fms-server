@@ -37,6 +37,7 @@ add_executable(fleet_control fc_main.cpp
         missions/GrantRequest.cpp
         missions/GrantRoute.cpp
         missions/FollowingDecision.cpp
+        missions/QueueDecision.cpp
         missions/RouteApproach.cpp
         missions/GrantWindowCheck.cpp
         missions/GrantExit.cpp
@@ -87,6 +88,7 @@ add_executable(fleet_control fc_main.cpp
         missions/BaseTracking.cpp
         missions/FollowingQueue.cpp
         missions/FollowingReview.cpp
+        missions/QueueWait.cpp
         missions/RouteRequest.cpp
         missions/FollowingOrder.cpp
         missions/FollowingRelease.cpp
@@ -94,6 +96,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/FixedRouteGate.cpp
         traffic/TrafficSnapshot.cpp
         traffic/DepartureComparison.cpp
+        traffic/QueueRoute.cpp
         traffic/DepartureQueue.cpp
         traffic/GroupDetour.cpp
         traffic/RouteAlternatives.cpp
@@ -162,6 +165,8 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_base_manager.cpp
             unit_tests/test_pass_trace.cpp
             unit_tests/test_departure_comparison.cpp
+            unit_tests/test_queue_route.cpp
+            unit_tests/test_queue_wait.cpp
             unit_tests/test_pass_timing.cpp
             unit_tests/test_traffic_wakeup.cpp
             unit_tests/test_execution_recovery.cpp
@@ -234,6 +239,7 @@ if(FMS_BUILD_TESTS)
             missions/BaseTracking.cpp
             missions/FollowingQueue.cpp
             missions/FollowingReview.cpp
+            missions/QueueWait.cpp
             missions/RouteRequest.cpp
             missions/FollowingOrder.cpp
             missions/FollowingRelease.cpp
@@ -241,6 +247,7 @@ if(FMS_BUILD_TESTS)
             traffic/FixedRouteGate.cpp
             traffic/TrafficSnapshot.cpp
             traffic/DepartureComparison.cpp
+            traffic/QueueRoute.cpp
             traffic/DepartureQueue.cpp
             traffic/GroupDetour.cpp
             traffic/RouteAlternatives.cpp

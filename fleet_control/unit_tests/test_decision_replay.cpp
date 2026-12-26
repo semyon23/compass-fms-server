@@ -265,6 +265,60 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
     REQUIRE(actual_record.dump() == frame.at("gate").dump());
     // Сначала сверили предложение gate. Теперь отделяем ожидание от выдачи.
     bool following_wait = false;
+    if (const auto row = frame.find("queue_hold"); row != frame.end()) {
+        REQUIRE_FALSE(frame.contains("queue_route"));
+        REQUIRE(actual.granted);
+        REQUIRE(actual.detour);
+        REQUIRE(actual.bypassed_node);
+        const auto& chain = frame.at("following_chain");
+        REQUIRE(chain.size() == 1);
+        const auto& head = chain.front();
+        REQUIRE(head.at("key") == row->at("owner"));
+        REQUIRE(head.at("target") == row->at("target"));
+        REQUIRE(*actual.bypassed_node == old + head.at("free_edges").get<std::size_t>());
+        REQUIRE(can_wait(wanted.nodes.at(old - 1)));
+        REQUIRE(frame.at("window_edges").get<std::size_t>() > 0);
+        const auto ms = row->at("left_ms").get<Time>();
+        REQUIRE(ms > 0);
+        REQUIRE(ms <= GroupTurn::max_wait);
+        if (row->at("reason") == "release") {
+            REQUIRE(head.at("final_update").get<bool>());
+            REQUIRE(ms <= DetourTiming::max_state_review);
+        } else {
+            REQUIRE(head.at("state") == "moving");
+            if (row->at("reason") == "member_state") REQUIRE(ms <= DetourTiming::max_state_review);
+            else REQUIRE(row->at("reason") == "forecast");
+        }
+        following_wait = true;
+    }
+    if (const auto row = frame.find("queue_route"); row != frame.end()) {
+        REQUIRE(actual.granted);
+        REQUIRE(actual.detour);
+        REQUIRE(actual.bypassed_node);
+        const auto& chain = frame.at("following_chain");
+        REQUIRE(chain.size() == 1);
+        REQUIRE(chain.front().at("direction") == "other");
+        REQUIRE(chain.front().at("state") == "moving");
+        REQUIRE(row->at("sequence").front() == chain.front().at("key"));
+        REQUIRE(*actual.bypassed_node == old + chain.front().at("free_edges").get<std::size_t>());
+        if (row->at("action") == "approach") {
+            const auto count = row->at("advance_edges").get<std::size_t>();
+            REQUIRE(count > 0);
+            REQUIRE(count <= chain.front().at("free_edges").get<std::size_t>());
+            REQUIRE(can_wait(wanted.nodes.at(old - 1 + count)));
+            REQUIRE_FALSE(planner.grant_window.is_junction(wanted.nodes.at(old - 1 + count)));
+            actual = FollowingReview::approach(graph, occupants, held, wanted, count);
+            REQUIRE(actual.granted);
+            REQUIRE(actual.released_nodes == old + count);
+        } else if (row->contains("left_ms")) {
+            REQUIRE(row->at("action") == "wait");
+            REQUIRE(can_wait(wanted.nodes.at(old - 1)));
+            REQUIRE(row->at("left_ms").get<Time>() > 0);
+            REQUIRE(row->at("left_ms").get<Time>() <= GroupTurn::max_wait);
+            REQUIRE(frame.at("window_edges").get<std::size_t>() > 0);
+            following_wait = true;
+        }
+    }
     if (const auto row = frame.find("following_choice"); row != frame.end() && row->at("action") != "detour") {
         REQUIRE(actual.granted);
         REQUIRE(actual.detour);

@@ -13,6 +13,10 @@ bool MissionRunner::GrantWindowCheck::deferred() {
         pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
         return true;
     }
+    if (detour && !group && !hold_for_review && grant_edges && reviewed.hold_queue()) {
+        pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
+        return true;
+    }
     if (wait_for_group() || try_joint_exit()) return true;
     find_early_exit();
     // После выбора границы используем актуальную группу этого окна.

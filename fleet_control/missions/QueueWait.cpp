@@ -1,0 +1,103 @@
+#include "missions/QueueWait.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace traffic {
+namespace {
+using State = FollowingQueue::State;
+using Source = QueueWait::Review::Source;
+using namespace std::chrono;
+}
+
+QueueWait::QueueWait(const Request& r, std::string released_key)
+    : path_(r.path), via_(r.via.edges), order_(r.order),
+      target_(r.head.target), revision_(r.revision), released_key_(std::move(released_key)) {}
+
+bool QueueWait::Request::moving(const ProtectedRoute& owner) const {
+    return head.state == State::Moving && head.direction == FollowingQueue::Direction::Other &&
+        head.has_exit && head.occupied == head.progress && head.revision && head.revision == order.revision &&
+        head.robot == owner.robot && head.key == owner.key && order.issued(owner);
+}
+
+QueueWait::Review QueueWait::review(const Request& r, const ProtectedRoute& owner) const {
+    if (revision_ != r.revision || path_ != r.path || via_ != r.via.edges ||
+        owner.map != path_.map || owner.version != path_.version || !r.order.issued(owner) ||
+        r.head.robot != owner.robot || r.head.key != owner.key || r.head.revision != r.order.revision ||
+        !r.order.revision || !r.order.checked_exits || !order_.checked_exits || r.order.epoch != order_.epoch) return {};
+
+    if (r.order.sequence == order_.sequence && r.order.revision == order_.revision &&
+        target_ == r.head.target) return {Source::Current, released_key_};
+
+    // Следующий робот мог получить base заранее. Ждём снятия старого резерва.
+    if (!r.order.follows(order_) || !r.moving(owner) || !std::ranges::contains(r.held, owner)) return {};
+    const auto& previous = order_.sequence.front();
+    for (const auto& base : r.held)
+        if (base.robot == previous.robot && base.key == previous.key) return {};
+    return {Source::Successor, previous.key};
+}
+
+bool QueueWait::Review::supersedes(const DetourWait& wait) const {
+    // Короткая проверка выезда закончилась вместе с прежним владельцем.
+    // Общий предел ожидания и отдельный срок сверки State остаются в силе.
+    return !released_key.empty() && wait.confirmed_exit && wait.blocker_key == released_key &&
+        !wait.queue && !wait.parallel_exit && !wait.fork_exit && !wait.review;
+}
+
+std::optional<QueueRoute::Decision> QueueWait::Review::compare(const Request& r,
+    const QueueRoute& scene, std::span<const ReadyPassage> peers, const QueueRoute::CanHold& can_hold) const {
+    // После старта следующего лидера список стоящих встречных может опустеть.
+    // Продолжить можно только проверенную очередь со всеми её участниками.
+    if (peers.empty() && (released_key.empty() || scene.waiting.size() + 1 != r.order.sequence.size()))
+        return {};
+    return scene.compare(r.path, r.via, r.head.free_edges, can_hold);
+}
+
+std::optional<QueueWait::Hold> QueueWait::sync(Reason reason, Tick now, Tick end) {
+    // Повтор одного сообщения не открывает новое окно сверки.
+    if (!sync_until_) sync_until_ = now + milliseconds(DetourTiming::max_state_review);
+    sync_until_ = std::min(end, *sync_until_);
+    if (now >= *sync_until_) return {};
+    return Hold{reason, *sync_until_};
+}
+
+std::optional<QueueWait::Hold> QueueWait::resume(const Request& r, const ProtectedRoute& owner,
+    const DetourObservation& motion, Tick now, Tick deadline, const Age& age) {
+    if (now >= deadline) return {};
+    const auto match = review(r, owner);
+    if (match.source == Source::New) return {};
+
+    // Итоговый State может опередить обновление резерва.
+    if (r.head.state == State::OutOfSync && r.head.final_update && owner.reached + 1 == owner.edges.size())
+        return sync(Reason::Release, now, deadline);
+
+    if (!r.moving(owner) || motion.moving_order != DetourOrder{owner.version, r.head.revision} ||
+        motion.confirmed_exit_edges != owner.edges.size() - owner.reached || !age) return {};
+    return check_age(r, motion, now, deadline, age);
+}
+
+std::optional<QueueWait::Hold> QueueWait::check_age(const Request& r, const DetourObservation& motion,
+    Tick now, Tick deadline, const Age& age) {
+    // При задержке State ждём только остаток окна сверки. Ошибка, пауза
+    // или смена шага не считаются запаздыванием сообщения.
+    Time oldest{};
+    for (const auto& peer : std::span(r.order.sequence).subspan(1)) {
+        const auto ms = age(peer);
+        if (!ms || *ms < 0) return {};
+        oldest = std::max(oldest, *ms);
+    }
+    const auto late = oldest - DetourTiming::state_interval;
+    if (late > 0) {
+        if (late >= DetourTiming::max_state_review) return {};
+        return sync(Reason::MemberState, now,
+            std::min(deadline, now + milliseconds(DetourTiming::max_state_review - late)));
+    }
+
+    // Достоверность прогноза скорости истекла. Движение по той же base
+    // подтверждено. Новый прогноз по старому State не строим.
+    if (motion.fresh) return {};
+    sync_until_.reset();
+    return Hold{Reason::Forecast, deadline};
+}
+
+} // namespace traffic
