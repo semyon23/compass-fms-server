@@ -101,10 +101,24 @@ std::optional<FollowingReview::Choice> FollowingReview::group_option(
     return costs;
 }
 
+bool FollowingReview::same_crossing(const Input& in) const {
+    if (!same_boundary(in.wanted) || limit_->boundary != in.wanted.reached ||
+        !limit_->crossing || limit_->crossing != in.request.passage ||
+        in.chain.size() != 1 || limit_->leader != in.chain.front().key) return false;
+    const auto& head = in.chain.front();
+    // Прежний проезд сохраняется при дописывании узлов после его выезда.
+    // Одного изменения номера команды для этого недостаточно.
+    const bool grew = in.request.released > limit_->released;
+    if (head.extending) return head.revision == limit_->revision && grew;
+    if (head.revision == limit_->revision) return in.request.released == limit_->released;
+    return grew && head.revision > limit_->revision && head.revision - limit_->revision == 1;
+}
+
 bool FollowingReview::handover(const Input& in) const {
     if (!same_boundary(in.wanted) || in.chain.size() != 1) return false;
     const auto& head = in.chain.front();
     if (head.key.empty() || limit_->leader != head.key) return false;
+    if (limit_->crossing) return false;
     if (head.state == State::Pending) return true;
     if (head.direction != Direction::Same) return false;
     if (head.state == State::WaitingBase) return true;
@@ -127,13 +141,21 @@ FollowingReview::Choice FollowingReview::choose(const Input& in) {
     if (in.chain.empty() || !compare(in, out)) return out;
     const auto& head = in.chain.front();
     const auto& last = in.chain.back();
-    const bool exiting = exit_confirmed(in.chain);
-    const bool syncing = last.state == State::OutOfSync && last.adjacent_update;
+    const bool following = exit_confirmed(in.chain);
+    const bool crossing = in.request.reason == RouteRequest::Reason::Crossing;
+    const bool release = in.request.reason == RouteRequest::Reason::Release;
+    if ((in.request.passage || release) && (in.chain.size() != 1 || !in.detour_available ||
+        !in.safe_here || (release && !in.deadline))) return out;
+    const bool exiting = following || crossing;
+    // Неподтверждённое продление не создаёт новое ожидание.
+    const bool crossing_sync = in.request.reason == RouteRequest::Reason::CrossingSync;
+    if (crossing_sync && !same_crossing(in)) return out;
+    const bool syncing = crossing_sync || (last.state == State::OutOfSync && (last.adjacent_update || release));
     if (!exiting && !syncing && !handover(in)) return out;
-    const bool released = exiting && head.state == State::Moving && in.safe_approach &&
+    const bool released = following && head.state == State::Moving && in.safe_approach &&
         in.released_edges && in.released_edges <= head.free_edges &&
         in.released_edges < in.wanted.edges.size() - in.wanted.reached;
-    const bool approach = released || (exiting && !in.released_edges && common_approach(in));
+    const bool approach = released || (following && !in.released_edges && common_approach(in));
     if (!approach && (!in.safe_here || !in.detour_available)) return out;
 
     // До расчёта окна можно предложить безопасный подъезд. Срок ещё не запускаем.
@@ -147,6 +169,15 @@ FollowingReview::Choice FollowingReview::choose(const Input& in) {
 
     // Время до появления объезда не расходует этот срок. Новый State его не продлевает.
     const auto end = wait_limit(in, out);
+    // У перекрёстка сравниваем оба полных маршрута. Первый срок не продлеваем
+    // и не запускаем заново после очередного сообщения с тем же узлом.
+    if (crossing) {
+        // За выезжающим может уже получить base следующий робот. Сохраняем
+        // запрос лишь до выхода прежнего владельца с того же перекрёстка.
+        const bool same_exit = same_crossing(in) && limit_->waiting_node == head.recheck_at;
+        if (!same_exit && (!in.request.clear_after_exit ||
+            in.now + milliseconds(in.request.clearance_ms) >= end)) return out;
+    }
     if (!same_boundary(in.wanted))
         limit_ = Limit{.key = in.wanted.key, .version = in.wanted.version,
                        .boundary = in.wanted.reached, .until = end};
@@ -165,12 +196,14 @@ FollowingReview::Choice FollowingReview::choose(const Input& in) {
 
     if (exiting) {
         limit.leader = head.key;
+        limit.crossing = in.request.passage;
+        limit.released = in.request.released;
         // Между расчётами лидер может принять продление на ожидаемом узле.
         limit.waiting_node = head.state == State::WaitingBase ? head.occupied : head.recheck_at;
         limit.revision = head.revision;
-        limit.moving_node = head.state == State::Moving ? head.occupied : std::string{};
+        limit.moving_node = following && head.state == State::Moving ? head.occupied : std::string{};
         // Проезд следующего робота в цепочке не подтверждает движение ближайшего.
-        if (head.state == State::Moving) limit.sync_until.reset();
+        if ((following || crossing) && head.state == State::Moving) limit.sync_until.reset();
     } else if (head.state == State::WaitingBase) {
         // Запоминаем узел только после согласованного State и прогресса.
         limit.waiting_node = head.occupied;

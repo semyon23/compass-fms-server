@@ -133,8 +133,10 @@ const std::vector<traffic::FollowingQueue::Link>& MissionRunner::GrantRequest::f
         if (p.traffic_version != graph->version || i >= p.progress.size() || i >= p.step_attempts.size())
             return peer;
 
+        const auto cmd = runner.extensions_.find(job->id);
+        if (cmd != runner.extensions_.end()) peer.extension = &cmd->second;
         peer.step.emplace(traffic::TrafficChanges::Step{p.status_instance, job->robot_id, job->id,
-            i, p.step_attempts[i], p.progress[i], runner.extensions_.contains(job->id)});
+            i, p.step_attempts[i], p.progress[i], peer.extension != nullptr});
         if (p.progress[i].waiting_for_release() && !peer.step->sending) {
             const auto entry = std::ranges::find_if(pass.ordered, [&](const auto& c) {
                 return c.mission == job && c.step == i;

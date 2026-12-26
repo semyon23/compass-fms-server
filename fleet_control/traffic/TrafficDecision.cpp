@@ -59,7 +59,15 @@ bool ContinuationPlanner::review(GateResult& gate, bool grouped, const Evaluate&
     if (choice_.shortcut) {
         const auto& opposing = input_.timing.ready_opposing;
         const auto direct = std::span(input_.wanted.nodes).subspan(input_.base.edges.size());
-        contested_ = !opposing || opposing(direct) || opposing(choice_.shortcut->nodes);
+        const bool on_current = opposing && opposing(direct);
+        // Если встречный ждёт только за развилкой на старом пути, сохраняем
+        // возможность свернуть. На ходу можно лишь сократить новое предложение
+        // до уже проверенной общей части. Порядок группы не пересматриваем.
+        const bool approach = on_current && !grouped && !input_.at_boundary &&
+            input_.base.reached < input_.base.edges.size() && changed_path() &&
+            choice_.action == Choice::Approach && choice_.edges && choice_.waiting_for.empty() &&
+            gate.granted && !gate.detour && gate.released_nodes > input_.base.nodes.size() + choice_.edges;
+        contested_ = !opposing || (on_current && !approach) || opposing(choice_.shortcut->nodes);
     }
     if (!gate.wait) original_ = gate;
     applied_ = !contested_ && apply_continuation(choice_, input_.base, input_.wanted, gate);

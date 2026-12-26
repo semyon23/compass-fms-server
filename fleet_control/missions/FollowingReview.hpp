@@ -1,6 +1,6 @@
 #pragma once
 
-#include "missions/FollowingQueue.hpp"
+#include "missions/RouteRequest.hpp"
 #include <chrono>
 
 namespace traffic {
@@ -22,6 +22,7 @@ public:
         bool safe_approach;
         std::size_t released_edges{}; // Проверенная свободная часть исходного пути.
         bool detour_available = true; // Есть разрешимая граница на объезде.
+        RouteRequest::Check request{}; // Дополнительное основание отложить разворот, без выдачи.
     };
     struct Choice {
         Action action = Action::Detour;
@@ -69,9 +70,12 @@ private:
         std::string waiting_node;
         std::uint32_t revision{};
         std::string moving_node;
+        std::optional<RouteRequest::Passage> crossing;
+        std::size_t released{}; // Размер подтверждённой base ведущего.
     };
     std::optional<Limit> limit_;
     bool handover(const Input& in) const;
+    bool same_crossing(const Input& in) const;
     bool same_boundary(const ProtectedRoute& route) const;
 };
 

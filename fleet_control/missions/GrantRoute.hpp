@@ -61,6 +61,7 @@ private:
     bool can_review_following(const traffic::DepartureOrder* reviewing = nullptr) const;
     std::optional<traffic::GrantTime> following_deadline() const;
     bool following_stop(std::size_t offset) const;
+    traffic::RouteRequest::Check before_turn(const traffic::FollowingQueue::Link& link, bool contested) const;
     traffic::GateResult following_prefix(const traffic::FollowingQueue::Link& leader);
     bool request_yield();
     bool try_side_exit();

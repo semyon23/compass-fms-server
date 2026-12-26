@@ -81,6 +81,49 @@ std::optional<DetourWait> read_detour_wait(const json& frame, Clock::time_point 
     return wait;
 }
 
+// Повторяем проверку на том же снимке. Готовность встречной заявки
+// не заменяем направлением движения владельца резерва.
+void replay_request(const RouteRequest& request, const DetourTiming& timing, const json& frame) {
+    const auto& chain = frame.at("following_chain");
+    REQUIRE(chain.size() == 1);
+    const auto& head = chain.front();
+    const auto& row = frame.at("route_request");
+    const bool release = head.value("final_update", false);
+    REQUIRE(row.at("owner") == head.at("key"));
+    const bool extending = head.value("extending", false);
+    const bool arriving = head.value("arriving", false);
+    const bool sync = extending || arriving;
+    REQUIRE(row.at("reason") == (release ? "release" : sync ? "crossing_sync" : "crossing"));
+    const bool pending = extending && head.at("state") == "pending";
+    REQUIRE(head.at("state") == (pending ? "pending" : release || extending ? "out_of_sync" :
+                                 arriving ? "stopped" : "moving"));
+    REQUIRE(head.at("direction") == (release || extending ? "unknown" : "other"));
+    FollowingQueue::Link link{head.at("robot"), head.at("target"),
+        pending ? FollowingQueue::State::Pending : release || extending ? FollowingQueue::State::OutOfSync :
+            arriving ? FollowingQueue::State::Stopped : FollowingQueue::State::Moving,
+        release || extending ? FollowingQueue::Direction::Unknown : FollowingQueue::Direction::Other,
+        head.at("recheck_at"), head.at("occupied"), head.at("progress"), head.at("key"),
+        head.at("free_edges"), head.at("revision"), head.at("has_exit")};
+    link.final_update = release;
+    link.extending = extending;
+    link.arriving = arriving;
+    std::vector<ReadyPassage> peers;
+    if (row.contains("opposing"))
+        for (const auto& peer : row.at("opposing")) peers.push_back({peer.get<ProtectedRoute>(), {}});
+    REQUIRE(timing.ready_opposing);
+    REQUIRE(timing.ready_opposing(std::span(request.path.nodes).subspan(request.path.reached)) == !peers.empty());
+    const auto check = request.before_turn(link, timing, peers);
+    REQUIRE(check.reason == (release ? RouteRequest::Reason::Release :
+                             sync ? RouteRequest::Reason::CrossingSync : RouteRequest::Reason::Crossing));
+    REQUIRE(check.clearance_ms == row.at("clearance_ms"));
+    REQUIRE(check.clear_after_exit == row.at("clear_after_exit"));
+    const auto& result = frame.at("following_choice");
+    REQUIRE(result.at("action") == (release || sync ? "sync" : "wait"));
+    if (sync) REQUIRE(result.at("left_ms").get<Time>() <= DetourTiming::max_state_review);
+    REQUIRE(result.at("advance_edges") == 0);
+    if (release) REQUIRE(result.at("left_ms").get<Time>() <= frame.at("prior_wait").at("left_ms").get<Time>());
+}
+
 GateResult replay_inputs(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
                          const json& frame, const std::vector<ProtectedRoute>& held,
                          const std::vector<TrafficOccupant>& occupants, bool compare_history, Clock::time_point tick,
@@ -245,9 +288,11 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
         else REQUIRE(left > 0);
         REQUIRE(left <= DetourTiming::max_exit_wait);
         REQUIRE(left <= via->drive + via->penalty - direct->drive - direct->penalty);
+        const bool request = frame.contains("route_request");
+        if (request) replay_request({graph, occupants, held, wanted, *actual.detour}, timing, frame);
         if (row->at("action") == "sync") {
             REQUIRE(left <= DetourTiming::max_state_review);
-        } else {
+        } else if (!request) {
             REQUIRE(chain.front().at("direction") == "same");
             REQUIRE(chain.back().at("state") == "moving");
             REQUIRE(chain.back().at("recheck_at") != "");
@@ -485,6 +530,71 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
                          frame.at("occupants").get<std::vector<TrafficOccupant>>(), compare_history, tick);
 }
 } // namespace
+
+TEST_CASE("B30 compares the old detour with a request without issuing a new base",
+          "[route-request][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/route_request.json";
+    const auto line = GENERATE("4978", "6350");
+    CAPTURE(line);
+    const auto data = json::parse(std::ifstream(file)).at(line);
+    following_test::Frame scene("", &data);
+    TimedDetourPlanner planner(scene.graph, 1.);
+    routing::Router router(scene.graph, 1.);
+    auto f = data.at("context");
+    for (auto k : {"wanted", "held", "occupants"}) f[k] = data.at(k);
+    f["following_chain"] = json::array({data.at("link")});
+    const auto old = replay_frame(scene.graph, router, planner, f);
+    REQUIRE(old.granted);
+    REQUIRE(old.detour);
+
+    // В журнале 4978 не запрашивали разрешение ждать. Восстанавливаем
+    // активные заявки из order, полученных до этого кадра.
+    std::map<std::string, std::array<std::vector<std::string>, 1>> routes;
+    TrafficPassages passages;
+    for (const auto& claim : data.at("claims")) {
+        const auto id = claim.at("robot").get<std::string>();
+        const auto it = std::ranges::find(scene.held, id, &ProtectedRoute::robot);
+        REQUIRE(it != scene.held.end());
+        claim.at("nodes").get_to(routes[id][0]);
+        passages.add_active_step(it->map, it->robot, routes.at(id), {0, it->reached, it->nodes.size(), true});
+    }
+    const auto& path = scene.wanted;
+    const auto stop = path.nodes[path.reached];
+    REQUIRE(passages.can_wait(path.map, scene.graph.nodes[stop].id, path.robot));
+    REQUIRE_FALSE(planner.grant_window.is_junction(stop));
+    f["can_wait"][std::to_string(stop)] = true;
+    const auto id = data.at("link").at("robot").get<std::string>();
+    scene.robots.at(id).mutable_observed_order()->set_idle(data.at("peers").front().at("state").at("idle"));
+    const auto chain = scene.queue();
+    REQUIRE(chain.size() == 1);
+    f["following_chain"] = chain;
+    const auto prior = read_detour_wait(f, {});
+    const DetourTiming timing{planner, [&](const auto& peer) { return read_motion(f, peer); },
+                              {}, prior ? &*prior : nullptr};
+    std::vector<ReadyPassage> opposing;
+    if (data.contains("opposing"))
+        for (const auto& p : data.at("opposing")) opposing.push_back({p.get<ProtectedRoute>(), {}});
+    const RouteRequest request{scene.graph, scene.fleet, scene.held, path, *old.detour};
+    const auto check = request.before_turn(chain.front(), timing, opposing);
+    REQUIRE(check.reason != RouteRequest::Reason::None);
+    const bool release = check.reason == RouteRequest::Reason::Release;
+    const auto until = prior ? prior->until : Clock::time_point{} + std::chrono::seconds(10);
+    const auto result = FollowingReview{}.choose({scene.graph, planner.grant_window, path, *old.detour,
+        chain, {}, until, true, false, 0, true, check});
+    REQUIRE(result.action == (release ? FollowingReview::Action::Sync : FollowingReview::Action::Wait));
+    f.erase("issued_order");
+    f["route_request"] = {{"reason", release ? "release" : "crossing"}, {"owner", chain.front().key},
+                          {"clearance_ms", check.clearance_ms}, {"clear_after_exit", check.clear_after_exit}};
+    if (data.contains("opposing")) f["route_request"]["opposing"] = data.at("opposing");
+    f["following_choice"] = {{"action", release ? "sync" : "wait"}, {"peer", result.peer},
+        {"advance_edges", 0}, {"detour_edges", f.at("window_edges")}, {"direct_ms", result.direct_ms},
+        {"detour_ms", result.detour_ms},
+        {"left_ms", std::chrono::ceil<std::chrono::milliseconds>(result.until.time_since_epoch()).count()}};
+    const auto held = replay_frame(scene.graph, router, planner, f);
+    CHECK_FALSE(held.granted);
+    CHECK_FALSE(held.detour);
+    CHECK(held.released_nodes == path.reached + 1);
+}
 
 TEST_CASE("B29 retains the issued leader and identifies the immediate opponent on the detour",
           "[following-order][decision-replay]") {

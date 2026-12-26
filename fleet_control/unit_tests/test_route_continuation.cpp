@@ -574,3 +574,42 @@ TEST_CASE("An issued turn stays in the base even when a shorter route exists beh
     CHECK(r.held==before);
 }
 } // namespace
+
+TEST_CASE("A claim beyond the fork does not force the moving robot into the longer branch",
+          "[route-request][route-continuation][traffic-decision]") {
+    Road r;
+    r.place("R", "UP", 0);
+    const auto plan = r.path("UPKXDG", 0);
+    const auto original = r.held;
+    const auto& base = r.held.at("R");
+    TimedDetourPlanner timed{r.g, 1.};
+    std::string opposing = "D";
+    bool grouped = false;
+    bool expect_approach = false;
+    SECTION("only the old branch has an opposing request") { expect_approach = true; }
+    SECTION("opponent on the common path") { opposing = "K"; }
+    SECTION("both branches contested") { opposing = "DB"; }
+    SECTION("only the shortcut contested") { opposing = "B"; }
+    SECTION("the group already made a decision") { grouped = true; }
+    SECTION("no safe common stop") { r.no_stop = "K"; }
+    const auto contested = [&](std::span<const std::uint32_t> path) {
+        return std::ranges::any_of(path, [&](auto n) {
+            return opposing.find(r.g.nodes[n].id) != std::string::npos;
+        });
+    };
+    DetourTiming timing{timed, {}, {}, nullptr, contested};
+    ContinuationPlanner planner({base, plan, r.held, timing, true, false, true, false});
+    const auto evaluate = [&](auto mode, auto offered) {
+        REQUIRE(mode == Tail::Review);
+        REQUIRE_FALSE(offered);
+        return r.evaluate(plan, mode, 3'000);
+    };
+    REQUIRE(planner.prepare(evaluate) == ContinuationPlanner::Check::Compare);
+    auto gate = GateResult{true, "", plan.nodes.size()};
+    REQUIRE(planner.review(gate, grouped, evaluate));
+    CHECK(planner.applied() == expect_approach);
+    CHECK_FALSE(gate.detour);
+    CHECK_FALSE(planner.decide(gate).replace_tail);
+    CHECK(gate.released_nodes == (expect_approach ? base.nodes.size() + 1 : plan.nodes.size()));
+    CHECK(r.held == original);
+}

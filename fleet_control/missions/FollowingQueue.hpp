@@ -4,6 +4,8 @@
 #include "traffic/FixedRouteGate.hpp"
 #include <nlohmann/json_fwd.hpp>
 
+class ExtensionCommand;
+
 namespace traffic {
 
 // Объяснение задержки на исходном пути. Не даёт права менять base или очередь.
@@ -16,6 +18,7 @@ struct FollowingQueue {
         const fms::v1::RobotStatus* robot{};
         std::optional<TrafficChanges::Step> step;
         std::optional<ProtectedRoute> plan; // Только текущий шаг ожидающего робота.
+        const ExtensionCommand* extension{}; // Действует только на время inspect().
     };
     struct Link {
         std::string robot, target;
@@ -29,6 +32,8 @@ struct FollowingQueue {
         bool has_exit{};
         bool adjacent_update{}; // Два сообщения одного заказа на соседних узлах.
         bool arriving{}; // Остановка у конца последнего ребра. Узел ещё не подтверждён.
+        bool final_update{}; // Итоговый State получен, последнее ребро ещё в резерве.
+        bool extending{}; // Сверяем продление. revision ещё относится к прежней base.
     };
 
     const Graph& graph;

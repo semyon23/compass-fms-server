@@ -1,5 +1,7 @@
 #include "missions/FollowingQueue.hpp"
+#include "missions/ExtensionCommand.hpp"
 #include "missions/MoveObservation.hpp"
+#include "missions/RecoveryAssessment.hpp"
 #include "fleet/Availability.hpp"
 #include "traffic/PointPassage.hpp"
 #include "traffic/RouteTail.hpp"
@@ -49,8 +51,49 @@ State step_state(const FollowingQueue& queue, const TrafficOccupant& owner,
     return State::Stopped;
 }
 
+// Во время продления State и прогресс могут показать соседние ревизии.
+// Возвращаем прежнюю ревизию только для того же движущегося робота.
+std::optional<std::uint32_t> extension_from(const FollowingQueue& queue,
+    const FollowingQueue::Peer& peer, const ProtectedRoute& base) {
+    if (!peer.step || !peer.robot->driving() || base.reached >= base.edges.size()) return {};
+    const auto& step = *peer.step;
+    const auto& move = step.move;
+    const auto& state = *peer.robot;
+    const auto& order = state.observed_order();
+    if (step.instance.empty() || step.instance != queue.instance || step.attempt != 1 ||
+        step.robot != base.robot || step.mission.empty() || move.waiting_for_release() ||
+        move.last_node_index() != base.reached || order.node_sequence() != 2ULL * base.reached ||
+        state.last_node_id() != move.last_node_id() || move.released_nodes() <= base.reached + 1 ||
+        move.total_nodes() < base.nodes.size() || !move.update_rejected().empty() ||
+        !recovery_assessment::matches_order(state, std::string(step.mission), step.index, order.update_id()))
+        return {};
+
+    // До ответа dispatch проверяем саму команду. Замену маршрута не переносим.
+    auto next = move.revision();
+    if (step.sending) {
+        const auto* cmd = peer.extension;
+        if (!cmd || cmd->requires_scope() || cmd->state() == ExtensionCommand::State::Blocked) return {};
+        const auto& req = cmd->request();
+        if (req.has_replace_tail() || req.mission_id() != step.mission ||
+            req.move_node_id() != "s" + std::to_string(step.index) ||
+            req.released_nodes() != base.nodes.size()) return {};
+        next = req.revision();
+    }
+    if (!next) return {};
+    const auto previous = next - 1;
+    const auto adjacent = [=](auto id) { return id == previous || id == next; };
+    if (!adjacent(order.update_id()) || !adjacent(move.revision()) ||
+        !adjacent(move.confirmed_revision()) || move.confirmed_revision() > move.revision()) return {};
+
+    // Прогресс до продления описывает более короткую base, после — всю выданную.
+    if (move.revision() == previous && move.released_nodes() >= base.nodes.size()) return {};
+    if (move.revision() == next && move.released_nodes() != base.nodes.size()) return {};
+    return previous;
+}
+
 State classify(const FollowingQueue& queue, const TrafficOccupant& owner,
-               const ProtectedRoute* base, const FollowingQueue::Peer& peer) {
+               const ProtectedRoute* base, const FollowingQueue::Peer& peer,
+               FollowingQueue::Link& link) {
     const auto* s = peer.robot;
     if (!s || s->robot_id() != owner.robot || s->connection() != fms::v1::CONNECTION_STATE_ONLINE ||
         !TrafficSnapshot::fresh_state_time(*s, queue.now_ms)) return State::Unknown;
@@ -71,7 +114,16 @@ State classify(const FollowingQueue& queue, const TrafficOccupant& owner,
             stopped_on_node(*s, queue.graph, owner.node)) return State::Idle;
         return State::Unknown;
     }
-    return step_state(queue, owner, *base, peer);
+    const auto state = step_state(queue, owner, *base, peer);
+    // Сверяем ревизии только после обычных проверок State и положения.
+    if (owner.has_mission && owner.pose && !owner.stationary &&
+        (state == State::Pending || state == State::OutOfSync)) {
+        if (const auto previous = extension_from(queue, peer, *base)) {
+            link.extending = true;
+            link.revision = *previous;
+        }
+    }
+    return state;
 }
 
 // Ребро входа определяет направление. Немедленный возврат по нему
@@ -120,6 +172,32 @@ bool adjacent_update(const FollowingQueue& queue, const TrafficOccupant& owner,
     return base.nodes[high] == path.nodes[next] && base.edges[low] == path.edges[next - 1];
 }
 
+// Итоговый State не является активным заказом. Проверяем его отдельно,
+// чтобы обычная проверка движения по-прежнему отклоняла idle.
+bool final_update(const FollowingQueue& queue, const TrafficOccupant& owner,
+                  const FollowingQueue::Peer& peer, const ProtectedRoute& base) {
+    if (!peer.step || !owner.stationary || !owner.pose || !owner.has_mission ||
+        !peer.robot->observed_order().idle() || base.nodes.size() != base.edges.size() + 1 ||
+        base.reached >= base.edges.size() || base.edges.size() - base.reached != 1 ||
+        base.nodes.back() >= queue.graph.nodes.size()) return false;
+    const auto& step = *peer.step;
+    const auto& move = step.move;
+    if (step.instance.empty() || step.instance != queue.instance || step.sending || step.attempt != 1 ||
+        step.robot != base.robot || step.mission.empty() || move.waiting_for_release() ||
+        move.revision() != move.confirmed_revision() || !move.update_rejected().empty() ||
+        move.total_nodes() != base.nodes.size() || move.released_nodes() != move.total_nodes() ||
+        move.last_node_index() != base.reached ||
+        queue.graph.find_node(move.last_node_id()) != base.nodes[base.reached] ||
+        owner.node != peer.robot->last_node_id() || owner.map != base.map ||
+        owner.pose->order != peer.robot->observed_order().order_id() ||
+        owner.pose->sequence != peer.robot->observed_order().node_sequence()) return false;
+
+    const std::string mission{step.mission};
+    return recovery_assessment::matches_idle_exit(*peer.robot, queue.graph, base,
+        {.owner = base.key, .robot = base.robot, .order = {base.version, move.confirmed_revision()},
+         .mission_id = mission, .order_id = mission + "-s" + std::to_string(step.index)});
+}
+
 std::string_view reason(State state) {
     switch (state) {
         case State::WaitingBase: return "waiting_base";
@@ -146,6 +224,8 @@ void to_json(nlohmann::json& out, const FollowingQueue::Link& link) {
            {"recheck_at", link.recheck_at}, {"key", link.key}, {"free_edges", link.free_edges},
            {"adjacent_update", link.adjacent_update}, {"revision", link.revision}, {"has_exit", link.has_exit},
            {"arriving", link.arriving}};
+    if (link.final_update) out["final_update"] = true;
+    if (link.extending) out["extending"] = true;
 }
 
 std::vector<FollowingQueue::Link> FollowingQueue::inspect(const ProtectedRoute& wanted) const {
@@ -173,10 +253,13 @@ std::vector<FollowingQueue::Link> FollowingQueue::inspect(const ProtectedRoute& 
         const auto* base = it == held.end() ? nullptr : &*it;
         auto peer = read(*owner, base);
         if (peer.step) link.progress = peer.step->move.last_node_id();
-        link.state = classify(*this, *owner, base, peer);
+        link.state = classify(*this, *owner, base, peer, link);
         if (base) link.key = base->key;
-        if (base && link.state == State::OutOfSync)
+        if (base && link.state == State::OutOfSync) {
             link.adjacent_update = adjacent_update(*this, *owner, peer, *base, path, next);
+            link.final_update = final_update(*this, *owner, peer, *base);
+            if (link.final_update) link.revision = peer.step->move.confirmed_revision();
+        }
         if (!base || (link.state != State::Moving && link.state != State::WaitingBase &&
                       link.state != State::Stopped)) break;
 

@@ -174,23 +174,66 @@ std::size_t MissionRunner::GrantRoute::following_on_wait() {
     return following_edges <= limit ? following_edges : 0;
 }
 
+traffic::RouteRequest::Check MissionRunner::GrantRoute::before_turn(
+    const traffic::FollowingQueue::Link& link, bool contested) const {
+    const auto& path = job.wanted;
+    const auto& via = *allowed.detour;
+    if (!path.reached || via.nodes.size() < 2 || via.nodes[1] != path.nodes[path.reached - 1] ||
+        (!link.final_update && !link.extending &&
+         link.direction != traffic::FollowingQueue::Direction::Other)) return {};
+
+    const auto& held = pass.reservations.held();
+    std::vector<traffic::ReadyPassage> peers;
+    if (contested && !runner.has_ready_opposing(*job.graph, *job.mission, pass.opposing,
+        std::span(path.nodes).subspan(path.reached), pass.now, &peers)) return {};
+
+    const traffic::RouteRequest turn{*job.graph, pass.snapshot.occupants(), held, path, via};
+    const auto request = turn.before_turn(link, timing, peers);
+    if (request.reason != traffic::RouteRequest::Reason::None) {
+        pass.capture.observe([&](nlohmann::json& f) {
+            auto& row = f["route_request"];
+            row["reason"] = link.final_update ? "release" :
+                request.reason == traffic::RouteRequest::Reason::CrossingSync ? "crossing_sync" : "crossing";
+            row["owner"] = link.key;
+            row["clearance_ms"] = request.clearance_ms;
+            row["clear_after_exit"] = request.clear_after_exit;
+            for (const auto& peer : peers) row["opposing"].push_back(peer.path);
+        });
+    }
+    return request;
+}
+
 bool MissionRunner::GrantRoute::review_following(std::size_t detour_edges,
                                                   const std::optional<GroupPassage>& group) {
     if (!Review::allows_review(group, detour_edges) || !can_review_following()) return false;
     const auto& chain = job.following();
     const auto direct = std::span(job.wanted.nodes).subspan(job.current.reached);
-    if (chain.empty() || direct.size() < 2 || timing.ready_opposing(direct)) return false;
+    if (chain.empty() || direct.size() < 2) return false;
+    const bool contested = timing.ready_opposing(direct);
 
     // Сверка двух сообщений может только отложить уже выбранный объезд.
     if (continuation.applied() && !traffic::FollowingRelease::can_sync(
         continuation.choice(), *allowed.detour, chain.front())) return false;
     // Замена пути после выбора границы сделала бы недействительными ссылки на объезд.
     const bool available = detour_edges != 0;
+    // Встречная заявка запрещает продвижение. Допустимо лишь остаться в стороне,
+    // если проверены направление и выезд всех встречных участников.
+    const auto request = available && chain.size() == 1 && !continuation.applied()
+        ? before_turn(chain.front(), contested) : traffic::RouteRequest::Check{};
+    const bool crossing = request.passage.has_value();
+    if (contested && !crossing) return false;
+    auto deadline = following_deadline();
+    if (crossing) {
+        constexpr auto budget = traffic::DetourTiming::max_exit_wait;
+        const auto spent = std::min<std::uint64_t>(budget, job.candidate.rank.wait_ms);
+        const auto end = job.decision_tick + std::chrono::milliseconds(budget - spent);
+        if (!deadline || end < *deadline) deadline = end;
+    }
     auto prefix = available || continuation.applied() ? traffic::GateResult{} : following_prefix(chain.front());
     if (!available && !prefix.granted) return false;
     const auto choice = job.plan.following_review.choose({*job.graph, job.timed->grant_window, job.wanted,
-        *allowed.detour, chain, job.decision_tick, following_deadline(), available && following_stop(0),
-        prefix.granted, following_edges, available});
+        *allowed.detour, chain, job.decision_tick, deadline, available && following_stop(0),
+        prefix.granted, following_edges, available, request});
     if (choice.action != Review::Action::Approach) following_edges = 0;
     pass.capture.observe([&](nlohmann::json& f) {
         const auto left = choice.until > job.decision_tick ?
