@@ -63,6 +63,7 @@ private:
     void try_common_approach();
     void check_fork(const traffic::BaseBoundary&);
     bool wait_for_group();
+    void record_group_wait(const traffic::GroupTurn& turn, bool following);
     bool try_joint_exit();
     bool admitted_exit(const routing::Route& path, std::size_t end) const;
     void find_early_exit();

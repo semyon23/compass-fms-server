@@ -7,7 +7,8 @@ void MissionRunner::TrafficRound::index_candidates() {
 }
 
 traffic::TurnSearch MissionRunner::TrafficRound::start_search() {
-    if (!branches.turns.empty()) index_candidates();
+    // У выданной очереди есть участники за пределами ближайшей встречной заявки.
+    if (!branches.turns.empty() || !branches.orders.empty()) index_candidates();
     return traffic::TurnSearch(branches, runner.traffic_routes_, history.route_search,
         [this](const Turn& turn) { return passage_check.search_input(turn); });
 }

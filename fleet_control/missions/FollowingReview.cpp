@@ -77,6 +77,12 @@ std::optional<FollowingReview::Tick> FollowingReview::deadline(const ProtectedRo
 
 std::optional<FollowingReview::Tick> FollowingReview::group_deadline(
     const Input& in, const ProtectedRoute& leader) const {
+    const auto option = group_option(in, leader);
+    return option ? std::optional{option->until} : std::nullopt;
+}
+
+std::optional<FollowingReview::Choice> FollowingReview::group_option(
+    const Input& in, const ProtectedRoute& leader) const {
     if (!in.detour_available || !in.safe_here || in.chain.size() != 1 || !exit_confirmed(in.chain))
         return {};
     const auto& head = in.chain.front();
@@ -89,7 +95,10 @@ std::optional<FollowingReview::Tick> FollowingReview::group_deadline(
         in.wanted.edges[next - 1] != leader.edges[leader.reached - 1]) return {};
 
     const auto end = wait_limit(in, costs);
-    return same_boundary(in.wanted) ? std::min(end, limit_->until) : end;
+    costs.until = same_boundary(in.wanted) ? std::min(end, limit_->until) : end;
+    costs.peer = head.robot;
+    costs.action = Action::Wait;
+    return costs;
 }
 
 bool FollowingReview::handover(const Input& in) const {

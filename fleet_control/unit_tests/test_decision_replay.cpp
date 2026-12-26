@@ -486,6 +486,35 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
 }
 } // namespace
 
+TEST_CASE("B29 retains the issued leader and identifies the immediate opponent on the detour",
+          "[following-order][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/following_order.json";
+    const auto row = json::parse(std::ifstream(file)).at("B29-3-512");
+    following_test::Frame scene("", &row);
+    TimedDetourPlanner planner(scene.graph, 1.);
+    routing::Router router(scene.graph, 1.);
+    auto f = row.at("context");
+    for (auto k : {"wanted", "held", "occupants"}) f[k] = row.at(k);
+    const auto links = scene.queue();
+    f["following_chain"] = links;
+    const auto gate = replay_frame(scene.graph, router, planner, f);
+    REQUIRE(gate.granted);
+    REQUIRE(gate.detour);
+    REQUIRE(gate.bypassed_node);
+    REQUIRE(links.size() == 1);
+    const auto& nodes = scene.wanted.nodes;
+    const auto blocked = nodes.at(*gate.bypassed_node);
+    REQUIRE(scene.graph.nodes.at(blocked).id == links.front().occupied);
+    REQUIRE(f.at("group_stop").at("first") == true);
+    REQUIRE(f.at("group_stop").at("clearance") == true);
+    REQUIRE(f.at("window_edges") == 4);
+    REQUIRE(scene.graph.nodes.at(gate.detour->nodes.at(4)).id == "n069");
+    REQUIRE(f.at("opposing").size() == 1);
+    CHECK(f.at("opposing").front().at("robot") == row.at("waiting").front().at("robot"));
+    CHECK(f.at("ready_opposing").front().at("queued") == true);
+    CHECK(row.at("waiting").size() == 3);
+}
+
 TEST_CASE("A usable detour window can lead to waiting on the original first base",
           "[following-first][following-departure][decision-replay]") {
     const auto dir = std::filesystem::path(__FILE__).parent_path() / "fixtures";
@@ -522,6 +551,94 @@ TEST_CASE("A usable detour window can lead to waiting on the original first base
         CHECK_FALSE(kept.detour);
         CHECK(kept.released_nodes == 1);
     }
+}
+
+TEST_CASE("An oncoming claim beyond the detour window still permits a bounded wait",
+          "[following-limit][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/following_limit.json";
+    const auto rows = json::parse(std::ifstream(file));
+    const auto key = GENERATE("B29-4-692", "B29-8-801");
+    CAPTURE(key);
+    const auto& row = rows.at(key);
+    following_test::Frame scene("", &row);
+    TimedDetourPlanner planner(scene.graph, 1.);
+    routing::Router router(scene.graph, 1.);
+    auto f = row.at("context");
+    for (auto k : {"wanted", "held", "occupants"}) f[k] = row.at(k);
+    auto chain = scene.queue();
+    f["following_chain"] = chain;
+    REQUIRE(f.at("following_chain") == row.at("following"));
+    REQUIRE(f.at("ready_opposing").front().at("queued") == false);
+    REQUIRE(f.at("prior_wait").is_null());
+    const auto original = replay_frame(scene.graph, router, planner, f);
+    REQUIRE(original.detour);
+    const auto edges = f.at("window_edges").get<std::size_t>();
+    REQUIRE(edges == 2);
+    const auto& stop = f.at("group_stop");
+    const std::optional<following_test::Passage> group{following_test::Passage{
+        .first = stop.at("first").get<bool>(), .edge_limit = stop.at("edge_limit").get<std::size_t>(),
+        .lead_robot = stop.at("lead_robot").get<std::string>(),
+        .contested_edge = stop.at("contested_edge").get<std::size_t>()}};
+    REQUIRE(group->contested_edge == f.at("opposing").front().at("edge_index").get<std::size_t>());
+    REQUIRE(group->edge_limit > edges);
+
+    // В старой сборке запрос остановки в исходной точке пропускался.
+    // Восстанавливаем заявки всех активных роботов на момент этого решения.
+    TrafficPassages claims;
+    for (const auto& path : row.at("paths")) {
+        const auto& robot = path.at("robot").get_ref<const std::string&>();
+        const auto released = path.at("released").get<std::size_t>();
+        std::size_t i = 0;
+        for (const auto index : path.at("nodes").get<std::vector<std::uint32_t>>())
+            claims.add(scene.graph.map_id, scene.graph.nodes.at(index).id, robot,
+                i++ < released ? TrafficPassages::Part::Retained : TrafficPassages::Part::UnreleasedTail);
+    }
+    const auto at = scene.wanted.nodes.at(scene.wanted.reached);
+    REQUIRE_FALSE(planner.grant_window.is_junction(at));
+    REQUIRE(claims.can_wait(scene.graph.map_id, scene.graph.nodes.at(at).id, scene.wanted.robot));
+    f["can_wait"][std::to_string(at)] = true;
+    FollowingReview review;
+    FollowingReview::Input input{scene.graph, planner.grant_window, scene.wanted, *original.detour,
+                                 chain, {}, {}, true, false, 0, true};
+    // После выбора окна проверяем именно его группу. Удержание не меняет выданную base.
+    const auto check = [&] {
+        if (!FollowingReview::allows_review(group, edges)) return FollowingReview::Choice{};
+        return review.choose(input);
+    };
+    // Само ограничение на объезд не подтверждает выезд лидера и не даёт места для ожидания.
+    input.safe_here = false;
+    CHECK(check().action == FollowingReview::Action::Detour);
+    input.safe_here = true;
+    const auto state = chain.back().state;
+    chain.back().state = FollowingQueue::State::Paused;
+    CHECK(check().action == FollowingReview::Action::Detour);
+    CHECK_FALSE(review.deadline(scene.wanted));
+    chain.back().state = state;
+    const auto choice = check();
+    CAPTURE(edges, group->edge_limit, *group->contested_edge, choice.direct_ms, choice.detour_ms);
+    REQUIRE(choice.action == FollowingReview::Action::Wait);
+    CHECK(choice.until == input.now + std::chrono::seconds(10));
+    CHECK(choice.peer == chain.back().robot);
+    CHECK(choice.direct_ms == (scene.wanted.reached ? 20723 : 46289));
+    CHECK(choice.detour_ms == (scene.wanted.reached ? 88916 : 75167));
+    f["following_choice"] = {{"action","wait"}, {"peer",choice.peer}, {"advance_edges",0},
+        {"detour_edges",edges}, {"direct_ms",choice.direct_ms}, {"detour_ms",choice.detour_ms},
+        {"left_ms",std::chrono::duration_cast<std::chrono::milliseconds>(choice.until - input.now).count()}};
+    const auto kept = replay_frame(scene.graph, router, planner, f);
+    CHECK_FALSE(kept.granted);
+    CHECK_FALSE(kept.detour);
+    CHECK(kept.released_nodes == scene.wanted.reached + 1);
+    input.now += std::chrono::seconds(3);
+    CHECK(check().until == choice.until);
+    input.now = choice.until;
+    CHECK(check().action == FollowingReview::Action::Detour);
+    CHECK(review.expired(scene.wanted, input.now));
+    review = {};
+    input.deadline = input.now + std::chrono::milliseconds(400);
+    CHECK(check().until == *input.deadline);
+    input.now = *input.deadline;
+    input.deadline.reset();
+    CHECK(check().action == FollowingReview::Action::Detour);
 }
 
 TEST_CASE("v10 can reserve a shared goal on the last approach edge",

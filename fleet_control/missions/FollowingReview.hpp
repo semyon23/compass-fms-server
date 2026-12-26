@@ -31,13 +31,30 @@ public:
         std::size_t edges{};
     };
 
+    // До расчёта границы edges == 0. Тогда проверяем только подъезд по прямому пути.
+    template<class Passage>
+    [[nodiscard]] static bool allows_review(const std::optional<Passage>& group, std::size_t edges) {
+        if (!group) return true;
+        // Согласованный проезд рассматривает вся группа.
+        if (group->first || !group->lead_robot.empty() || group->shared.any() ||
+            group->peer || group->joint || group->merge || group->peer_stop ||
+            group->order || group->retained_order) return false;
+
+        // Встречная заявка без выбранного лидера ограничивает длину объезда.
+        // Сравнить его с ожиданием можно только до входа на встречное ребро.
+        if (!edges) return true;
+        return edges <= group->edge_limit &&
+               (!group->contested_edge || edges < *group->contested_edge);
+    }
+
     [[nodiscard]] Choice choose(const Input& input);
     // Даже общий префикс проверяем по актуальным резервам и габаритам.
     [[nodiscard]] static GateResult approach(const Graph& graph, std::span<const TrafficOccupant> fleet,
         std::span<const ProtectedRoute> held, const ProtectedRoute& path, std::size_t count = 1);
     [[nodiscard]] bool expired(const ProtectedRoute& path, Tick now) const;
     [[nodiscard]] std::optional<Tick> deadline(const ProtectedRoute& path) const;
-    // Срок предложения. Его сохранит PassageOrder, только если группа согласится.
+    // Предложение без изменения срока. Группа сначала сравнит все выезды.
+    [[nodiscard]] std::optional<Choice> group_option(const Input&, const ProtectedRoute& leader) const;
     [[nodiscard]] std::optional<Tick> group_deadline(const Input&, const ProtectedRoute& leader) const;
 
 private:

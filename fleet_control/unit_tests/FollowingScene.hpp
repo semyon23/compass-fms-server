@@ -15,6 +15,18 @@ namespace following_test {
 using namespace traffic;
 using namespace fms::v1;
 
+// В кадре нет внутренних объектов MissionRunner. Для допуска сравнения нужны
+// только факты о выезде и очереди. Наличие каждого решения проверяем отдельно.
+struct Passage {
+    bool first{};
+    std::size_t edge_limit{};
+    std::string lead_robot;
+    GrantWindow::PassageEdges shared{};
+    bool peer{}, joint{}, merge{}, order{}, retained_order{};
+    std::optional<std::size_t> contested_edge;
+    bool peer_stop{};
+};
+
 struct Scene {
     Graph graph{.map_id = "road", .version = 1};
     std::vector<TrafficOccupant> fleet;

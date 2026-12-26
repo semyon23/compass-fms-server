@@ -86,6 +86,7 @@ add_executable(fleet_control fc_main.cpp
         missions/BaseTracking.cpp
         missions/FollowingQueue.cpp
         missions/FollowingReview.cpp
+        missions/FollowingOrder.cpp
         missions/FollowingRelease.cpp
         missions/MoveObservation.cpp
         traffic/FixedRouteGate.cpp
@@ -191,6 +192,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_base_boundary.cpp
             unit_tests/test_following_queue.cpp
             unit_tests/test_following_departure.cpp
+            unit_tests/test_following_order.cpp
             unit_tests/test_rolling_renewal.cpp
             unit_tests/test_move_observation.cpp
             unit_tests/test_deadlock.cpp
@@ -227,6 +229,7 @@ if(FMS_BUILD_TESTS)
             missions/BaseTracking.cpp
             missions/FollowingQueue.cpp
             missions/FollowingReview.cpp
+            missions/FollowingOrder.cpp
             missions/FollowingRelease.cpp
             missions/MoveObservation.cpp
             traffic/FixedRouteGate.cpp

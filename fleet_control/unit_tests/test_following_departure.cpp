@@ -88,6 +88,38 @@ struct Departure : following_test::Frame {
     }
 };
 
+TEST_CASE("Following never replaces an agreed exit or crosses the approach limit",
+          "[following-departure][following-limit]") {
+    using Passage = following_test::Passage;
+    std::optional<Passage> group;
+    const auto may_check = [&](std::size_t edges) { return FollowingReview::allows_review(group, edges); };
+    CHECK(may_check(2));
+    group = Passage{.edge_limit = 2, .contested_edge = 3};
+    CHECK(may_check(0)); // До выбора окна можно проверить только безопасный подъезд.
+    CHECK(may_check(2));
+    CHECK_FALSE(may_check(3));
+    group->contested_edge = 2;
+    CHECK_FALSE(may_check(2)); // Остановка у самого встречного ребра.
+    group->contested_edge.reset(); // Намерение на следующем шаге. Лимит остаётся.
+    CHECK(may_check(2));
+    CHECK_FALSE(may_check(3));
+    group->edge_limit = 0;
+    CHECK_FALSE(may_check(1));
+    group->edge_limit = 2;
+    for (auto field : {&Passage::first, &Passage::peer, &Passage::merge, &Passage::joint,
+                       &Passage::order, &Passage::retained_order, &Passage::peer_stop}) {
+        (*group).*field = true;
+        CHECK_FALSE(may_check(0));
+        CHECK_FALSE(may_check(2));
+        (*group).*field = false;
+    }
+    group->lead_robot = "first";
+    CHECK_FALSE(may_check(2));
+    group->lead_robot.clear();
+    group->shared.set(0);
+    CHECK_FALSE(may_check(2));
+}
+
 TEST_CASE("A first base waits only when a detour has a usable exit", "[following-departure][following-first]") {
     for (auto name : {"B27-8-847", "B28-8-846"}) {
         CAPTURE(name);

@@ -15,9 +15,10 @@ bool MissionRunner::GrantWindowCheck::deferred() {
     }
     if (wait_for_group() || try_joint_exit()) return true;
     find_early_exit();
-    // Не тратим срок на закрытый выезд. Выбранную очередь здесь не меняем.
-    const bool following = detour && !group && !hold_for_review && grant_edges &&
-        reviewed.review_following(grant_edges);
+    // После выбора границы используем актуальную группу этого окна.
+    // При нулевой выдаче срок ожидания не запускаем.
+    const bool following = detour && !hold_for_review && grant_edges &&
+        reviewed.review_following(grant_edges, group);
     pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
     if (following) return true;
     if (hold_for_review) {
@@ -38,47 +39,58 @@ bool MissionRunner::GrantWindowCheck::wait_for_group() {
     const bool check_order = detour && !reviewed.allowed.wait && !reviewed.timing.transit_clearance && !group &&
         reviewed.timing.waiting && job.candidate.step_attempt == 1 && job.mission->yield_from.empty() &&
         pass.branches.orders.contains(reviewed.timing.waiting->blocker);
-    if (detour && grant_edges && (check_order ||
-        (group_exit && !group->peer && !group->joint && !group->merge)) &&
-        job.at_boundary && !job.mission->transit_yield && reviewed.allowed.bypassed_node &&
-        *reviewed.allowed.bypassed_node < job.wanted.nodes.size() && !pass.branches.turns.contains(job.mission->id)) {
-        const auto blocked = job.wanted.nodes[*reviewed.allowed.bypassed_node];
-        const auto leader = std::ranges::find_if(pass.reservations.held(), [&](const auto& base) {
-            return base.map == job.current.map && base.robot != job.current.robot &&
-                std::ranges::contains(std::span(base.nodes).subspan(base.reached), blocked);
-        });
-        if (leader != pass.reservations.held().end()) {
-            std::vector<traffic::ReadyPassage> peers;
-            runner.has_ready_opposing(*job.graph, *job.mission, pass.opposing, direct_nodes, pass.now, &peers);
-            runner.has_ready_opposing(*job.graph, *job.mission, pass.opposing, next_nodes.first(grant_edges + 1), pass.now, &peers);
-            const auto* order = check_order ? &pass.branches.orders.at(reviewed.timing.waiting->blocker) : nullptr;
-            // Сравниваем выезды, пока ещё нет выданной или согласованной очереди.
-            const auto until = group && !group->order && !group->retained_order && !peers.empty()
-                ? reviewed.following_group(*leader) : std::nullopt;
-            auto proposal = traffic::group_detour(window, {job.wanted, job.candidate.rank}, *detour, grant_edges,
-                *leader, reviewed.timing.observe(*leader), peers, job.decision_tick, job.can_wait, order,
-                reviewed.timing.waiting, until);
-            if (const auto* turn = runner.passage_order_.consider(job.mission->id, std::move(proposal), pass.follow_turn)) {
-                pass.capture.observe([&](json& f) {
-                    f["group_wait"] = {{"leader", turn->key}, {"leave", turn->leave},
-                        {"peers_first", turn->peer.has_value()}, {"yielding", turn->yielding},
-                        {"first", turn->first().key}, {"exit", turn->first().nodes.back()},
-                        {"finish_ms", {turn->detour.finish, turn->direct.finish, turn->peers_first.finish}}};
-                    if (turn->order) f["group_wait"]["departure_order"] = true;
-                    if (until) {
-                        f["group_wait"]["following"] = true;
-                        f["group_wait"]["wait_ms"] = {turn->detour.wait, turn->direct.wait, turn->peers_first.wait};
-                    }
-                });
-                spdlog::info("[traffic] group wait: {} for {} to {} (detour/direct/others {} / {} / {} ms)",
-                    job.mission->id, turn->key, job.graph->nodes[turn->exit_node].id,
-                    turn->detour.finish, turn->direct.finish, turn->peers_first.finish);
-                pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
-                return true;
-            }
-        }
+    const bool simple_exit = group && group_exit && !group->peer && !group->joint && !group->merge;
+    if (!detour || !grant_edges || (!check_order && !simple_exit) || !job.at_boundary ||
+        job.mission->transit_yield || !reviewed.allowed.bypassed_node ||
+        *reviewed.allowed.bypassed_node >= job.wanted.nodes.size() || pass.branches.turns.contains(job.mission->id))
+        return false;
+
+    const auto blocked = job.wanted.nodes[*reviewed.allowed.bypassed_node];
+    const auto& held = pass.reservations.held();
+    const auto leader = std::ranges::find_if(held, [&](const auto& base) {
+        return base.map == job.current.map && base.robot != job.current.robot &&
+            std::ranges::contains(std::span(base.nodes).subspan(base.reached), blocked);
+    });
+    if (leader == held.end()) return false;
+    std::vector<traffic::ReadyPassage> peers;
+    runner.has_ready_opposing(*job.graph, *job.mission, pass.opposing, direct_nodes, pass.now, &peers);
+    runner.has_ready_opposing(*job.graph, *job.mission, pass.opposing, next_nodes.first(grant_edges + 1), pass.now, &peers);
+
+    // Ближние встречные могут быть только частью ранее согласованной очереди.
+    const bool following = group && !group->order && !group->retained_order && !peers.empty();
+    const auto saved = pass.branches.orders.find(leader->robot);
+    if (following && saved != pass.branches.orders.end() &&
+        std::ranges::any_of(saved->second.sequence, [&](const auto& e) { return e.matches(job.wanted); })) {
+        if (!reviewed.wait_in_order(saved->second, *leader, peers, grant_edges)) return false;
+    } else {
+        const auto* order = check_order ? &pass.branches.orders.at(reviewed.timing.waiting->blocker) : nullptr;
+        const auto until = following ? reviewed.following_group(*leader) : std::nullopt;
+        auto proposal = traffic::group_detour(window, {job.wanted, job.candidate.rank}, *detour, grant_edges,
+            *leader, reviewed.timing.observe(*leader), peers, job.decision_tick, job.can_wait, order,
+            reviewed.timing.waiting, until);
+        const auto* turn = runner.passage_order_.consider(job.mission->id, std::move(proposal), pass.follow_turn);
+        if (!turn) return false;
+        record_group_wait(*turn, until.has_value());
     }
-    return false;
+    pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
+    return true;
+}
+
+void MissionRunner::GrantWindowCheck::record_group_wait(const traffic::GroupTurn& turn, bool following) {
+    pass.capture.observe([&](json& f) {
+        f["group_wait"] = {{"leader", turn.key}, {"leave", turn.leave},
+            {"peers_first", turn.peer.has_value()}, {"yielding", turn.yielding},
+            {"first", turn.first().key}, {"exit", turn.first().nodes.back()},
+            {"finish_ms", {turn.detour.finish, turn.direct.finish, turn.peers_first.finish}}};
+        if (turn.order) f["group_wait"]["departure_order"] = true;
+        if (following) {
+            f["group_wait"]["following"] = true;
+            f["group_wait"]["wait_ms"] = {turn.detour.wait, turn.direct.wait, turn.peers_first.wait};
+        }
+    });
+    spdlog::info("[traffic] group wait: {} for {} to {} (detour/direct/others {} / {} / {} ms)",
+        job.mission->id, turn.key, job.graph->nodes[turn.exit_node].id,
+        turn.detour.finish, turn.direct.finish, turn.peers_first.finish);
 }
 
 bool MissionRunner::GrantWindowCheck::try_joint_exit() {

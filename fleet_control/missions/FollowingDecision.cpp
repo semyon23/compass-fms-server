@@ -1,4 +1,5 @@
 #include "missions/GrantRoute.hpp"
+#include "missions/FollowingOrder.hpp"
 #include "missions/FollowingRelease.hpp"
 
 namespace {
@@ -14,9 +15,26 @@ std::string_view decision_name(Action action) {
     }
     return "detour";
 }
+
+void record_order(nlohmann::json& row, const traffic::DepartureOrder& order,
+                  const traffic::FollowingOrder::Decision& result, Review::Tick now) {
+    using Best = traffic::FollowingOrder::Decision::Best;
+    const auto cost = [](const traffic::GroupTurn::Cost& value) {
+        if (value.finish == traffic::kForever) return nlohmann::json(nullptr);
+        return nlohmann::json{{"finish_ms", value.finish}, {"wait_ms", value.wait}};
+    };
+    for (const auto& e : order.sequence) row["sequence"].push_back(e.key);
+    row["queue"] = cost(result.queued);
+    row["follow"] = cost(result.following);
+    row["detour"] = cost(result.detour);
+    row["best"] = result.best == Best::Queued ? "queue" : result.best == Best::Following ? "follow" : "detour";
+    row["action"] = decision_name(result.choice.action);
+    if (result.choice.action == Action::Wait)
+        row["left_ms"] = std::chrono::ceil<std::chrono::milliseconds>(result.choice.until - now).count();
+}
 } // namespace
 
-bool MissionRunner::GrantRoute::can_review_following() const {
+bool MissionRunner::GrantRoute::can_review_following(const traffic::DepartureOrder* reviewing) const {
     // На первом узле тоже нужен подтверждённый State с границей текущего заказа.
     if (!job.at_boundary || job.candidate.step_attempt != 1 ||
         !job.progress.waiting_for_release() || job.current.reached + 1 != job.old_size ||
@@ -26,7 +44,7 @@ bool MissionRunner::GrantRoute::can_review_following() const {
 
     if (timing.waiting && (timing.waiting->parallel_exit || timing.waiting->queue)) return false;
     return !runner.passage_order_.held(job.mission->id) &&
-        pass.branches.allows(*job.mission, job.step, job.wanted, job.plan.service_turn);
+        pass.branches.allows(*job.mission, job.step, job.wanted, job.plan.service_turn, reviewing);
 }
 
 bool MissionRunner::GrantRoute::following_stop(std::size_t offset) const {
@@ -65,6 +83,53 @@ std::optional<traffic::GrantTime> MissionRunner::GrantRoute::following_group(
     if (chain.empty() || chain.front().key != leader.key) return {};
     return job.plan.following_review.group_deadline({*job.graph, job.timed->grant_window, job.wanted,
         *allowed.detour, chain, job.decision_tick, following_deadline(), following_stop(0), false}, leader);
+}
+
+bool MissionRunner::GrantRoute::wait_in_order(const traffic::DepartureOrder& order,
+    const traffic::ProtectedRoute& leader, std::span<const traffic::ReadyPassage> opposing, std::size_t grant) {
+    if (order.epoch != pass.branches.epoch || !order.checked_exits || !order.issued(leader) ||
+        !can_review_following(&order) || pass.branches.in_group(leader, &order)) return false;
+
+    // Учитываем и дальних участников. Новый встречный требует обычного пересчёта.
+    const auto rest = std::span(order.sequence).subspan(1);
+    for (const auto& peer : opposing)
+        if (std::ranges::none_of(rest, [&](const auto& e) { return e.matches(peer.path); })) return false;
+
+    std::vector<traffic::ReadyPassage> waiting;
+    for (const auto& entry : rest) {
+        const auto it = pass.candidates.find(entry.robot);
+        if (it == pass.candidates.end()) return false;
+        const auto& c = *it->second;
+        const auto& m = *c.mission;
+        const auto& base = pass.reservations.base(entry.robot);
+        if (base.key != entry.key || base.reached != entry.anchor || base.edges.size() != entry.anchor ||
+            c.step_attempt != 1 || !pass.snapshot.healthy(entry.robot) || runner.extensions_.contains(m.id) ||
+            pass.history.confirmations.contains(m.id) || runner.passage_order_.postponed(m.id) ||
+            !pass.branches.allows(m, c.step, base, c.plan->service_turn, &order) ||
+            !runner.confirmed_boundary(m, *c.plan, c.step, *job.graph)) return false;
+        waiting.push_back({requested_path(*job.graph, c, base), c.rank, c.plan->grant_wait.credit(m.priority)});
+    }
+
+    const auto motion = timing.observe(leader);
+    const traffic::FollowingOrder group{order, leader, motion, pass.snapshot.occupants(), waiting};
+    const auto result = group.compare(job.plan.following_review,
+        {*job.graph, job.timed->grant_window, job.wanted, *allowed.detour, job.following(),
+         job.decision_tick, following_deadline(), following_stop(0), false}, grant);
+    if (!result) return false;
+
+    const auto& choice = result->choice;
+    pass.capture.observe([&](nlohmann::json& f) {
+        record_order(f["following_order"], order, *result, job.decision_tick);
+    });
+    if (choice.action != Review::Action::Wait) return false;
+
+    // Откладываем только объезд. Очередь и выданные разрешения сохраняются.
+    runner.passage_order_.postpone(job.mission->id, traffic::PassageOrder::Wait::Group);
+    job.plan.base_wait.note("queue", leader.robot);
+    job.plan.grant_block.denied(traffic::GrantClock::now());
+    for (const auto& entry : order.sequence)
+        if (entry.robot != job.current.robot) runner.traffic_wakeup_.watch(entry.robot, choice.until);
+    return true;
 }
 
 traffic::GateResult MissionRunner::GrantRoute::following_prefix(const traffic::FollowingQueue::Link& leader) {
@@ -109,12 +174,9 @@ std::size_t MissionRunner::GrantRoute::following_on_wait() {
     return following_edges <= limit ? following_edges : 0;
 }
 
-bool MissionRunner::GrantRoute::review_following(std::size_t detour_edges) {
-    if (!can_review_following()) return false;
-    // Участников общей очереди проверяет wait_for_group на том же снимке.
-    if (detour_group && (detour_group->first || detour_group->peer || detour_group->joint ||
-        detour_group->order || detour_group->merge || !detour_group->lead_robot.empty() ||
-        detour_group->retained_order || detour_group->shared.any())) return false;
+bool MissionRunner::GrantRoute::review_following(std::size_t detour_edges,
+                                                  const std::optional<GroupPassage>& group) {
+    if (!Review::allows_review(group, detour_edges) || !can_review_following()) return false;
     const auto& chain = job.following();
     const auto direct = std::span(job.wanted.nodes).subspan(job.current.reached);
     if (chain.empty() || direct.size() < 2 || timing.ready_opposing(direct)) return false;
