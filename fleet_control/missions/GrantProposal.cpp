@@ -196,6 +196,8 @@ void MissionRunner::GrantWindowCheck::enqueue(bool ready, bool agreed, bool sele
     // Смена версии до выдачи отменяет и предложение проезда за лидером.
     if (reviewed.continuation.applied() || reviewed.following_edges)
         pass.pending.back().review = reviewed.checked;
+    if (!detour && grant_edges == reviewed.following_edges)
+        pass.pending.back().queue_arrival = std::move(reviewed.queue_arrival);
     pass.pending.back().common_approach = common_approach;
     pass.pending.back().linked_approach = linked_approach && before_conflict == grant_edges &&
         pass.reservations.count() == pass.linked_at && grant_edges + job.old_size == job.turn->limit.nodes.size();

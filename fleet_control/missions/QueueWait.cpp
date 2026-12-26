@@ -35,13 +35,16 @@ bool QueueWait::Request::moving(const ProtectedRoute& owner) const {
 }
 
 QueueWait::Review QueueWait::review(const Request& r, const ProtectedRoute& owner) const {
-    if (revision_ != r.revision || path_ != r.path || via_ != r.via.edges ||
+    if (revision_ != r.revision || path_ != r.path || !same_detour(r.via) ||
         owner.map != path_.map || owner.version != path_.version || !r.order.issued(owner) ||
         r.head.robot != owner.robot || r.head.key != owner.key || r.head.revision != r.order.revision ||
         !r.order.revision || !r.order.checked_exits || !order_.checked_exits || r.order.epoch != order_.epoch) return {};
 
     if (r.order.sequence == order_.sequence && r.order.revision == order_.revision &&
-        target_ == r.head.target) return {Source::Current, released_key_};
+        target_ == r.head.target) {
+        if (arrival_ && owner.reached < arrival_->leader_at) return {};
+        return {Source::Current, released_key_};
+    }
 
     // Следующий робот мог получить base заранее. Ждём снятия старого резерва.
     if (!r.order.follows(order_) || !r.moving(owner) || !std::ranges::contains(r.held, owner)) return {};

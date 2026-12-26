@@ -20,6 +20,7 @@ struct MissionRunner::TrafficRound {
     traffic::replay::DecisionCapture& capture;
 
     void resume();
+    void index_candidates();
     bool full() const { return reservations.full(); }
     void link();
     void plan(std::size_t index);
@@ -65,7 +66,6 @@ struct MissionRunner::TrafficRound {
     std::optional<Turn> select_pair(const GrantCandidate&, const Graph&, const traffic::ProtectedRoute&,
                                     const traffic::GateResult&, const traffic::DetourTiming&);
 private:
-    void index_candidates();
     traffic::TurnSearch start_search();
     void link_map(const std::string& map, const std::vector<traffic::LinkedReady>& ready);
 };

@@ -296,6 +296,11 @@ void MissionRunner::PassageQueue::remember(PendingGrant& proposal, const Graph& 
     const auto& exit = issued.route;
     const auto stop = exit.nodes.back();
     const auto added = exit.edges.size() - exit.reached;
+    // Только принятая base переносит ожидание на следующую границу.
+    if (proposal.queue_arrival && !proposal.detour) {
+        auto& plan = *candidate.plan;
+        plan.queue_wait = std::move(*proposal.queue_arrival).accept(exit, request.revision(), plan.following_review);
+    }
     if (proposal.linked_first)
         spdlog::info("[traffic] linked order: {} reserved to {} before {}", mission.id,
                      graph.nodes[stop].id, ranking.linked.at(mission.robot_id).peer);

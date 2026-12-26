@@ -4,6 +4,7 @@
 #include "missions/FirstGrant.hpp"
 #include "traffic/TrafficDecision.hpp"
 #include "traffic/QueueRoute.hpp"
+#include <memory>
 
 // Преобразует данные заявки для ContinuationPlanner.
 // Здесь нет отправки команды. Решение проходит проверку границы и очереди.
@@ -35,6 +36,7 @@ struct MissionRunner::GrantRoute {
         {pass.branches.orders, runner.traffic_routes_, runner.mission_stream_epoch_}, job.planning_started};
     traffic::GateResult allowed{};
     std::size_t following_edges{}; // Проверенный участок за лидером в этом проходе.
+    std::unique_ptr<traffic::QueueArrival> queue_arrival;
     std::optional<GroupPassage> detour_group;
     std::optional<GroupPassage> entry_group;
     traffic::TrafficDecision movement{};
@@ -69,7 +71,10 @@ private:
     bool check_horizon = false; // Только до проверки фактической границы объезда.
     void review_queue();
     struct QueueDecision;
-    std::optional<traffic::QueueWait::Request> queue_request() const;
+    std::optional<traffic::DepartureOrder> prediction; // Только для сравнения в этом проходе.
+    std::optional<traffic::DepartureOrder> arrival_queue(const traffic::FollowingQueue::Link& head);
+    std::optional<traffic::DepartureOrder> predict_queue(const traffic::FollowingQueue::Link& head) const;
+    std::optional<traffic::QueueWait::Request> queue_request();
     std::optional<traffic::ReadyPassage> waiting_member(const traffic::DepartureOrder& order,
         const traffic::DepartureOrder::Entry& entry) const;
     std::optional<traffic::ReadyPassage> stopped_member(const traffic::DepartureOrder& order,

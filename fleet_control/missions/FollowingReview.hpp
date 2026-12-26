@@ -48,6 +48,13 @@ public:
                (!group->contested_edge || edges < *group->contested_edge);
     }
 
+    // Будущий шаг ограничивает объезд. Он не меняет очередь на основном пути.
+    // При встрече на текущем шаге сохраняем обычный выбор проезда группы.
+    template<class Passage>
+    [[nodiscard]] static bool allows_queue_review(const std::optional<Passage>& group, std::size_t edges) {
+        return !group || (group->edge_limit > 0 && !group->contested_edge && allows_review(group, edges));
+    }
+
     [[nodiscard]] Choice choose(const Input& input);
     // Даже общий префикс проверяем по актуальным резервам и габаритам.
     [[nodiscard]] static GateResult approach(const Graph& graph, std::span<const TrafficOccupant> fleet,

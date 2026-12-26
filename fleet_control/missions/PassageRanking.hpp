@@ -4,6 +4,7 @@
 #include "missions/PassReservations.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/RouteEvaluation.hpp"
+#include <memory>
 
 // Предложение действует до следующего резерва. Оно ещё не разрешает движение.
 struct MissionRunner::PendingGrant {
@@ -35,6 +36,7 @@ struct MissionRunner::PendingGrant {
     bool linked_approach = false;
     bool linked_first = false;
     std::optional<traffic::MoveRevision> review;
+    std::unique_ptr<traffic::QueueArrival> queue_arrival;
 };
 
 // Сравнение работает с предложениями одного прохода. Результат — порядок

@@ -66,21 +66,29 @@ private:
     void watch(Wait::Tick until) const;
 };
 
-std::optional<Wait::Request> MissionRunner::GrantRoute::queue_request() const {
-    if (!allowed.bypassed_node || !allowed.detour || continuation.applied() ||
-        pass.branches.orders.empty()) return {};
+std::optional<Wait::Request> MissionRunner::GrantRoute::queue_request() {
+    if (!allowed.bypassed_node || !allowed.detour || continuation.applied()) return {};
     const auto& chain = job.following();
     if (chain.size() != 1 || *allowed.bypassed_node != job.old_size + chain.front().free_edges) return {};
     const auto& head = chain.front();
     const auto it = pass.branches.orders.find(head.robot);
-    if (it == pass.branches.orders.end() || it->second.epoch != pass.branches.epoch ||
-        !it->second.checked_exits) return {};
-    return Wait::Request{job.wanted, *allowed.detour, it->second, head, job.progress.revision(),
+    // Сохранённая очередь главнее прогноза. Устаревшую запись не подменяем.
+    const traffic::DepartureOrder* order{};
+    if (it != pass.branches.orders.end()) order = &it->second;
+    else {
+        if (!prediction) prediction = arrival_queue(head);
+        if (!prediction) prediction = predict_queue(head);
+        if (!prediction) return {};
+        order = &*prediction;
+    }
+    if (order->epoch != pass.branches.epoch || !order->checked_exits) return {};
+    return Wait::Request{job.wanted, *allowed.detour, *order, head, job.progress.revision(),
                          pass.reservations.held(), pass.snapshot.occupants()};
 }
 
 void MissionRunner::GrantRoute::review_queue() {
-    if (detour_group || job.wait_for_step_confirmation) return;
+    if (job.wait_for_step_confirmation ||
+        !traffic::FollowingReview::allows_queue_review(detour_group, 0)) return;
     if (const auto r = queue_request()) QueueDecision{*this, *r}.compare();
 }
 
@@ -189,19 +197,25 @@ void MissionRunner::GrantRoute::QueueDecision::apply(const Route::Decision& choi
     // Округление до миллисекунд не должно сдвинуть первоначальный срок.
     if (deadline) until = std::min(until, *deadline);
     if (until <= job.decision_tick) action = Route::Action::Detour;
-    if (action != Route::Action::Wait) job.plan.queue_wait.reset();
+    if (action == Route::Action::Detour) job.plan.queue_wait.reset();
     if (action == Route::Action::Approach) {
         // Предлагаем только проверенный префикс. Обычная выдача проверит его ещё раз.
         auto prefix = traffic::FollowingReview::approach(*job.graph, pass.snapshot.occupants(),
             request.held, request.path, choice.advance);
         grant.checked = pass.turn_pass.revision_of(job.candidate);
         if (!prefix.granted || !grant.checked) return;
+        // Скопировать решение до замены allowed. request.via ссылается на прежний объезд.
+        grant.queue_arrival = std::make_unique<traffic::QueueArrival>(
+            Wait(request, review.released_key, choice.bypasses), choice.advance, owner.reached, until);
         grant.following_edges = choice.advance;
         grant.allowed = std::move(prefix);
+        // Теперь проверяем подъезд по основному пути. Лимит относился к объезду.
+        grant.detour_group.reset();
     }
     if (action == Route::Action::Wait) grant.queue_offer = QueueOffer{until, choice.bypasses};
     pass.capture.observe([&](json& f) {
         record_choice(f["queue_route"], choice, action, request.order, review);
+        if (grant.prediction) f["queue_route"]["rechecked"] = true;
     });
 }
 
@@ -240,7 +254,9 @@ bool MissionRunner::GrantRoute::QueueDecision::hold() {
         // Меняем владельца ожидания только после проверки окна объезда.
         const auto until = job.plan.following_review.limit_wait(job.current, grant.queue_offer->until);
         if (until <= job.decision_tick) return false;
-        job.plan.queue_wait.emplace(request, review.released_key, grant.queue_offer->bypasses);
+        auto& saved = job.plan.queue_wait;
+        if (saved) saved->update(request, owner, review, grant.queue_offer->bypasses);
+        else saved.emplace(request, review.released_key, grant.queue_offer->bypasses);
         watch(until);
         return true;
     }

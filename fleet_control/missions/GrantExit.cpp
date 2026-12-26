@@ -13,7 +13,9 @@ bool MissionRunner::GrantWindowCheck::deferred() {
         pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
         return true;
     }
-    if (detour && !group && !hold_for_review && grant_edges && reviewed.hold_queue(grant_edges)) {
+    // Повторно проверяем ограничение по фактической длине выдачи.
+    if (detour && !hold_for_review && grant_edges &&
+        traffic::FollowingReview::allows_queue_review(group, grant_edges) && reviewed.hold_queue(grant_edges)) {
         pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
         return true;
     }

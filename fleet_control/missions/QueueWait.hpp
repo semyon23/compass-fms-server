@@ -5,6 +5,8 @@
 
 namespace traffic {
 
+class FollowingReview;
+
 // Память об уже выбранном ожидании. Не содержит разрешения на движение.
 class QueueWait {
 public:
@@ -44,12 +46,25 @@ public:
                        std::span<const std::string> bypasses = {});
     [[nodiscard]] Review review(const Request&, const ProtectedRoute& owner) const;
     [[nodiscard]] bool on_bypass(const DepartureOrder::Entry&) const;
+    // Только для подтверждённого конца ранее выбранного подъезда.
+    [[nodiscard]] const DepartureOrder* arrival_order(const ProtectedRoute& path,
+        const routing::Route& via, const FollowingQueue::Link& head, std::uint32_t revision,
+        const ProtectedRoute& owner, std::uint64_t epoch) const;
+    void update(const Request&, const ProtectedRoute& owner, const Review&,
+                std::span<const std::string> bypasses);
 
     // Срок принадлежит FollowingReview. Сверка может только сократить ожидание.
     [[nodiscard]] std::optional<Hold> resume(const Request&, const ProtectedRoute& owner,
         const DetourObservation& motion, Tick now, Tick deadline, const Age& age);
 
 private:
+    friend struct QueueArrival;
+    struct Arrival {
+        std::size_t from;       // Начало уже пройденного участка.
+        std::size_t leader_at;  // Подтверждённый узел на той же base.
+    };
+    std::optional<Arrival> arrival_;
+    bool same_detour(const routing::Route&) const;
     std::optional<Hold> sync(Reason, Tick now, Tick end);
     std::optional<Hold> check_age(const Request&, const DetourObservation&, Tick now, Tick end, const Age&);
 
@@ -65,6 +80,17 @@ private:
         TrafficOccupant body;
     };
     std::vector<Bypass> bypasses_;
+};
+
+// Предложение принадлежит одной выдаче. Срок начинает идти до подъезда.
+struct QueueArrival {
+    QueueWait wait;
+    std::size_t advance;
+    std::size_t leader_at;
+    QueueWait::Tick until;
+
+    [[nodiscard]] std::optional<QueueWait> accept(const ProtectedRoute& issued,
+        std::uint32_t revision, FollowingReview& bounds) &&;
 };
 
 } // namespace traffic

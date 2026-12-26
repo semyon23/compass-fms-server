@@ -1,0 +1,838 @@
+[
+  {
+    "name": "lane3",
+    "ten": true,
+    "before": {
+      "pass": 368,
+      "at_ms": 1798309481982,
+      "age": {"amr-05":2367,"amr-03":38,"amr-04":1766},
+      "wanted": {
+        "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+        "key": "lane-1/0/s1",
+        "map": "queue-lab",
+        "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+        "reached": 1,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 1
+      },
+      "revision": 1,
+      "held": [
+        {
+          "edges": [45,42,6,47,51,55,56,23],
+          "key": "lane-4/0/s0",
+          "map": "queue-lab",
+          "nodes": [7,27,8,5,28,29,30,13,19],
+          "reached": 6,
+          "robot": "amr-01",
+          "terminal_parking": true,
+          "version": 1
+        },
+        {"edges":[66,67],"key":"lane-10/0/s0","map":"queue-lab","nodes":[39,40,41],"reached":0,"robot":"amr-02","terminal_parking":false,"version":1},
+        {"edges":[31],"key":"lane-1/0/s1","map":"queue-lab","nodes":[15,22],"reached":1,"robot":"amr-03","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-3/0/s1","map":"queue-lab","nodes":[24],"reached":0,"robot":"amr-04","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-6/0/s1","map":"queue-lab","nodes":[10],"reached":0,"robot":"amr-05","terminal_parking":false,"version":1},
+        {
+          "edges": [51,52,38,12,1,2,14,16,27,28],
+          "key": "lane-2/0/s1",
+          "map": "queue-lab",
+          "nodes": [28,29,12,11,0,4,1,14,2,23,17],
+          "reached": 5,
+          "robot": "amr-06",
+          "terminal_parking": true,
+          "version": 1
+        }
+      ],
+      "observations": {
+        "amr-01": {
+          "confirmed_exit_edges": 2,
+          "fresh": true,
+          "moving_order": {"map_version":1,"revision":4},
+          "progress": {"confirmed_edges":2,"incoming_remaining":336,"observed_at":1432,"remaining_fraction":1}
+        },
+        "amr-02": {"confirmed_exit_edges":2,"fresh":true,"moving_order":{"map_version":1,"revision":1},"progress":null},
+        "amr-04": {"fresh":false,"progress":null},
+        "amr-05": {"fresh":false,"progress":null},
+        "amr-06": {
+          "confirmed_exit_edges": 5,
+          "fresh": true,
+          "moving_order": {"map_version":1,"revision":1},
+          "progress": {"confirmed_edges":5,"incoming_remaining":358,"observed_at":1133,"remaining_fraction":1}
+        }
+      },
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n082",
+          "pose": {"order":"lane-4-s0","sequence":12,"x":43.79439795760623,"y":-17.307413766676895},
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "T",
+          "pose": {"order":"lane-10-s0","sequence":0,"x":58.2237368106842,"y":-0.4954177379607998},
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n069",
+          "pose": {"order":"lane-1-s1","sequence":2,"x":12.53580589090793,"y":-28.8287082334785},
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n071",
+          "pose": {"order":"lane-3-s1","sequence":0,"x":33.73327828759016,"y":-28.76762569781751},
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n043",
+          "pose": {"order":"lane-6-s1","sequence":0,"x":19.542218041459957,"y":-14.943129400172825},
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n018",
+          "pose": {"order":"lane-2-s1","sequence":10,"x":23.190576079351047,"y":-17.7260633424826},
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "waiting",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-4.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-07",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "spare",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-33.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-08",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "clear9",
+          "pose": {"order":"","sequence":0,"x":2.473736810684204,"y":-37.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-09",
+          "stationary": true
+        }
+      ],
+      "following_chain": [
+        {
+          "adjacent_update": false,
+          "arriving": false,
+          "direction": "other",
+          "free_edges": 1,
+          "has_exit": true,
+          "key": "lane-2/0/s1",
+          "occupied": "n018",
+          "progress": "n018",
+          "recheck_at": "n058",
+          "revision": 1,
+          "robot": "amr-06",
+          "state": "moving",
+          "target": "n070"
+        }
+      ],
+      "gate": {
+        "blocker": "",
+        "detour": {"edges":[30,59,60,61,62,63,64,65],"nodes":[22,15,38,31,35,36,37,32,20],"seconds":88.45042207180606},
+        "granted": true,
+        "nodes": 10,
+        "reason": "node n070 is reserved by robot amr-06 (corridor approach to P) (free detour 88.45s)",
+        "wait": null
+      },
+      "can_wait": {"22":true,"44":true},
+      "base_request": true,
+      "window_edges": 1,
+      "group_stop": null,
+      "paths": [
+        {
+          "edges": [10,1,2,14,16,9,21],
+          "key": "lane-6/0/s1",
+          "map": "queue-lab",
+          "nodes": [10,0,4,1,14,2,9,18],
+          "reached": 0,
+          "robot": "amr-05",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+          "key": "lane-1/0/s1",
+          "map": "queue-lab",
+          "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+          "reached": 1,
+          "robot": "amr-03",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [34,8,17,15,3,0,19],
+          "key": "lane-3/0/s1",
+          "map": "queue-lab",
+          "nodes": [24,9,2,14,1,4,0,16],
+          "reached": 0,
+          "robot": "amr-04",
+          "terminal_parking": false,
+          "version": 1
+        }
+      ],
+      "ranks": [{"rank":2,"wait_ms":32564,"passed_robots":1},{"rank":2,"wait_ms":30164,"passed_robots":0},{"rank":2,"wait_ms":31964,"passed_robots":0}]
+    },
+    "after": {
+      "pass": 401,
+      "at_ms": 1798309487318,
+      "age": {"amr-05":7703,"amr-03":4,"amr-04":7102},
+      "wanted": {
+        "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+        "key": "lane-1/0/s1",
+        "map": "queue-lab",
+        "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+        "reached": 2,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 1
+      },
+      "revision": 2,
+      "held": [
+        {
+          "edges": [45,42,6,47,51,55,56,23],
+          "key": "lane-4/0/s0",
+          "map": "queue-lab",
+          "nodes": [7,27,8,5,28,29,30,13,19],
+          "reached": 7,
+          "robot": "amr-01",
+          "terminal_parking": true,
+          "version": 1
+        },
+        {"edges":[66,67],"key":"lane-10/0/s0","map":"queue-lab","nodes":[39,40,41],"reached":0,"robot":"amr-02","terminal_parking":false,"version":1},
+        {"edges":[31,72],"key":"lane-1/0/s1","map":"queue-lab","nodes":[15,22,44],"reached":2,"robot":"amr-03","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-3/0/s1","map":"queue-lab","nodes":[24],"reached":0,"robot":"amr-04","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-6/0/s1","map":"queue-lab","nodes":[10],"reached":0,"robot":"amr-05","terminal_parking":false,"version":1},
+        {
+          "edges": [51,52,38,12,1,2,14,16,27,28],
+          "key": "lane-2/0/s1",
+          "map": "queue-lab",
+          "nodes": [28,29,12,11,0,4,1,14,2,23,17],
+          "reached": 6,
+          "robot": "amr-06",
+          "terminal_parking": true,
+          "version": 1
+        }
+      ],
+      "observations": {
+        "amr-01": {"confirmed_exit_edges":1,"fresh":false,"moving_order":{"map_version":1,"revision":4},"progress":null},
+        "amr-02": {"confirmed_exit_edges":2,"fresh":false,"moving_order":{"map_version":1,"revision":1},"progress":null},
+        "amr-04": {"fresh":false,"progress":null},
+        "amr-05": {"fresh":false,"progress":null},
+        "amr-06": {"confirmed_exit_edges":4,"fresh":false,"moving_order":{"map_version":1,"revision":1},"progress":null}
+      },
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n049",
+          "pose": {"order":"lane-4-s0","sequence":14,"x":43.699211516740554,"y":-20.7405106824379},
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "T",
+          "pose": {"order":"lane-10-s0","sequence":0,"x":58.2237368106842,"y":-0.4954177379607998},
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "P",
+          "pose": {"order":"lane-1-s1","sequence":4,"x":15.368731236639901,"y":-28.945208540618818},
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n071",
+          "pose": {"order":"lane-3-s1","sequence":0,"x":33.73327828759016,"y":-28.76762569781751},
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n043",
+          "pose": {"order":"lane-6-s1","sequence":0,"x":19.542218041459957,"y":-14.943129400172825},
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n007",
+          "pose": {"order":"lane-2-s1","sequence":12,"x":23.343613545723347,"y":-20.818011813136383},
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "waiting",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-4.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-07",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "spare",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-33.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-08",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "clear9",
+          "pose": {"order":"","sequence":0,"x":2.473736810684204,"y":-37.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-09",
+          "stationary": true
+        }
+      ],
+      "following_chain": [
+        {
+          "adjacent_update": false,
+          "arriving": false,
+          "direction": "other",
+          "free_edges": 0,
+          "has_exit": true,
+          "key": "lane-2/0/s1",
+          "occupied": "n007",
+          "progress": "n007",
+          "recheck_at": "n058",
+          "revision": 1,
+          "robot": "amr-06",
+          "state": "moving",
+          "target": "n070"
+        }
+      ],
+      "gate": {
+        "blocker": "",
+        "detour": {"edges":[75,30,59,60,61,62,63,64,65],"nodes":[44,22,15,38,31,35,36,37,32,20],"seconds":91.284567573809},
+        "granted": true,
+        "nodes": 12,
+        "reason": "node n070 is reserved by robot amr-06 (free detour 91.28s)",
+        "wait": null
+      },
+      "can_wait": {"22":true},
+      "base_request": true,
+      "window_edges": 1,
+      "group_stop": {"clearance":false,"edge_limit":5,"first":false,"lead_robot":""},
+      "paths": [
+        {
+          "edges": [10,1,2,14,16,9,21],
+          "key": "lane-6/0/s1",
+          "map": "queue-lab",
+          "nodes": [10,0,4,1,14,2,9,18],
+          "reached": 0,
+          "robot": "amr-05",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+          "key": "lane-1/0/s1",
+          "map": "queue-lab",
+          "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+          "reached": 2,
+          "robot": "amr-03",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [34,8,17,15,3,0,19],
+          "key": "lane-3/0/s1",
+          "map": "queue-lab",
+          "nodes": [24,9,2,14,1,4,0,16],
+          "reached": 0,
+          "robot": "amr-04",
+          "terminal_parking": false,
+          "version": 1
+        }
+      ],
+      "ranks": [{"rank":2,"wait_ms":37900,"passed_robots":1},{"rank":1,"wait_ms":0,"passed_robots":0},{"rank":2,"wait_ms":37300,"passed_robots":0}]
+    },
+    "decision": {
+      "action": "approach",
+      "advance_edges": 1,
+      "approach": {"delay_ms":24394,"extra_delay_ms":24394,"finish_ms":72938,"wait_ms":65105},
+      "available_ms": 30000,
+      "budget_ms": 30000,
+      "detour": {"delay_ms":0,"finish_ms":88454,"wait_ms":38222},
+      "rechecked": true,
+      "sequence": ["lane-2/0/s1","lane-6/0/s1","lane-1/0/s1","lane-3/0/s1"],
+      "wait": {"delay_ms":27229,"extra_delay_ms":27229,"finish_ms":75773,"wait_ms":70775}
+    },
+    "mqtt": [
+      {"line":132,"revision":1,"node":"n007","driving":true,"request":false},
+      {"line":128,"revision":2,"released":["n069","P"]},
+      {"line":135,"revision":2,"node":"P","driving":false,"request":true},
+      {"line":136,"revision":3,"released":["P","n069"]},
+      {"line":139,"revision":4,"released":["n069","n051","X"]}
+    ]
+  },
+  {
+    "name": "control3",
+    "ten": false,
+    "before": {
+      "pass": 358,
+      "at_ms": 1798309486105,
+      "age": {"amr-05":1463,"amr-03":29366,"amr-04":1064},
+      "wanted": {
+        "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+        "key": "lane-1/0/s1",
+        "map": "queue-lab",
+        "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+        "reached": 1,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 1
+      },
+      "revision": 1,
+      "held": [
+        {
+          "edges": [45,42,6,47,51,55,56,23],
+          "key": "lane-4/0/s0",
+          "map": "queue-lab",
+          "nodes": [7,27,8,5,28,29,30,13,19],
+          "reached": 5,
+          "robot": "amr-01",
+          "terminal_parking": true,
+          "version": 1
+        },
+        {"edges":[31],"key":"lane-1/0/s1","map":"queue-lab","nodes":[15,22],"reached":1,"robot":"amr-03","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-3/0/s1","map":"queue-lab","nodes":[24],"reached":0,"robot":"amr-04","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-6/0/s1","map":"queue-lab","nodes":[10],"reached":0,"robot":"amr-05","terminal_parking":false,"version":1},
+        {
+          "edges": [51,52,38,12,1,2,14,16,27,28],
+          "key": "lane-2/0/s1",
+          "map": "queue-lab",
+          "nodes": [28,29,12,11,0,4,1,14,2,23,17],
+          "reached": 5,
+          "robot": "amr-06",
+          "terminal_parking": true,
+          "version": 1
+        }
+      ],
+      "observations": {
+        "amr-01": {"confirmed_exit_edges":3,"fresh":false,"moving_order":{"map_version":1,"revision":4},"progress":null},
+        "amr-04": {"fresh":false,"progress":null},
+        "amr-05": {"fresh":false,"progress":null},
+        "amr-06": {
+          "confirmed_exit_edges": 5,
+          "fresh": true,
+          "moving_order": {"map_version":1,"revision":1},
+          "progress": {"confirmed_edges":5,"incoming_remaining":359,"observed_at":1934,"remaining_fraction":1}
+        }
+      },
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n081",
+          "pose": {"order":"lane-4-s0","sequence":10,"x":43.63620722845708,"y":-14.212198681450612},
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "park",
+          "pose": {"order":"","sequence":0,"x":4.223736810684204,"y":-4.2454177379608},
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": true
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n069",
+          "pose": {"order":"lane-1-s1","sequence":2,"x":12.535827702516258,"y":-28.828708484944595},
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n071",
+          "pose": {"order":"lane-3-s1","sequence":0,"x":33.733286929097225,"y":-28.767625405912923},
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n043",
+          "pose": {"order":"lane-6-s1","sequence":0,"x":19.54221458755231,"y":-14.9431293911489},
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n018",
+          "pose": {"order":"lane-2-s1","sequence":10,"x":23.190340384439573,"y":-17.725830704332523},
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "waiting",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-4.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-07",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "spare",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-33.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-08",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "clear9",
+          "pose": {"order":"","sequence":0,"x":2.473736810684204,"y":-37.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-09",
+          "stationary": true
+        }
+      ],
+      "following_chain": [
+        {
+          "adjacent_update": false,
+          "arriving": false,
+          "direction": "other",
+          "free_edges": 1,
+          "has_exit": true,
+          "key": "lane-2/0/s1",
+          "occupied": "n018",
+          "progress": "n018",
+          "recheck_at": "n058",
+          "revision": 1,
+          "robot": "amr-06",
+          "state": "moving",
+          "target": "n070"
+        }
+      ],
+      "gate": {
+        "blocker": "",
+        "detour": {"edges":[30,59,60,61,62,63,64,65],"nodes":[22,15,38,31,35,36,37,32,20],"seconds":88.45042207180606},
+        "granted": true,
+        "nodes": 10,
+        "reason": "node n070 is reserved by robot amr-06 (corridor approach to P) (free detour 88.45s)",
+        "wait": null
+      },
+      "can_wait": {"22":true,"44":true},
+      "base_request": true,
+      "window_edges": 1,
+      "group_stop": null,
+      "paths": [
+        {
+          "edges": [10,1,2,14,16,9,21],
+          "key": "lane-6/0/s1",
+          "map": "queue-lab",
+          "nodes": [10,0,4,1,14,2,9,18],
+          "reached": 0,
+          "robot": "amr-05",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+          "key": "lane-1/0/s1",
+          "map": "queue-lab",
+          "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+          "reached": 1,
+          "robot": "amr-03",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [34,8,17,15,3,0,19],
+          "key": "lane-3/0/s1",
+          "map": "queue-lab",
+          "nodes": [24,9,2,14,1,4,0,16],
+          "reached": 0,
+          "robot": "amr-04",
+          "terminal_parking": false,
+          "version": 1
+        }
+      ],
+      "ranks": [{"rank":2,"wait_ms":31661,"passed_robots":1},{"rank":1,"wait_ms":29361,"passed_robots":0},{"rank":2,"wait_ms":31261,"passed_robots":0}]
+    },
+    "after": {
+      "pass": 393,
+      "at_ms": 1798309491442,
+      "age": {"amr-05":6800,"amr-03":4,"amr-04":6401},
+      "wanted": {
+        "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+        "key": "lane-1/0/s1",
+        "map": "queue-lab",
+        "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+        "reached": 2,
+        "robot": "amr-03",
+        "terminal_parking": false,
+        "version": 1
+      },
+      "revision": 2,
+      "held": [
+        {
+          "edges": [45,42,6,47,51,55,56,23],
+          "key": "lane-4/0/s0",
+          "map": "queue-lab",
+          "nodes": [7,27,8,5,28,29,30,13,19],
+          "reached": 7,
+          "robot": "amr-01",
+          "terminal_parking": true,
+          "version": 1
+        },
+        {"edges":[31,72],"key":"lane-1/0/s1","map":"queue-lab","nodes":[15,22,44],"reached":2,"robot":"amr-03","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-3/0/s1","map":"queue-lab","nodes":[24],"reached":0,"robot":"amr-04","terminal_parking":false,"version":1},
+        {"edges":[],"key":"lane-6/0/s1","map":"queue-lab","nodes":[10],"reached":0,"robot":"amr-05","terminal_parking":false,"version":1},
+        {
+          "edges": [51,52,38,12,1,2,14,16,27,28],
+          "key": "lane-2/0/s1",
+          "map": "queue-lab",
+          "nodes": [28,29,12,11,0,4,1,14,2,23,17],
+          "reached": 6,
+          "robot": "amr-06",
+          "terminal_parking": true,
+          "version": 1
+        }
+      ],
+      "observations": {
+        "amr-01": {
+          "confirmed_exit_edges": 1,
+          "fresh": true,
+          "moving_order": {"map_version":1,"revision":4},
+          "progress": {"confirmed_edges":1,"incoming_remaining":0,"observed_at":493,"remaining_fraction":0.9968132657238761}
+        },
+        "amr-04": {"fresh":false,"progress":null},
+        "amr-05": {"fresh":false,"progress":null},
+        "amr-06": {"confirmed_exit_edges":4,"fresh":false,"moving_order":{"map_version":1,"revision":1},"progress":null}
+      },
+      "occupants": [
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n049",
+          "pose": {"order":"lane-4-s0","sequence":14,"x":43.69920772470041,"y":-20.74062426682916},
+          "radius": 0.55,
+          "robot": "amr-01",
+          "stationary": false
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "park",
+          "pose": {"order":"","sequence":0,"x":4.223736810684204,"y":-4.2454177379608},
+          "radius": 0.55,
+          "robot": "amr-02",
+          "stationary": true
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "P",
+          "pose": {"order":"lane-1-s1","sequence":4,"x":15.368731877062544,"y":-28.945208566184085},
+          "radius": 0.55,
+          "robot": "amr-03",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n071",
+          "pose": {"order":"lane-3-s1","sequence":0,"x":33.733286929097225,"y":-28.767625405912923},
+          "radius": 0.55,
+          "robot": "amr-04",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n043",
+          "pose": {"order":"lane-6-s1","sequence":0,"x":19.54221458755231,"y":-14.9431293911489},
+          "radius": 0.55,
+          "robot": "amr-05",
+          "stationary": false
+        },
+        {
+          "has_mission": true,
+          "map": "queue-lab",
+          "node": "n007",
+          "pose": {"order":"lane-2-s1","sequence":12,"x":23.343604990139028,"y":-20.818027658897027},
+          "radius": 0.55,
+          "robot": "amr-06",
+          "stationary": false
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "waiting",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-4.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-07",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "spare",
+          "pose": {"order":"","sequence":0,"x":54.2237368106842,"y":-33.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-08",
+          "stationary": true
+        },
+        {
+          "has_mission": false,
+          "map": "queue-lab",
+          "node": "clear9",
+          "pose": {"order":"","sequence":0,"x":2.473736810684204,"y":-37.7454177379608},
+          "radius": 0.55,
+          "robot": "amr-09",
+          "stationary": true
+        }
+      ],
+      "following_chain": [
+        {
+          "adjacent_update": false,
+          "arriving": false,
+          "direction": "other",
+          "free_edges": 0,
+          "has_exit": true,
+          "key": "lane-2/0/s1",
+          "occupied": "n007",
+          "progress": "n007",
+          "recheck_at": "n058",
+          "revision": 1,
+          "robot": "amr-06",
+          "state": "moving",
+          "target": "n070"
+        }
+      ],
+      "gate": {
+        "blocker": "",
+        "detour": {"edges":[75,30,59,60,61,62,63,64,65],"nodes":[44,22,15,38,31,35,36,37,32,20],"seconds":91.284567573809},
+        "granted": true,
+        "nodes": 12,
+        "reason": "node n070 is reserved by robot amr-06 (free detour 91.28s)",
+        "wait": null
+      },
+      "can_wait": {"22":true},
+      "base_request": true,
+      "window_edges": 1,
+      "group_stop": null,
+      "paths": [
+        {
+          "edges": [10,1,2,14,16,9,21],
+          "key": "lane-6/0/s1",
+          "map": "queue-lab",
+          "nodes": [10,0,4,1,14,2,9,18],
+          "reached": 0,
+          "robot": "amr-05",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [31,72,73,26,17,15,3,0,13,39,53,48],
+          "key": "lane-1/0/s1",
+          "map": "queue-lab",
+          "nodes": [15,22,44,23,2,14,1,4,0,11,12,29,20],
+          "reached": 2,
+          "robot": "amr-03",
+          "terminal_parking": false,
+          "version": 1
+        },
+        {
+          "edges": [34,8,17,15,3,0,19],
+          "key": "lane-3/0/s1",
+          "map": "queue-lab",
+          "nodes": [24,9,2,14,1,4,0,16],
+          "reached": 0,
+          "robot": "amr-04",
+          "terminal_parking": false,
+          "version": 1
+        }
+      ],
+      "ranks": [{"rank":2,"wait_ms":36998,"passed_robots":1},{"rank":1,"wait_ms":0,"passed_robots":0},{"rank":2,"wait_ms":36598,"passed_robots":0}]
+    },
+    "decision": {
+      "action": "approach",
+      "advance_edges": 1,
+      "approach": {"delay_ms":24394,"extra_delay_ms":24394,"finish_ms":72938,"wait_ms":65105},
+      "available_ms": 30000,
+      "budget_ms": 30000,
+      "detour": {"delay_ms":0,"finish_ms":88454,"wait_ms":38222},
+      "rechecked": true,
+      "sequence": ["lane-2/0/s1","lane-6/0/s1","lane-1/0/s1","lane-3/0/s1"],
+      "wait": {"delay_ms":27229,"extra_delay_ms":27229,"finish_ms":75773,"wait_ms":70775}
+    },
+    "mqtt": [
+      {"line":124,"revision":1,"node":"n007","driving":true,"request":false},
+      {"line":118,"revision":2,"released":["n069","P"]},
+      {"line":127,"revision":2,"node":"P","driving":false,"request":true},
+      {"line":128,"revision":3,"released":["P","n069"]},
+      {"line":131,"revision":4,"released":["n069","n051","X"]}
+    ]
+  }
+]

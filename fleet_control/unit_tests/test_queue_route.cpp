@@ -1,17 +1,9 @@
 #include "missions/FollowingReview.hpp"
 #include "missions/QueueWait.hpp"
-#include "traffic/QueueRoute.hpp"
-#include "traffic/TrafficPassages.hpp"
-#include "unit_tests/ReplayScene.hpp"
-
-#include <filesystem>
-#include <fstream>
+#include "unit_tests/QueueScene.hpp"
 
 namespace {
-using namespace traffic;
-using nlohmann::json;
-
-const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+using namespace queue_test;
 
 const json& archive() {
     static const auto data = json::parse(std::ifstream(fixtures / "queue_route_b32.json"));
@@ -22,59 +14,6 @@ const json& b33() {
     static const auto data = json::parse(std::ifstream(fixtures / "queue_route_b33.json"));
     return data;
 }
-
-struct Frame {
-    Graph graph;
-    DepartureOrder order{.map=graph.map_id, .version=graph.version, .checked_exits=true};
-    std::vector<ProtectedRoute> held, paths, waiting;
-    std::vector<TrafficOccupant> fleet;
-    ProtectedRoute wanted;
-    routing::Route via;
-    DetourObservation motion;
-    TrafficPassages claims;
-    std::size_t free{};
-
-    explicit Frame(std::size_t index, const json& data = archive())
-        : graph(replay::read_map(json::parse(std::ifstream(
-              fixtures / data.at("mapFile").get<std::string>())).at("map"))) {
-        const auto& row = data.at("samples").at(index);
-        for (const auto& member : data.at("sequence"))
-            order.sequence.push_back({member.at("robot"),member.at("key"),member.at("anchor"),member.at("edges")});
-        order.revision = data.at("revision");
-        row.at("held").get_to(held);
-        row.at("paths").get_to(paths);
-        row.at("occupants").get_to(fleet);
-        const auto it = std::ranges::find(held, order.sequence.front().robot, &ProtectedRoute::robot);
-        REQUIRE(it != held.end());
-        motion = replay::read_motion(row, *it);
-        REQUIRE(row.at("link").at("key") == it->key);
-        REQUIRE(row.at("link").at("state") == "moving");
-        REQUIRE(row.at("link").at("revision") == order.revision);
-        REQUIRE(row.at("link").at("direction") == "other");
-        free = row.at("link").at("free_edges");
-        row.at("detour").at("nodes").get_to(via.nodes);
-        row.at("detour").at("edges").get_to(via.edges);
-        row.at("detour").at("seconds").get_to(via.seconds);
-        for (const auto& path : paths) {
-            const auto& base = *std::ranges::find(held, path.robot, &ProtectedRoute::robot);
-            if (path.robot == row.at("self").get<std::string>()) wanted = path;
-            if (path.reached == base.edges.size()) waiting.push_back(path);
-            for (auto i = path.reached; i < path.nodes.size(); ++i)
-                claims.add(graph.map_id, graph.nodes.at(path.nodes[i]).id, path.robot,
-                    i < base.nodes.size() ? TrafficPassages::Part::Retained : TrafficPassages::Part::UnreleasedTail);
-        }
-    }
-
-    bool can_hold(std::size_t offset) const {
-        return claims.can_wait(graph.map_id, graph.nodes.at(wanted.nodes.at(wanted.reached + offset)).id, wanted.robot);
-    }
-
-    auto compare() const {
-        const GrantWindow window{graph, 1.};
-        return QueueRoute{graph,window,fleet,held,order,motion,waiting}.compare(
-            wanted, via, free, [&](auto i) { return can_hold(i); });
-    }
-};
 }
 
 TEST_CASE("Charge only the extra delay for the same robot and still require a better group result",
@@ -106,7 +45,7 @@ TEST_CASE("Charge only the extra delay for the same robot and still require a be
 
 TEST_CASE("B32 compares a new detour with the issued departure order", "[queue-route][decision-replay]") {
     SECTION("1 stays clear of the exits for 2 and 6") {
-        Frame f(0);
+        Frame f(0,archive());
         REQUIRE(f.free == 0);
         REQUIRE(f.can_hold(0));
         auto choice = f.compare();
@@ -122,7 +61,7 @@ TEST_CASE("B32 compares a new detour with the issued departure order", "[queue-r
         CHECK(choice->detour.group.wait == 38222);
     }
     SECTION("3 cannot hold the approach of 11 or stop at the crossing for 6") {
-        Frame f(1);
+        Frame f(1,archive());
         CHECK(f.free == 1);
         CHECK_FALSE(f.can_hold(0));
         CHECK_FALSE(f.can_hold(1));
@@ -137,7 +76,7 @@ TEST_CASE("B32 compares a new detour with the issued departure order", "[queue-r
 }
 
 TEST_CASE("A forecast cannot replace the confirmed release of an issued base", "[queue-route]") {
-    Frame f(0);
+    Frame f(0,archive());
     SECTION("No confirmed progress") { f.motion.progress.reset(); }
     SECTION("Old State") { f.motion.fresh = false; }
     SECTION("Robot stopped") { f.motion.moving_order.reset(); }
@@ -276,7 +215,7 @@ TEST_CASE("B32 and B33 reproduce the detours from the gate with the opposing req
 
 TEST_CASE("Repeated queue offers consume the original deadline at a boundary", "[queue-route]") {
     using namespace std::chrono_literals;
-    Frame f(0);
+    Frame f(0,archive());
     FollowingReview owner;
     const auto now = FollowingReview::Tick{100s};
     CHECK(owner.limit_wait(f.wanted, now + 23s) == now + 23s);
