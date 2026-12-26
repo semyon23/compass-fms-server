@@ -1,6 +1,7 @@
 #include "LinkedFrame.hpp"
 #include "FollowingScene.hpp"
 #include "ReplayScene.hpp"
+#include "QueueReplay.hpp"
 #include "fleet/Availability.hpp"
 #include "assignment/ReadyAllocation.hpp"
 #include "assignment/StartForecast.hpp"
@@ -127,7 +128,7 @@ void replay_request(const RouteRequest& request, const DetourTiming& timing, con
 GateResult replay_inputs(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
                          const json& frame, const std::vector<ProtectedRoute>& held,
                          const std::vector<TrafficOccupant>& occupants, bool compare_history, Clock::time_point tick,
-                         std::size_t* boundary_count = nullptr) {
+                         std::size_t* boundary_count = nullptr, bool same_progress = true) {
     const auto wanted = frame.at("wanted").get<ProtectedRoute>();
     REQUIRE(wanted.map == graph.map_id);
     REQUIRE(wanted.version == graph.version);
@@ -264,6 +265,10 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
     }
     REQUIRE(actual_record.dump() == frame.at("gate").dump());
     // Сначала сверили предложение gate. Теперь отделяем ожидание от выдачи.
+    const auto queue_stop = [&] {
+        return can_wait(wanted.nodes.at(old - 1)) ||
+            replay::horizon_wait(graph, planner.grant_window, occupants, held, *owner, frame, actual);
+    };
     bool following_wait = false;
     if (const auto row = frame.find("queue_hold"); row != frame.end()) {
         REQUIRE_FALSE(frame.contains("queue_route"));
@@ -276,7 +281,7 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
         REQUIRE(head.at("key") == row->at("owner"));
         REQUIRE(head.at("target") == row->at("target"));
         REQUIRE(*actual.bypassed_node == old + head.at("free_edges").get<std::size_t>());
-        REQUIRE(can_wait(wanted.nodes.at(old - 1)));
+        REQUIRE(queue_stop());
         REQUIRE(frame.at("window_edges").get<std::size_t>() > 0);
         const auto ms = row->at("left_ms").get<Time>();
         REQUIRE(ms > 0);
@@ -312,7 +317,7 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
             REQUIRE(actual.released_nodes == old + count);
         } else if (row->contains("left_ms")) {
             REQUIRE(row->at("action") == "wait");
-            REQUIRE(can_wait(wanted.nodes.at(old - 1)));
+            REQUIRE(queue_stop());
             REQUIRE(row->at("left_ms").get<Time>() > 0);
             REQUIRE(row->at("left_ms").get<Time>() <= GroupTurn::max_wait);
             REQUIRE(frame.at("window_edges").get<std::size_t>() > 0);
@@ -514,7 +519,7 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
         const auto chosen = choose_boundary(planner.grant_window,request,{
             .can_wait=can_wait, .parking=parking, .opposing=shared,
             .following=[&](auto i){ return same_direction(nodes,i); },
-            .ready=[&]{ return issued.size()>1 ? rolling : waiting; },
+            .ready=[&]{ return issued.size()>1 ? rolling : waiting && same_progress; },
             .only_followers=[&](std::size_t i) {
                 return frame.contains("rolling_followers") &&
                     frame.at("rolling_followers").at(std::to_string(i)).get<bool>();
@@ -1827,9 +1832,16 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
     std::optional<routing::Router> router;
     std::optional<TimedDetourPlanner> planner;
     std::size_t count = 0, calculated = 0, recorded = 0;
+    replay::RobotProgress progress;
+    constexpr std::string_view event = "[traffic-cycle] ";
     constexpr std::string_view header = "[traffic-replay-map] ", entry = "[traffic-replay] ";
     for (std::string line; std::getline(log, line);) {
+        if (auto pos = line.find(event); pos != line.npos) {
+            progress.observe(json::parse(line.substr(pos + event.size())));
+            continue;
+        }
         if (auto pos = line.find(header); pos != line.npos) {
+            progress = {};
             const auto body = json::parse(line.substr(pos + header.size()));
             graph = read_map(body);
             const auto speed = body.at("speed").get<double>();
@@ -1852,7 +1864,7 @@ TEST_CASE("Replay a captured control decision log", "[.][decision-replay-file]")
             REQUIRE(snapshot.occupants() == fleet);
             if (f.contains("window_edges") && f.value("stage_junction",false)) ++recorded;
             const auto gate = replay_inputs(graph, *router, *planner, f, snapshot.held(), snapshot.occupants(),
-                                            true, {}, &calculated);
+                                            true, {}, &calculated, progress.matches(f));
             // Проверяем переход от рассчитанного допуска к действию. В старом кадре
             // нет полного State. Наличие роутера подтверждает остановку, обратное неверно.
             const auto path = f.at("wanted").get<ProtectedRoute>();

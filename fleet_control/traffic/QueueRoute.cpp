@@ -7,6 +7,16 @@
 
 namespace traffic {
 
+Time QueueRoute::Estimate::extra_delay(const Estimate& detour) const {
+    // Задержка на объезде уже входит в его прогноз. Считаем только разницу.
+    return std::max(Time{}, delay - detour.delay);
+}
+
+bool QueueRoute::Estimate::beats(const Estimate& detour, Time left) const {
+    // Прогноз не продлевает срок ожидания. При равенстве запаса нет.
+    return extra_delay(detour) < left && group.beats(detour.group);
+}
+
 GateResult checked_approach(const Graph& graph, std::span<const TrafficOccupant> fleet,
     std::span<const ProtectedRoute> held, const ProtectedRoute& path, std::size_t count) {
     if (!count || path.reached >= path.edges.size() || count >= path.edges.size() - path.reached ||
@@ -152,7 +162,7 @@ void select_route(QueueRoute::Decision& result, QueueRoute::Limit limit) {
     using Action = QueueRoute::Action;
     result.available = std::clamp(limit.left, Time{0}, result.budget);
     const auto better = [&](const std::optional<Estimate>& candidate, Time left) {
-        return candidate && candidate->delay < left && candidate->group.beats(result.detour.group);
+        return candidate && candidate->beats(result.detour, left);
     };
     if (better(result.approach, result.available)) result.action = Action::Approach;
     else if (better(result.wait, result.available)) result.action = Action::Wait;

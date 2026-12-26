@@ -41,7 +41,7 @@ struct MissionRunner::GrantRoute {
     const traffic::JointBoundary here{job.current.key, job.current.version, job.progress.revision()};
 
     void run();
-    bool hold_queue();
+    bool hold_queue(std::size_t exit_edges);
     bool wait_for_yield();
     // До расчёта границы возможен только подъезд. После расчёта — только ожидание.
     bool review_following(std::size_t detour_edges, const std::optional<GroupPassage>& group);
@@ -66,6 +66,7 @@ private:
         std::vector<std::string> bypasses;
     };
     std::optional<QueueOffer> queue_offer;
+    bool check_horizon = false; // Только до проверки фактической границы объезда.
     void review_queue();
     struct QueueDecision;
     std::optional<traffic::QueueWait::Request> queue_request() const;

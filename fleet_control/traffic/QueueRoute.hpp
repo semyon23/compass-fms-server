@@ -22,6 +22,10 @@ struct QueueRoute {
     struct Estimate {
         GroupTurn::Cost group; // Последний выезд и сумма задержек всей очереди.
         Time delay;            // Ожидание рассматриваемого робота.
+
+        // Сравниваем два пути одного робота при одном порядке проезда.
+        [[nodiscard]] Time extra_delay(const Estimate& detour) const;
+        [[nodiscard]] bool beats(const Estimate& detour, Time left) const;
     };
     struct Limit {
         Time left;             // Остаток исходного срока в миллисекундах.

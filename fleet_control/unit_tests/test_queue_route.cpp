@@ -77,6 +77,33 @@ struct Frame {
 };
 }
 
+TEST_CASE("Charge only the extra delay for the same robot and still require a better group result",
+          "[queue-route][queue-cost]") {
+    using Estimate = QueueRoute::Estimate;
+    const Estimate direct{{40000, 20000}, 12000};
+    const Estimate detour{{45000, 21000}, 5000};
+    CHECK(direct.extra_delay(detour) == 7000);
+    CHECK(direct.beats(detour, 7001));
+    CHECK_FALSE(direct.beats(detour, 7000));
+    CHECK_FALSE(direct.beats(detour, 6999));
+    // Если объезд свободен, оплачиваем всё ожидание короткого пути.
+    const Estimate free{{45000, 16000}, 0};
+    CHECK(direct.extra_delay(free) == direct.delay);
+    CHECK_FALSE(direct.beats(free, 12000));
+    CHECK(direct.beats(free, 12001));
+
+    // Время других участников служит для сравнения группы, а не для продления срока.
+    const Estimate slower{{49000, 26000}, 15000};
+    CHECK(direct.extra_delay(slower) == 0);
+    CHECK_FALSE(direct.beats(slower, 0));
+    CHECK(direct.beats(slower, 1));
+    const Estimate earlier{{37000, 26000}, 15000};
+    const Estimate equal{{40000, 20000}, 15000};
+    CHECK_FALSE(direct.beats(earlier, 5000));
+    CHECK_FALSE(direct.beats(equal, 5000));
+    CHECK(direct.beats({{40000, 22000}, 15000}, 5000));
+}
+
 TEST_CASE("B32 compares a new detour with the issued departure order", "[queue-route][decision-replay]") {
     SECTION("1 stays clear of the exits for 2 and 6") {
         Frame f(0);

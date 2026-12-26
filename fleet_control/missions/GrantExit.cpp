@@ -13,7 +13,7 @@ bool MissionRunner::GrantWindowCheck::deferred() {
         pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
         return true;
     }
-    if (detour && !group && !hold_for_review && grant_edges && reviewed.hold_queue()) {
+    if (detour && !group && !hold_for_review && grant_edges && reviewed.hold_queue(grant_edges)) {
         pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
         return true;
     }

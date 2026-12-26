@@ -97,6 +97,7 @@ add_executable(fleet_control fc_main.cpp
         traffic/TrafficSnapshot.cpp
         traffic/DepartureComparison.cpp
         traffic/QueueRoute.cpp
+        traffic/HorizonWait.cpp
         traffic/DepartureQueue.cpp
         traffic/GroupDetour.cpp
         traffic/RouteAlternatives.cpp
@@ -166,6 +167,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_pass_trace.cpp
             unit_tests/test_departure_comparison.cpp
             unit_tests/test_queue_route.cpp
+            unit_tests/test_horizon_wait.cpp
             unit_tests/test_queue_wait.cpp
             unit_tests/test_pass_timing.cpp
             unit_tests/test_traffic_wakeup.cpp
@@ -248,6 +250,7 @@ if(FMS_BUILD_TESTS)
             traffic/TrafficSnapshot.cpp
             traffic/DepartureComparison.cpp
             traffic/QueueRoute.cpp
+            traffic/HorizonWait.cpp
             traffic/DepartureQueue.cpp
             traffic/GroupDetour.cpp
             traffic/RouteAlternatives.cpp
