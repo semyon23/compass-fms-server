@@ -8,12 +8,15 @@ using Action = Review::Action;
 
 std::string_view decision_name(Action action) {
     switch (action) {
-        case Action::Wait:     return "wait";
-        case Action::Sync:     return "sync";
-        case Action::Approach: return "approach";
-        case Action::Detour:   return "detour";
+        case Action::NotApplicable: return "not_applicable";
+        case Action::OutOfSync:     return "out_of_sync";
+        case Action::Expired:       return "expired";
+        case Action::Detour:        return "detour";
+        case Action::Wait:          return "wait";
+        case Action::Sync:          return "sync";
+        case Action::Approach:      return "approach";
     }
-    return "detour";
+    return "unknown";
 }
 
 void record_order(nlohmann::json& row, const traffic::DepartureOrder& order,
@@ -261,16 +264,29 @@ bool MissionRunner::GrantRoute::review_following(std::size_t detour_edges,
             {"advance_edges", following_edges}, {"detour_edges", detour_edges},
             {"direct_ms", choice.direct_ms}, {"detour_ms", choice.detour_ms}, {"left_ms", left}};
     });
-    if (choice.action == Review::Action::Detour) return false;
-    if (choice.action == Review::Action::Approach) {
-        // Обычная проверка окна, очереди и BaseAdmission остаётся обязательной.
-        allowed = std::move(prefix);
-        detour_group.reset();
-        return false;
-    }
+    return apply_following(choice, std::move(prefix));
+}
 
-    job.plan.base_wait.note(choice.action == Review::Action::Sync ? "peer_state" : "following", choice.peer);
-    job.plan.grant_block.denied(traffic::GrantClock::now());
-    for (const auto& link : chain) runner.traffic_wakeup_.watch(link.robot, choice.until);
-    return true;
+bool MissionRunner::GrantRoute::apply_following(const Review::Choice& choice, traffic::GateResult&& prefix) {
+    using enum Review::Action;
+    switch (choice.action) {
+        case NotApplicable:
+        case OutOfSync:
+        case Expired:
+        case Detour:
+            // Сохраняем прежний вариант. Это ещё не разрешение на проезд.
+            return false;
+        case Approach:
+            // Окно, очередь и BaseAdmission проверят предложенный подъезд.
+            allowed = std::move(prefix);
+            detour_group.reset();
+            return false;
+        case Wait:
+        case Sync:
+            job.plan.base_wait.note(choice.action == Sync ? "peer_state" : "following", choice.peer);
+            job.plan.grant_block.denied(traffic::GrantClock::now());
+            for (const auto& link : job.following()) runner.traffic_wakeup_.watch(link.robot, choice.until);
+            return true;
+    }
+    return false;
 }

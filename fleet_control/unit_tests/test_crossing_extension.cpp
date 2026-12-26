@@ -156,7 +156,7 @@ TEST_CASE("Crossing extension must not send a waiting robot back between order a
             const auto result = current.choose(review);
             const auto& state = row.at("state");
             if (state.at("paused").get<bool>()) {
-                CHECK(result.action == Action::Detour);
+                CHECK(result.action == Action::NotApplicable);
             } else if (row.at("move").at("revision") != state.at("update") || !state.at("driving").get<bool>()) {
                 CHECK(result.action == Action::Sync);
                 CHECK(result.until == std::min(first.until, current.tick + 1s));
@@ -184,7 +184,7 @@ TEST_CASE("Only the existing wait on the same passage can survive a new revision
 
     SECTION("No wait starts on an unconfirmed extension") {
         FollowingReview none;
-        CHECK(pending.choose(none).action == Action::Detour);
+        CHECK(pending.choose(none).action == Action::NotApplicable);
         CHECK_FALSE(none.deadline(pending.wanted));
         return;
     }
@@ -209,9 +209,9 @@ TEST_CASE("Only the existing wait on the same passage can survive a new revision
         pending.tick += 999ms;
         CHECK(pending.choose(review).until == sync.until);
         pending.tick += 1ms;
-        CHECK(pending.choose(review).action == Action::Detour);
+        CHECK(pending.choose(review).action == Action::Expired);
         pending.tick += 1ms;
-        CHECK(pending.choose(review).action == Action::Detour);
+        CHECK(pending.choose(review).action == Action::Expired);
         return;
     }
     SECTION("The original deadline can expire during the state check") {
@@ -220,7 +220,7 @@ TEST_CASE("Only the existing wait on the same passage can survive a new revision
         REQUIRE(choice.action == Action::Sync);
         CHECK(choice.until == first.until);
         pending.tick = first.until;
-        CHECK(pending.choose(review).action == Action::Detour);
+        CHECK(pending.choose(review).action == Action::Expired);
         return;
     }
     SECTION("Both orders of delivery keep the reserved exit and do not authorize any edge") {
@@ -252,7 +252,7 @@ TEST_CASE("Only the existing wait on the same passage can survive a new revision
         peer.nodes.resize(3);
         peer.edges.resize(2);
         FollowingReview fresh;
-        CHECK(accepted.choose(fresh).action == Action::Detour);
+        CHECK(accepted.choose(fresh).action == Action::NotApplicable);
         const auto choice = accepted.choose(review);
         CHECK(choice.action == Action::Wait);
         CHECK(choice.until == first.until);
@@ -263,7 +263,7 @@ TEST_CASE("Only the existing wait on the same passage can survive a new revision
         ExtensionCommand command(ExtensionCommand::prepare(robot.mission_id(), 0, old, move.released_nodes()), old);
         SECTION("Scoped") { command.require_scope(); }
         SECTION("Blocked") { command.block("cancelled"); }
-        CHECK(pending.choose(review, &command).action == Action::Detour);
+        CHECK(pending.choose(review, &command).action == Action::NotApplicable);
         return;
     }
     SECTION("Pause") { robot.set_paused(true); }
@@ -289,5 +289,5 @@ TEST_CASE("Only the existing wait on the same passage can survive a new revision
         auto& path = pending.peers.front().path;
         path.nodes.back() = pending.wanted.nodes[pending.wanted.reached];
     }
-    CHECK(pending.choose(review).action == Action::Detour);
+    CHECK(pending.choose(review).action == Action::NotApplicable);
 }

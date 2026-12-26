@@ -109,6 +109,8 @@ std::optional<FollowingOrder::Decision> FollowingOrder::compare(
     if (best.finish == kForever && result.detour.finish == kForever) return {};
     if (!best.beats(result.detour)) {
         result.best = Best::Detour;
+        // Здесь объезд действительно прошёл сравнение со всей очередью.
+        result.choice.action = FollowingReview::Action::Detour;
         return result;
     }
 

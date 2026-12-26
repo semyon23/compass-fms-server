@@ -13,7 +13,7 @@ using State = FollowingQueue::State;
 using Direction = FollowingQueue::Direction;
 
 // Оба варианта должны начинаться на границе base и вести к одной цели.
-bool compare(const Input& in, Choice& out) {
+bool direct_saves_time(const Input& in, Choice& out) {
     const auto& path = in.wanted;
     const auto& via = in.detour;
     if (path.key.empty() || path.map != in.graph.map_id || path.version != in.graph.version ||
@@ -26,7 +26,10 @@ bool compare(const Input& in, Choice& out) {
     if (!direct || !detour) return false;
     out.direct_ms = direct->drive + direct->penalty;
     out.detour_ms = detour->drive + detour->penalty;
-    return out.detour_ms > out.direct_ms;
+    if (out.direct_ms < out.detour_ms) return true;
+    // До расчёта границы известна цена, но ещё нет доступного объезда.
+    if (in.detour_available) out.action = Action::Detour;
+    return false;
 }
 
 bool exit_confirmed(std::span<const FollowingQueue::Link> chain) {
@@ -38,11 +41,20 @@ bool exit_confirmed(std::span<const FollowingQueue::Link> chain) {
     });
 }
 
-bool common_approach(const Input& in) {
+std::size_t approach_edges(const Input& in) {
+    if (!in.safe_approach) return 0;
     const auto& path = in.wanted;
     const auto i = path.reached;
-    return in.safe_approach && in.chain.front().free_edges && i + 1 < path.edges.size() &&
-        path.edges[i] == in.detour.edges.front() && !in.window.is_junction(path.nodes[i + 1]);
+    const auto& head = in.chain.front();
+    if (in.released_edges) {
+        if (head.state != State::Moving || in.released_edges > head.free_edges ||
+            in.released_edges >= path.edges.size() - i) return 0;
+        return in.released_edges;
+    }
+    // До освобождения пути допустимо только общее ребро перед развилкой.
+    if (!head.free_edges || i + 1 >= path.edges.size() || in.detour.edges.empty() ||
+        path.edges[i] != in.detour.edges.front() || in.window.is_junction(path.nodes[i + 1])) return 0;
+    return 1;
 }
 
 FollowingReview::Tick wait_limit(const Input& in, const Choice& costs) {
@@ -93,7 +105,7 @@ std::optional<FollowingReview::Choice> FollowingReview::group_option(
     Choice costs;
     if (head.key.empty() || head.key != leader.key || head.robot != leader.robot ||
         !head.has_exit || head.occupied != head.progress || head.target != head.occupied ||
-        !compare(in, costs) || !follows_at(in.wanted, next, leader) ||
+        !direct_saves_time(in, costs) || !follows_at(in.wanted, next, leader) ||
         leader.nodes.size() != leader.edges.size() + 1 || leader.reached >= leader.edges.size() ||
         in.wanted.edges[next - 1] != leader.edges[leader.reached - 1]) return {};
 
@@ -138,11 +150,23 @@ bool FollowingReview::handover(const Input& in) const {
         head.revision > limit_->revision && head.revision - limit_->revision == 1;
 }
 
-FollowingReview::Choice FollowingReview::choose(const Input& in) {
-    using namespace std::chrono;
-    Choice out;
-    if (in.chain.empty() || !compare(in, out)) return out;
+void FollowingReview::remember_leader(const Input& in, bool following) {
     const auto& head = in.chain.front();
+    auto& limit = *limit_;
+    limit.leader = head.key;
+    limit.crossing = in.request.passage;
+    limit.released = in.request.released;
+    // Между расчётами лидер может принять продление на ожидаемом узле.
+    limit.waiting_node = head.state == State::WaitingBase ? head.occupied : head.recheck_at;
+    limit.revision = head.revision;
+    limit.moving_node = following && head.state == State::Moving ? head.occupied : std::string{};
+    // Проезд следующего робота в цепочке не подтверждает движение ближайшего.
+    if (head.state == State::Moving) limit.sync_until.reset();
+}
+
+FollowingReview::Choice FollowingReview::choose(const Input& in) {
+    Choice out;
+    if (in.chain.empty() || !direct_saves_time(in, out)) return out;
     const auto& last = in.chain.back();
     const bool following = exit_confirmed(in.chain);
     const bool crossing = in.request.reason == RouteRequest::Reason::Crossing;
@@ -154,22 +178,35 @@ FollowingReview::Choice FollowingReview::choose(const Input& in) {
     const bool crossing_sync = in.request.reason == RouteRequest::Reason::CrossingSync;
     if (crossing_sync && !same_crossing(in)) return out;
     const bool syncing = crossing_sync || (last.state == State::OutOfSync && (last.adjacent_update || release));
-    if (!exiting && !syncing && !handover(in)) return out;
-    const bool released = following && head.state == State::Moving && in.safe_approach &&
-        in.released_edges && in.released_edges <= head.free_edges &&
-        in.released_edges < in.wanted.edges.size() - in.wanted.reached;
-    const bool approach = released || (following && !in.released_edges && common_approach(in));
+    if (!exiting && !syncing && !handover(in)) {
+        // Расхождение ещё не даёт права запустить таймер сверки.
+        if (last.state == State::OutOfSync) out.action = Action::OutOfSync;
+        return out;
+    }
+    const auto approach = following ? approach_edges(in) : 0;
     if (!approach && (!in.safe_here || !in.detour_available)) return out;
 
     // До расчёта окна можно предложить безопасный подъезд. Срок ещё не запускаем.
     if (!in.detour_available && !same_boundary(in.wanted)) {
-        if (in.deadline && in.now >= *in.deadline) return out;
+        if (in.deadline && in.now >= *in.deadline) {
+            out.action = Action::Expired;
+            return out;
+        }
         out.action = Action::Approach;
-        out.edges = released ? in.released_edges : 1;
+        out.edges = approach;
         out.peer = last.robot;
         return out;
     }
 
+    return timed_choice(in, std::move(out), following, approach);
+}
+
+FollowingReview::Choice FollowingReview::timed_choice(const Input& in, Choice out,
+                                                       bool following, std::size_t approach) {
+    using namespace std::chrono;
+    const auto& head = in.chain.front();
+    const bool crossing = in.request.reason == RouteRequest::Reason::Crossing;
+    const bool exiting = following || crossing;
     // Время до появления объезда не расходует этот срок. Новый State его не продлевает.
     const auto end = wait_limit(in, out);
     // У перекрёстка сравниваем оба полных маршрута. Первый срок не продлеваем
@@ -190,19 +227,12 @@ FollowingReview::Choice FollowingReview::choose(const Input& in) {
     if (in.now >= until) {
         // Повтор с тем же расхождением не открывает ещё одно окно.
         limit.until = until;
+        out.action = Action::Expired;
         return out;
     }
 
     if (exiting) {
-        limit.leader = head.key;
-        limit.crossing = in.request.passage;
-        limit.released = in.request.released;
-        // Между расчётами лидер может принять продление на ожидаемом узле.
-        limit.waiting_node = head.state == State::WaitingBase ? head.occupied : head.recheck_at;
-        limit.revision = head.revision;
-        limit.moving_node = following && head.state == State::Moving ? head.occupied : std::string{};
-        // Проезд следующего робота в цепочке не подтверждает движение ближайшего.
-        if ((following || crossing) && head.state == State::Moving) limit.sync_until.reset();
+        remember_leader(in, following);
     } else if (head.state == State::WaitingBase) {
         // Запоминаем узел только после согласованного State и прогресса.
         limit.waiting_node = head.occupied;
@@ -210,11 +240,11 @@ FollowingReview::Choice FollowingReview::choose(const Input& in) {
         limit.moving_node.clear();
     }
     if (approach) {
-        out.edges = released ? in.released_edges : 1;
+        out.edges = approach;
         limit.boundary = in.wanted.reached + out.edges;
     }
     out.action = approach ? Action::Approach : exiting ? Action::Wait : Action::Sync;
-    out.peer = last.robot;
+    out.peer = in.chain.back().robot;
     out.until = until;
     return out;
 }

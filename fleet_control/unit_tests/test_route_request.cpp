@@ -89,7 +89,7 @@ TEST_CASE("B30: keep an existing request between final State and release", "[rou
     REQUIRE(scene.queue().front().final_update);
     REQUIRE_FALSE(scene.queue().front().adjacent_update);
     REQUIRE(scene.check(scene.queue()).reason == Reason::Release);
-    CHECK(scene.choose(false).action == Action::Detour);
+    CHECK(scene.choose(false).action == Action::OutOfSync);
     bool checked_deadline = false;
     SECTION("same tick and new State keep one sync deadline") {
         const auto first = scene.choose();
@@ -102,9 +102,9 @@ TEST_CASE("B30: keep an existing request between final State and release", "[rou
         scene.tick += 18ms;
         CHECK(scene.choose().until == first.until);
         scene.tick = first.until;
-        CHECK(scene.choose().action == Action::Detour);
+        CHECK(scene.choose().action == Action::Expired);
         scene.tick += 100ms;
-        CHECK(scene.choose().action == Action::Detour);
+        CHECK(scene.choose().action == Action::Expired);
         CHECK(scene.held == original);
         checked_deadline = true;
     }
@@ -133,7 +133,15 @@ TEST_CASE("B30: keep an existing request between final State and release", "[rou
     SECTION("wrong order") { robot.mutable_observed_order()->set_order_id("unrelated-s0"); }
     SECTION("wrong sequence") { robot.mutable_observed_order()->set_node_sequence(10); }
     SECTION("wrong map") { robot.mutable_pose()->set_map_id("another"); }
-    if (!checked_deadline) CHECK(scene.choose().action == Action::Detour);
+    if (!checked_deadline) {
+        const auto state = scene.queue().front().state;
+        const auto expected = scene.safe && state == FollowingQueue::State::OutOfSync
+            ? Action::OutOfSync : Action::NotApplicable;
+        const auto result = scene.choose();
+        CHECK(result.action == expected);
+        CHECK(result.until == Tick{});
+        CHECK(result.edges == 0);
+    }
 }
 
 TEST_CASE("B30: compare an immediate reversal with an accepted crossing", "[route-request][crossing-turn]") {
@@ -141,7 +149,7 @@ TEST_CASE("B30: compare an immediate reversal with an accepted crossing", "[rout
     const auto original = scene.held;
     REQUIRE(scene.opposing.size() == 1);
     REQUIRE(scene.check(scene.queue()).reason == Reason::Crossing);
-    CHECK(scene.choose(false).action == Action::Detour);
+    CHECK(scene.choose(false).action == Action::NotApplicable);
     bool checked_deadline = false;
     SECTION("the opposing request uses the same exit as the owner") {
         const auto result = scene.choose();
@@ -154,7 +162,7 @@ TEST_CASE("B30: compare an immediate reversal with an accepted crossing", "[rout
         scene.tick += 7s;
         CHECK(scene.choose().until == result.until);
         scene.tick = result.until;
-        CHECK(scene.choose().action == Action::Detour);
+        CHECK(scene.choose().action == Action::Expired);
         CHECK(scene.held == original);
         checked_deadline = true;
     }
@@ -181,7 +189,7 @@ TEST_CASE("B30: compare an immediate reversal with an accepted crossing", "[rout
     SECTION("paused leader") { scene.robots.at(scene.id).set_paused(true); }
     SECTION("lost confirmation") { scene.robots.at(scene.id).set_driving(false); }
     SECTION("a new plan has a different start") { scene.via.nodes[1] = scene.wanted.nodes.back(); }
-    if (!checked_deadline) CHECK(scene.choose().action == Action::Detour);
+    if (!checked_deadline) CHECK(scene.choose().action == Action::NotApplicable);
 }
 
 TEST_CASE("B30: preserve a cheaper detour from a blocked branch", "[route-request][crossing-turn]") {
@@ -248,13 +256,13 @@ TEST_CASE("B30: a following reservation cannot start or renew the crossing deadl
         CHECK(result.until <= started.until);
         if (line == 5034 || line == 5162) {
             REQUIRE_FALSE(check.clear_after_exit);
-            CHECK(FollowingReview{}.choose(input).action == Action::Detour);
+            CHECK(FollowingReview{}.choose(input).action == Action::NotApplicable);
             auto copy = scene.review;
             auto next_order = links;
             ++next_order.front().revision;
             auto changed = input;
             changed.chain = next_order;
-            CHECK(copy.choose(changed).action == Action::Detour);
+            CHECK(copy.choose(changed).action == Action::NotApplicable);
         }
         ++verified;
     }

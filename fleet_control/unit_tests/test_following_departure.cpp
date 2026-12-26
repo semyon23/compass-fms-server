@@ -147,7 +147,7 @@ TEST_CASE("A first base waits only when a detour has a usable exit", "[following
             CHECK_FALSE(s.hold.deadline(s.wanted));
         }
         s.now = s.start;
-        CHECK(s.compare(true, false).action == Action::Detour);
+        CHECK(s.compare(true, false).action == Action::NotApplicable);
         const auto choice = s.compare(true);
         CAPTURE(choice.direct_ms, choice.detour_ms);
         REQUIRE(choice.action == Action::Wait);
@@ -199,7 +199,9 @@ TEST_CASE("Existing crossings and short queues keep their evidence", "[following
             REQUIRE(q.size() == 1);
             CHECK(q.front().direction == Direction::Other);
             CHECK(q.front().target == "n012");
-            CHECK(s.compare(true).action == Action::Detour);
+            const auto result = s.compare(true);
+            CHECK(result.detour_ms < result.direct_ms);
+            CHECK(result.action == Action::Detour);
             continue;
         }
         REQUIRE(q.size() == 2);
@@ -289,24 +291,24 @@ TEST_CASE("A last-edge stop needs position, the same order and the original dead
     SECTION("a regular stop before the end does not justify a new wait") {
         *robot.mutable_pose() = before.pose();
         CHECK_FALSE(s.queue()[0].arriving);
-        CHECK(s.compare(true).action == Action::Detour);
+        CHECK(s.compare(true).action == Action::NotApplicable);
     }
     SECTION("pause and safety override the clock") {
         robot.set_paused(true);
-        CHECK(s.compare(true).action == Action::Detour);
+        CHECK(s.compare(true).action == Action::NotApplicable);
         robot.set_paused(false);
         robot.mutable_safety()->set_field_violation(true);
-        CHECK(s.compare(true).action == Action::Detour);
+        CHECK(s.compare(true).action == Action::NotApplicable);
     }
     SECTION("no progress for a second") {
         auto gap = s.compare(true);
         REQUIRE(gap.action == Action::Sync);
         s.now = gap.until;
-        CHECK(s.compare(true).action == Action::Detour);
+        CHECK(s.compare(true).action == Action::Expired);
         CHECK(s.hold.expired(s.wanted, s.now));
         s.update(3);
         s.now = gap.until + 1ms;
-        CHECK(s.compare(true).action == Action::Detour);
+        CHECK(s.compare(true).action == Action::Expired);
     }
     SECTION("State reached the end before the reservation advanced") {
         const auto limit = s.compare(true).until;

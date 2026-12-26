@@ -351,9 +351,9 @@ TEST_CASE("B25 holds the costly turn only once and keeps the later shortcut", "[
     scene.now += 3s;
     CHECK(scene.compare(review).until == first.until);
     scene.now = first.until;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
     scene.now += 5s;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
 
     Offer shortcut("B25-1006");
     const auto second = shortcut.compare(review);
@@ -374,9 +374,9 @@ TEST_CASE("A split report can only postpone a detour for one second", "[followin
     scene.now += 750ms;
     CHECK(scene.compare(review).until == first.until);
     scene.now = first.until;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
     scene.now += 750ms;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
 
     SECTION("A new order cannot justify another delay") {
         auto& s = scene.robots.at("amr-01");
@@ -385,13 +385,13 @@ TEST_CASE("A split report can only postpone a detour for one second", "[followin
         scene.chain = scene.queue();
         REQUIRE_FALSE(scene.chain.front().adjacent_update);
         Review other;
-        CHECK(scene.compare(other).action == Action::Detour);
+        CHECK(scene.compare(other).action == Action::OutOfSync);
     }
     SECTION("An earlier deadline also bounds synchronization") {
         scene.deadline = scene.now + 230ms;
         Review other;
         CHECK(scene.compare(other).until == *scene.deadline);
-        CHECK(scene.compare(other, false, true).action == Action::Detour);
+        CHECK(scene.compare(other, false, true).action == Action::NotApplicable);
     }
     SECTION("A change of revision is not a change of position") {
         scene.robots.at("amr-01").mutable_observed_order()->set_update_id(9);
@@ -410,7 +410,7 @@ TEST_CASE("A queue keeps its original deadline across a handover", "[following-c
     scene.now += 2s;
     scene.chain.pop_back();
     Review no_history;
-    CHECK(scene.compare(no_history).action == Action::Detour);
+    CHECK(scene.compare(no_history).action == Action::NotApplicable);
     const auto gap = scene.compare(review);
     REQUIRE(gap.action == Action::Sync);
     CHECK(gap.until == scene.now + 1s);
@@ -423,25 +423,25 @@ TEST_CASE("A queue keeps its original deadline across a handover", "[following-c
     CHECK(moving.action == Action::Wait);
     CHECK(moving.until == start.until);
     scene.now = start.until;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
 }
 
 TEST_CASE("A confirmed exit and a legal stop are both necessary", "[following-choice][following-b25]") {
     Offer scene("B25-692");
     Review review;
-    CHECK(scene.compare(review, false, true).action == Action::Detour);
+    CHECK(scene.compare(review, false, true).action == Action::NotApplicable);
     REQUIRE(scene.compare(review).action == Action::Wait);
     for (auto state : {State::Paused, State::Stopped, State::Idle, State::Unknown, State::Fault,
                        State::OutOfSync, State::FieldStop, State::Cycle, State::Pending}) {
         scene.chain.back().state = state;
-        CHECK(scene.compare(review).action == Action::Detour);
+        CHECK(scene.compare(review).action == (state == State::OutOfSync ? Action::OutOfSync : Action::NotApplicable));
     }
     scene.chain.back().state = State::Moving;
     scene.chain[0].direction = Direction::Other;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::NotApplicable);
     scene.chain[0].direction = Direction::Same;
     scene.chain.back().recheck_at.clear();
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::NotApplicable);
 }
 
 TEST_CASE("Only a free common edge can move the stop without renewing the budget", "[following-choice]") {
@@ -465,7 +465,7 @@ TEST_CASE("Only a free common edge can move the stop without renewing the budget
     auto choose = [&](bool here, bool forward) {
         return r.choose({road.graph, window, path, via, chain, t, {}, here, forward});
     };
-    CHECK(choose(false, true).action == Action::Detour);
+    CHECK(choose(false, true).action == Action::NotApplicable);
     path.nodes.insert(path.nodes.begin(), 6);
     path.edges.insert(path.edges.begin(), 6);
     via.nodes.insert(via.nodes.begin(), 6);
@@ -474,7 +474,7 @@ TEST_CASE("Only a free common edge can move the stop without renewing the budget
     const auto parked = choose(true, false);
     REQUIRE(parked.action == Action::Wait);
     CHECK(parked.until == t + 3s);
-    CHECK(choose(false, false).action == Action::Detour);
+    CHECK(choose(false, false).action == Action::NotApplicable);
     const auto go = choose(false, true);
     CHECK(go.action == Action::Approach);
     CHECK(go.until == parked.until);
@@ -486,7 +486,7 @@ TEST_CASE("Only a free common edge can move the stop without renewing the budget
     via.edges.erase(via.edges.begin());
     CHECK(choose(true, true).until == parked.until);
     t += 1s;
-    CHECK(choose(true, true).action == Action::Detour);
+    CHECK(choose(true, true).action == Action::Expired);
     // Другая попытка миссии получает собственный срок.
     path.key = "retry/1/s0";
     CHECK(choose(true, true).until == t + 3s);
@@ -494,9 +494,9 @@ TEST_CASE("Only a free common edge can move the stop without renewing the budget
     via.nodes = {0, 1, 2, 3, 5};
     CHECK(choose(true, true).action == Action::Detour);
     via.nodes.back() = 4;
-    CHECK(choose(true, true).action == Action::Detour);
+    CHECK(choose(true, true).action == Action::NotApplicable);
     via.nodes.clear();
-    CHECK(choose(true, true).action == Action::Detour);
+    CHECK(choose(true, true).action == Action::NotApplicable);
 }
 
 TEST_CASE("A following approach still checks the current reservation and footprint", "[following-choice]") {
@@ -522,10 +522,10 @@ TEST_CASE("Following never starts a new timer after the original decision expire
     Offer scene("B25-692");
     Review review;
     scene.deadline = scene.now - 1ms;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
     scene.deadline.reset();
     CHECK(review.expired(scene.wanted, scene.now));
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
     auto next = scene.wanted;
     next.key = "next/0/s1";
     CHECK_FALSE(review.expired(next, scene.now));
@@ -542,12 +542,12 @@ TEST_CASE("An unconfirmed update cannot turn a stopped leader into a moving one"
     scene.chain = scene.queue();
     REQUIRE_FALSE(scene.chain.empty());
     CHECK_FALSE(scene.chain.front().adjacent_update);
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::OutOfSync);
     robot.set_driving(true);
     scene.instance = "other-stream";
     scene.chain = scene.queue();
     CHECK_FALSE(scene.chain.front().adjacent_update);
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::OutOfSync);
 }
 
 const nlohmann::json& release_data(const std::string& name) {
@@ -683,7 +683,7 @@ TEST_CASE("A split report can postpone the offered replacement selected by the p
     REQUIRE(gap.action == Action::Sync);
     CHECK(gap.until == scene.now + 1s);
     scene.now = gap.until;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
     CHECK_FALSE(released_part(scene, scene.window, head).granted);
     choices.front().delayed.insert("other");
     CHECK_FALSE(FollowingRelease::can_sync(turn, scene.via, head));
@@ -707,23 +707,23 @@ TEST_CASE("A new base acknowledgement at rest only bridges the existing wait",
     REQUIRE(head.has_exit);
     const auto initial = head;
     Review fresh;
-    CHECK(scene.compare(fresh).action == Action::Detour);
+    CHECK(scene.compare(fresh).action == Action::NotApplicable);
     for (auto state : {State::Paused, State::Fault, State::FieldStop, State::Idle}) {
         head.state = state;
-        CHECK(scene.compare(review).action == Action::Detour);
+        CHECK(scene.compare(review).action == Action::NotApplicable);
     }
     head = initial;
     head.has_exit = false;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::NotApplicable);
     head = initial;
     ++head.revision;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::NotApplicable);
     head = initial;
     head.occupied = "another";
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::NotApplicable);
     head = initial;
     head.key += "/other";
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::NotApplicable);
     head = initial;
     const auto gap = scene.compare(review);
     REQUIRE(gap.action == Action::Sync);
@@ -731,9 +731,9 @@ TEST_CASE("A new base acknowledgement at rest only bridges the existing wait",
     scene.now += 400ms;
     CHECK(scene.compare(review).until == gap.until);
     scene.now = gap.until;
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
     next_leader_frame(scene, "B25-715");
-    CHECK(scene.compare(review).action == Action::Detour);
+    CHECK(scene.compare(review).action == Action::Expired);
 }
 
 TEST_CASE("On the small map only a clear exit can follow a moving leader",

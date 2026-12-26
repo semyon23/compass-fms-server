@@ -1,0 +1,305 @@
+{
+  "694": {
+    "pass": 183,
+    "wanted": {
+      "edges": [
+        96,
+        22,
+        49,
+        46,
+        45,
+        42,
+        15,
+        71
+      ],
+      "key": "wsl-v10-queue20f4e-A-20261226-222139-6/0/s0",
+      "map": "map-sh47ao",
+      "nodes": [
+        53,
+        21,
+        3,
+        33,
+        2,
+        32,
+        11,
+        17,
+        46
+      ],
+      "reached": 3,
+      "robot": "amr-03",
+      "terminal_parking": false,
+      "version": 10
+    },
+    "detour": {
+      "edges": [
+        48,
+        23,
+        97,
+        98,
+        20,
+        141,
+        142,
+        38,
+        115,
+        112,
+        40,
+        15,
+        71
+      ],
+      "nodes": [
+        33,
+        3,
+        21,
+        53,
+        20,
+        10,
+        64,
+        0,
+        30,
+        57,
+        31,
+        11,
+        17,
+        46
+      ],
+      "seconds": 60.618299278661766
+    },
+    "chain": [
+      {
+        "adjacent_update": false,
+        "arriving": false,
+        "direction": "unknown",
+        "free_edges": 0,
+        "has_exit": false,
+        "key": "wsl-v10-queue20f4e-A-20261226-222139-11/0/s0",
+        "occupied": "n005",
+        "progress": "n054",
+        "recheck_at": "",
+        "revision": 0,
+        "robot": "amr-05",
+        "state": "out_of_sync",
+        "target": "n005"
+      }
+    ],
+    "prior_ms": 9305,
+    "choice": {
+      "action": "detour",
+      "advance_edges": 0,
+      "detour_edges": 2,
+      "detour_ms": 60626,
+      "direct_ms": 16554,
+      "left_ms": 0,
+      "peer": ""
+    }
+  },
+  "2873": {
+    "pass": 564,
+    "wanted": {
+      "edges": [
+        60,
+        117,
+        121,
+        125,
+        126,
+        129,
+        130,
+        28,
+        81,
+        82,
+        16,
+        73,
+        76,
+        78,
+        36,
+        133,
+        134,
+        67
+      ],
+      "key": "wsl-v10-queue20f4e-A-20261226-222139-7/0/s1",
+      "map": "map-sh47ao",
+      "nodes": [
+        41,
+        12,
+        58,
+        59,
+        60,
+        27,
+        61,
+        26,
+        6,
+        49,
+        18,
+        5,
+        48,
+        47,
+        29,
+        8,
+        62,
+        7,
+        44
+      ],
+      "reached": 7,
+      "robot": "amr-06",
+      "terminal_parking": false,
+      "version": 10
+    },
+    "detour": {
+      "edges": [
+        131,
+        128,
+        30,
+        85,
+        86,
+        26,
+        9,
+        93,
+        94,
+        18,
+        67
+      ],
+      "nodes": [
+        26,
+        61,
+        27,
+        24,
+        50,
+        25,
+        4,
+        14,
+        52,
+        19,
+        7,
+        44
+      ],
+      "seconds": 50.5522527711008
+    },
+    "chain": [
+      {
+        "adjacent_update": false,
+        "arriving": false,
+        "direction": "other",
+        "free_edges": 0,
+        "has_exit": true,
+        "key": "wsl-v10-queue20f4e-A-20261226-222139-11/0/s1",
+        "occupied": "n050",
+        "progress": "n050",
+        "recheck_at": "",
+        "revision": 2,
+        "robot": "amr-05",
+        "state": "stopped",
+        "target": "n009"
+      }
+    ],
+    "prior_ms": null,
+    "choice": {
+      "action": "detour",
+      "advance_edges": 0,
+      "detour_edges": 1,
+      "detour_ms": 50557,
+      "direct_ms": 50603,
+      "left_ms": 0,
+      "peer": ""
+    }
+  },
+  "5316": {
+    "pass": 1187,
+    "wanted": {
+      "edges": [
+        52,
+        79,
+        77,
+        72,
+        35,
+        33,
+        5,
+        2,
+        49,
+        46,
+        11,
+        107,
+        104,
+        12,
+        61
+      ],
+      "key": "wsl-v10-queue20f4e-A-20261226-222139-1/0/s1",
+      "map": "map-sh47ao",
+      "nodes": [
+        35,
+        29,
+        47,
+        48,
+        5,
+        28,
+        4,
+        9,
+        3,
+        33,
+        2,
+        15,
+        55,
+        16,
+        12,
+        41
+      ],
+      "reached": 7,
+      "robot": "amr-02",
+      "terminal_parking": false,
+      "version": 10
+    },
+    "detour": {
+      "edges": [
+        4,
+        27,
+        87,
+        84,
+        31,
+        127,
+        124,
+        120,
+        116,
+        61
+      ],
+      "nodes": [
+        9,
+        4,
+        25,
+        50,
+        24,
+        27,
+        60,
+        59,
+        58,
+        12,
+        41
+      ],
+      "seconds": 39.19108663062727
+    },
+    "chain": [
+      {
+        "adjacent_update": false,
+        "arriving": false,
+        "direction": "other",
+        "free_edges": 0,
+        "has_exit": true,
+        "key": "wsl-v10-queue20f4e-A-20261226-222139-8/0/s1",
+        "occupied": "n042",
+        "progress": "n042",
+        "recheck_at": "n055",
+        "revision": 1,
+        "robot": "amr-01",
+        "state": "moving",
+        "target": "n006"
+      }
+    ],
+    "prior_ms": null,
+    "choice": {
+      "action": "detour",
+      "advance_edges": 0,
+      "detour_edges": 2,
+      "detour_ms": 39197,
+      "direct_ms": 33222,
+      "left_ms": 0,
+      "peer": ""
+    }
+  }
+}

@@ -125,6 +125,20 @@ void replay_request(const RouteRequest& request, const DetourTiming& timing, con
     if (release) REQUIRE(result.at("left_ms").get<Time>() <= frame.at("prior_wait").at("left_ms").get<Time>());
 }
 
+// До 20е.5б.1 все ответы без изменения варианта записывались как detour.
+// Не интерпретируем их как подтверждённый выигрыш объезда.
+bool following_changes_candidate(const json& row) {
+    const auto& action = row.at("action");
+    if (action == "wait" || action == "sync" || action == "approach") return true;
+    const bool known = action == "detour" || action == "not_applicable" ||
+                       action == "out_of_sync" || action == "expired";
+    REQUIRE(known);
+    REQUIRE(row.at("peer") == "");
+    REQUIRE(row.at("left_ms") == 0);
+    REQUIRE(row.value("advance_edges", 0) == 0);
+    return false;
+}
+
 GateResult replay_inputs(const Graph& graph, routing::Router& router, const TimedDetourPlanner& planner,
                          const json& frame, const std::vector<ProtectedRoute>& held,
                          const std::vector<TrafficOccupant>& occupants, bool compare_history, Clock::time_point tick,
@@ -324,7 +338,7 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
             following_wait = true;
         }
     }
-    if (const auto row = frame.find("following_choice"); row != frame.end() && row->at("action") != "detour") {
+    if (const auto row = frame.find("following_choice"); row != frame.end() && following_changes_candidate(*row)) {
         REQUIRE(actual.granted);
         REQUIRE(actual.detour);
         REQUIRE(wanted.reached + 1 == old);
@@ -776,11 +790,11 @@ TEST_CASE("An oncoming claim beyond the detour window still permits a bounded wa
     };
     // Само ограничение на объезд не подтверждает выезд лидера и не даёт места для ожидания.
     input.safe_here = false;
-    CHECK(check().action == FollowingReview::Action::Detour);
+    CHECK(check().action == FollowingReview::Action::NotApplicable);
     input.safe_here = true;
     const auto state = chain.back().state;
     chain.back().state = FollowingQueue::State::Paused;
-    CHECK(check().action == FollowingReview::Action::Detour);
+    CHECK(check().action == FollowingReview::Action::NotApplicable);
     CHECK_FALSE(review.deadline(scene.wanted));
     chain.back().state = state;
     const auto choice = check();
@@ -800,14 +814,14 @@ TEST_CASE("An oncoming claim beyond the detour window still permits a bounded wa
     input.now += std::chrono::seconds(3);
     CHECK(check().until == choice.until);
     input.now = choice.until;
-    CHECK(check().action == FollowingReview::Action::Detour);
+    CHECK(check().action == FollowingReview::Action::Expired);
     CHECK(review.expired(scene.wanted, input.now));
     review = {};
     input.deadline = input.now + std::chrono::milliseconds(400);
     CHECK(check().until == *input.deadline);
     input.now = *input.deadline;
     input.deadline.reset();
-    CHECK(check().action == FollowingReview::Action::Detour);
+    CHECK(check().action == FollowingReview::Action::Expired);
 }
 
 TEST_CASE("v10 can reserve a shared goal on the last approach edge",

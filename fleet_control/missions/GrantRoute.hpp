@@ -84,6 +84,7 @@ private:
     std::optional<traffic::GrantTime> following_deadline(
         const traffic::QueueWait::Review& queue = {}) const;
     bool following_stop(std::size_t offset) const;
+    bool apply_following(const traffic::FollowingReview::Choice& choice, traffic::GateResult&& prefix);
     traffic::RouteRequest::Check before_turn(const traffic::FollowingQueue::Link& link, bool contested) const;
     traffic::GateResult following_prefix(const traffic::FollowingQueue::Link& leader);
     bool request_yield();

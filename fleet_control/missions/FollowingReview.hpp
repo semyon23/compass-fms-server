@@ -9,7 +9,14 @@ namespace traffic {
 class FollowingReview {
 public:
     using Tick = std::chrono::steady_clock::time_point;
-    enum class Action { Detour, Wait, Approach, Sync };
+    // Результат проверки. Даже выигравший объезд ещё не разрешён к выдаче.
+    enum class Action {
+        NotApplicable, // Нет основания для попутного движения.
+        OutOfSync,     // Данные разошлись. Основания начать сверку нет.
+        Expired,       // Исходный срок ожидания или сверки истёк.
+        Detour,        // Объезд прошёл сравнение с альтернативой.
+        Wait, Approach, Sync
+    };
     struct Input {
         const Graph& graph;
         const GrantWindow& window;
@@ -25,7 +32,7 @@ public:
         RouteRequest::Check request{}; // Дополнительное основание отложить разворот, без выдачи.
     };
     struct Choice {
-        Action action = Action::Detour;
+        Action action = Action::NotApplicable;
         Time direct_ms{}, detour_ms{};
         Tick until{};
         std::string peer;
@@ -83,6 +90,8 @@ private:
         std::size_t released{}; // Размер подтверждённой base ведущего.
     };
     std::optional<Limit> limit_;
+    Choice timed_choice(const Input& in, Choice costs, bool following, std::size_t approach);
+    void remember_leader(const Input& in, bool following);
     bool handover(const Input& in) const;
     bool same_crossing(const Input& in) const;
     bool same_boundary(const ProtectedRoute& route) const;
