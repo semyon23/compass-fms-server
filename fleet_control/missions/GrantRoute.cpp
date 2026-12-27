@@ -8,6 +8,7 @@ void MissionRunner::GrantRoute::run() {
     if (!choose_route() || stop_for_review()) return;
 
     check_previous_approach();
+    if (recheck_exit_approach()) return;
     check_service_turn();
     review_queue();
     review_following(0, detour_group);

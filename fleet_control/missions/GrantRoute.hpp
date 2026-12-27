@@ -6,6 +6,8 @@
 #include "traffic/QueueRoute.hpp"
 #include <memory>
 
+namespace traffic { enum class ExitStatus; }
+
 // Преобразует данные заявки для ContinuationPlanner.
 // Здесь нет отправки команды. Решение проходит проверку границы и очереди.
 struct MissionRunner::GrantRoute {
@@ -61,6 +63,9 @@ private:
     void check_entry();
     bool stop_for_review();
     void check_previous_approach();
+    traffic::ExitStatus read_exit(const traffic::ProtectedRoute& exit) const;
+    bool recheck_exit_approach();
+    void propose_approach(routing::Approach approach);
     void check_service_turn();
     // Предложение действует только до проверки окна объезда в этом проходе.
     struct QueueOffer {

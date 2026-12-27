@@ -34,6 +34,9 @@ add_executable(fleet_control fc_main.cpp
         missions/MissionRunner.cpp
         missions/TrafficNotification.cpp
         missions/TrafficRound.cpp
+        missions/grants/ProposalReview.cpp
+        missions/grants/JointExit.cpp
+        missions/grants/RecheckApproach.cpp
         missions/GrantRequest.cpp
         missions/GrantRoute.cpp
         missions/FollowingDecision.cpp
@@ -46,6 +49,8 @@ add_executable(fleet_control fc_main.cpp
         missions/TrafficPreparation.cpp
         missions/PassageOrder.cpp
         missions/PassHistory.cpp
+        missions/grants/ReservedExit.cpp
+        missions/grants/JointStart.cpp
         missions/PassReservations.cpp
         missions/PassageCheck.cpp
         missions/TurnSearch.cpp
@@ -117,6 +122,9 @@ add_executable(fleet_control fc_main.cpp
         traffic/PointPassage.cpp
         traffic/ParkingExit.cpp
         traffic/JointBase.cpp
+        traffic/admission/ProposalCheck.cpp
+        traffic/admission/ExitApproach.cpp
+        traffic/admission/JointPassage.cpp
         traffic/LinkedPassages.cpp
         traffic/TransitYield.cpp
         traffic/ServiceParking.cpp
@@ -193,10 +201,14 @@ if(FMS_BUILD_TESTS)
             missions/ExitReview.cpp
             missions/PassageOrder.cpp
             missions/PassHistory.cpp
+            missions/grants/ReservedExit.cpp
+            missions/grants/JointStart.cpp
             missions/PassReservations.cpp
             unit_tests/test_branch_choice.cpp
             unit_tests/test_point_passage.cpp
             unit_tests/test_decision_replay.cpp
+            unit_tests/test_proposal_check.cpp
+            unit_tests/test_exit_approach.cpp
             unit_tests/test_group_passage.cpp
             unit_tests/test_passage_groups.cpp
             unit_tests/test_passage_choice.cpp
@@ -278,6 +290,9 @@ if(FMS_BUILD_TESTS)
             traffic/DeadlockPlanner.cpp
             traffic/ParkingExit.cpp
             traffic/JointBase.cpp
+            traffic/admission/ProposalCheck.cpp
+            traffic/admission/ExitApproach.cpp
+            traffic/admission/JointPassage.cpp
             traffic/LinkedPassages.cpp
             traffic/TransitYield.cpp
             traffic/ServiceParking.cpp

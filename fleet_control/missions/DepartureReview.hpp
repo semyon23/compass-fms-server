@@ -25,6 +25,9 @@ struct MissionRunner::DepartureReview {
     std::int64_t now_ms;
 
     [[nodiscard]] traffic::ProtectedRoute proposed(const Member&, std::size_t edges) const;
+    [[nodiscard]] std::optional<GroupPassage::JointGrant> joint_exit(
+        const GrantCandidate& leader, const GrantCandidate& peer, const routing::Route& detour,
+        std::size_t edges, const traffic::PassReservations& reservations) const;
     [[nodiscard]] std::optional<traffic::DepartureComparison> compare(
         std::span<const traffic::PassageTiming> bids, std::span<const traffic::StoppedPassage> stopped,
         const traffic::PassageExit& first, std::span<const std::size_t> order) const;

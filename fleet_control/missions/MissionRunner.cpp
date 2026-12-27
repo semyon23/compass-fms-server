@@ -1568,6 +1568,8 @@ asio::awaitable<void> MissionRunner::traffic_loop() {
             auto prepared = prepare_traffic_pass(active, now, history);
             pass_trace_.ready(prepared.ordered.size());
             TrafficRound round{*this, prepared, active, now, history, previous, capture};
+            // Внеочередное событие не меняет срок следующей плановой проверки.
+            if (changes.early) round.restore_approaches();
             const auto result = traffic::run_round(round, prepared.ordered.size());
             const bool full = round.reservations.full();
             if (result == traffic::RoundResult::Full) publish_waits(prepared.ordered);

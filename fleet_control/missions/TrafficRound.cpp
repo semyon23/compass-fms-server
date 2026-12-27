@@ -13,6 +13,34 @@ traffic::TurnSearch MissionRunner::TrafficRound::start_search() {
         [this](const Turn& turn) { return passage_check.search_input(turn); });
 }
 
+void MissionRunner::TrafficRound::restore_approaches() {
+    const auto read = [&](const std::string& id) -> std::optional<traffic::JointProgress> {
+        const auto* mission = runner.missions_.find(id);
+        const auto plan = runner.plans_.find(id);
+        if (!mission || mission->state != "RUNNING" || !mission->current_step ||
+            !runner.traffic_routes_.contains(mission->robot_id) ||
+            plan == runner.plans_.end() || !snapshot.healthy(mission->robot_id)) return {};
+
+        const auto& p = plan->second;
+        const auto step = static_cast<std::size_t>(*mission->current_step);
+        const auto* graph = runner.maps_.find(mission->map_id);
+        if (!graph || p.traffic_version != graph->version || p.status_instance != runner.mission_stream_instance_ ||
+            step >= p.step_attempts.size() || p.step_attempts[step] != 1 ||
+            step >= p.progress.size() || !p.progress[step].update_rejected().empty()) return {};
+
+        std::optional<std::uint32_t> pending_revision;
+        if (const auto it = runner.extensions_.find(id); it != runner.extensions_.end()) {
+            if (it->second.state() == ExtensionCommand::State::Blocked) return {};
+            pending_revision = it->second.request().revision();
+        }
+        const auto& move = p.progress[step];
+        return traffic::JointProgress{snapshot.base(mission->robot_id), move.revision(), move.confirmed_revision(),
+            pending_revision, runner.at_tail_boundary(*mission, p, step, *graph)};
+    };
+    history.restore_approaches(previous, {runner.mission_stream_epoch_, runner.joint_cycle_, read,
+        [&](const std::string& id) { runner.passage_order_.postpone(id, traffic::PassageOrder::Wait::Approach); }});
+}
+
 void MissionRunner::TrafficRound::resume() {
     pending.reserve(ordered.size());
     bids.reserve(ordered.size());

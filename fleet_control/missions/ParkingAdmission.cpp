@@ -143,7 +143,7 @@ bool MissionRunner::with_joint_exits(const Graph& graph, const std::string& robo
     return (exits.empty() && guards.empty()) || check(*router, fleet, exits);
 }
 
-bool MissionRunner::joint_ready(const Mission& mission, const ExtensionCommand& command) {
+traffic::DispatchCheck MissionRunner::check_joint_grant(const Mission& mission, const ExtensionCommand& command) {
     // Проверяем и собственный въезд. У первой команды в группе список
     // защищённых соседей может быть пустым.
     const auto& request = command.request();
@@ -153,27 +153,27 @@ bool MissionRunner::joint_ready(const Mission& mission, const ExtensionCommand& 
         request.move_node_id() != std::format("s{}", *mission.current_step) ||
         r->second.key != std::format("{}/{}/{}", mission.id, journal_attempt(mission.id), request.move_node_id()) ||
         r->second.nodes.empty() || r->second.nodes.size() != request.released_nodes() ||
-        r->second.map != mission.map_id || r->second.version != p->second.traffic_version) return false;
+        r->second.map != mission.map_id || r->second.version != p->second.traffic_version) return {"grant_context"};
     const auto step = static_cast<std::size_t>(*mission.current_step);
     const bool end = reaches_step_end(p->second, step, r->second, &request);
     // Пробные границы не меняют план. Запоминаем выезд только для команды,
     // которая прошла повторный допуск вместе с резервами соседей.
-    std::optional<traffic::ServiceTurn> turn;
-    if (!stop_admitted(mission, p->second, step, r->second.nodes.back(), end, true, &turn)) return false;
+    StopReview review;
+    if (!stop_admitted(mission, p->second, step, r->second.nodes.back(), end, true, &review)) return review.check;
     if (!command.protected_arrivals.empty()) {
         const auto* graph = maps_.find(mission.map_id);
         if (!graph || !with_joint_exits(*graph, mission.robot_id, [&](auto& router, auto fleet, auto exits) {
                 return traffic::joint_grant_clear(*graph, router, fleet, traffic_routes_, exits, command.protected_arrivals);
-            }, command.protected_arrivals)) return false;
+            }, command.protected_arrivals)) return {"protected_exit"};
     }
     p->second.stop_wait_reason.clear();
-    p->second.service_turn = std::move(turn);
-    return true;
+    p->second.service_turn = std::move(review.turn);
+    return {};
 }
 
 bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_t step,
                                   std::uint32_t position, bool finishes_step, bool log_denial,
-                                  std::optional<traffic::ServiceTurn>* turn, PointCheck check) {
+                                  StopReview* review, PointCheck check) {
     const auto* graph = maps_.find(mission.map_id);
     auto* router = maps_.router(mission.map_id);
     if (!graph || !router || plan.traffic_version != graph->version ||
@@ -182,6 +182,7 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
     const auto deny = [&](std::string reason, std::string_view code = "exit",
                           std::string_view peer = {}, std::string_view from = {}) {
         // Пробный отказ не означает, что робот останется ждать.
+        if (review) review->check = {std::string(code), graph->nodes[position].id, std::string(peer), reason};
         if (log_denial) plan.base_wait.note(code, peer, graph->nodes[position].id, from);
         if (log_denial && reason != plan.stop_wait_reason) {
             spdlog::info("[traffic] mission {}: {}", mission.id, reason);
@@ -396,8 +397,8 @@ bool MissionRunner::stop_admitted(const Mission& mission, Plan& plan, std::size_
                                                           traffic_routes_, exit->allow_detour, &exit->limits);
         if (!path) return unavailable();
         // В тупике первое ребро общее. Направление задаёт поворот за ним.
-        if (turn && exit->allow_detour)
-            *turn = traffic::ServiceTurn{exit->next.key, path->edges.at(access ? 1 : 0)};
+        if (review && exit->allow_detour)
+            review->turn = traffic::ServiceTurn{exit->next.key, path->edges.at(access ? 1 : 0)};
     }
     if (const auto blocked = traffic::parking_blocks_exit(*router, position, parked, continuations)) {
         const auto& continuation = continuations[*blocked];

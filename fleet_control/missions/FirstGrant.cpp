@@ -13,7 +13,7 @@ std::optional<MissionRunner::GroupPassage> MissionRunner::choose_group(
     const auto compare = [&](const routing::Route* path, std::size_t clear) {
         if (!pass.passages) pass.passages.emplace(traffic_passages(pass.active));
         return opposing_group(graph, planner, candidate, check.opposing, *pass.passages,
-            check.snapshot.occupants(), check.reservations.held(), check.now_ms, issued, path, clear);
+            check.reservations, check.now_ms, issued, path, clear);
     };
     if (!choice) return compare(nullptr, 0);
     if (!choice->detour || !choice->granted || choice->released_nodes <= base.nodes.size()) return {};

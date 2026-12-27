@@ -26,6 +26,7 @@
 #include "missions/ExecutionRecovery.hpp"
 #include "missions/RecoveryInventoryCache.hpp"
 #include "missions/BaseApplication.hpp"
+#include "missions/DispatchCheck.hpp"
 #include "missions/PassTrace.hpp"
 #include "missions/TrafficWakeup.hpp"
 #include "missions/ControlCommandJournal.hpp"
@@ -207,6 +208,7 @@ private:
     struct PendingGrant;
     struct PassageRanking;
     struct PassageQueue;
+    struct ProposalReview;
     struct GrantCandidate {
         Mission* mission;
         Plan* plan;
@@ -332,7 +334,7 @@ private:
         const traffic::TrafficForecast& forecast, std::int64_t wall_now,
         traffic::Time max_sample_age = traffic::DetourTiming::limits.max_sample_age,
         const traffic::DetourReview* review = nullptr) const;
-    bool detour_ready(const Mission& mission, const Plan& plan,
+    traffic::DispatchCheck check_detour(const Mission& mission, const Plan& plan,
                       const fms::dispatch::v1::ExtendMissionRequest& request) const;
     std::vector<const Mission*> sync_traffic_bases(std::span<Mission* const> active);
     std::vector<GrantCandidate> grant_candidates(
@@ -417,8 +419,7 @@ private:
     std::optional<GroupPassage> opposing_group(
         const Graph& graph, const traffic::TimedDetourPlanner& planner, const GrantCandidate& candidate,
         const OpposingRequests& opposing, const traffic::TrafficPassages& passages,
-        std::span<const traffic::TrafficOccupant> occupants,
-        std::span<const traffic::ProtectedRoute> held, std::int64_t now,
+        const traffic::PassReservations& reservations, std::int64_t now,
         const traffic::IssuedDepartures& issued,
         const routing::Route* detour = nullptr, std::size_t detour_clear = 0);
     std::optional<GroupPassage> early_passage(
@@ -447,20 +448,24 @@ private:
         const GrantCandidate& first, const GrantCandidate& peer,
         const IntersectionProposal& proposal, const WaitingGoals& waiting_goals,
         std::span<const traffic::TrafficOccupant> occupants, std::span<const traffic::ProtectedRoute> held);
-    bool reserved_route_clear(const Graph& graph, const traffic::ProtectedRoute& base) const;
+    traffic::DispatchCheck check_reserved_route(const Graph& graph, const traffic::ProtectedRoute& base) const;
     bool with_joint_exits(const Graph& graph, const std::string& robot,
         const std::function<bool(routing::Router&, std::span<const traffic::TrafficOccupant>,
                                  std::span<const traffic::RequiredDeparture>)>& check,
         std::span<const std::string> guards = {});
-    bool joint_ready(const Mission& mission, const ExtensionCommand& command);
+    traffic::DispatchCheck check_joint_grant(const Mission& mission, const ExtensionCommand& command);
     static bool can_replan_actions(const nlohmann::json& actions);
     static std::size_t next_moving_step(const Plan& plan, std::size_t step);
     static bool reaches_step_end(const Plan& plan, std::size_t step, const traffic::ProtectedRoute& base,
                                  const fms::dispatch::v1::ExtendMissionRequest* extension = nullptr);
     enum class PointCheck { Normal, Rolling };
+    struct StopReview {
+        std::optional<traffic::ServiceTurn> turn;
+        traffic::DispatchCheck check{"stop_context"};
+    };
     bool stop_admitted(const Mission& mission, Plan& plan, std::size_t step,
                        std::uint32_t position, bool finishes_step, bool log_denial = true,
-                       std::optional<traffic::ServiceTurn>* turn = nullptr, PointCheck check = PointCheck::Normal);
+                       StopReview* review = nullptr, PointCheck check = PointCheck::Normal);
     std::vector<std::uint32_t> terminal_stops(
         const Graph& graph, std::span<const traffic::TrafficOccupant> fleet) const;
     const fms::v1::RobotStatus* confirmed_boundary(const Mission& mission, const Plan& plan,

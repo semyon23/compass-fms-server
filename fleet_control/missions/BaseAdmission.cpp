@@ -1,5 +1,6 @@
 #include "missions/MissionRunner.hpp"
 #include "missions/BaseLog.hpp"
+#include "missions/grants/ProposalReview.hpp"
 #include "traffic/JunctionApproach.hpp"
 
 #include <algorithm>
@@ -224,7 +225,11 @@ traffic::BaseResult MissionRunner::try_queue_base(traffic::BaseGrant& grant, tra
     const traffic::BaseApplication application{base_manager_, pass};
     refusal = BaseCheck::ReservationContext;
     const auto result = application.apply(grant, plan.progress[step], journal_attempt(job->id),
-        decision, [&] { return admission.check(refusal); });
+        decision, [&] {
+            auto guards = admission.check(refusal);
+            if (guards && pass) ProposalReview::before_reserve(*this, *pass, grant);
+            return guards;
+        });
     if (!result) return {};
     extension_timer_.cancel();
     plan.stop_wait_reason.clear();
@@ -258,16 +263,16 @@ bool MissionRunner::queue_recovery_extension(const Mission& mission) {
         started, 0, attempts.empty() ? 0 : attempts.front()), {}, nullptr).has_value();
 }
 
-bool MissionRunner::detour_ready(const Mission& mission, const Plan& plan,
-                                 const fms::dispatch::v1::ExtendMissionRequest& request) const {
+traffic::DispatchCheck MissionRunner::check_detour(
+    const Mission& mission, const Plan& plan, const fms::dispatch::v1::ExtendMissionRequest& request) const {
     if (!mission.current_step || *mission.current_step < 0 ||
-        request.move_node_id() != "s" + std::to_string(*mission.current_step)) return false;
+        request.move_node_id() != "s" + std::to_string(*mission.current_step)) return {"step_changed"};
 
     const auto step = static_cast<std::size_t>(*mission.current_step);
     const auto* graph = maps_.find(mission.map_id);
     const auto found = traffic_routes_.find(mission.robot_id);
     if (!graph || found == traffic_routes_.end() || !at_tail_boundary(mission, plan, step, *graph))
-        return false;
+        return {"tail_boundary"};
 
     const auto& progress = plan.progress[step];
     const auto& base = found->second;
@@ -277,33 +282,37 @@ bool MissionRunner::detour_ready(const Mission& mission, const Plan& plan,
         base.key != mission.id + "/" + std::to_string(journal_attempt(mission.id)) + "/" + request.move_node_id() ||
         base.version != graph->version || base.map != graph->map_id || base.reached != anchor ||
         base.nodes.size() != request.released_nodes() || base.edges.size() + 1 != base.nodes.size() ||
-        tail.nodes_size() != tail.edges_size() || base.edges.size() <= anchor) return false;
+        tail.nodes_size() != tail.edges_size() || base.edges.size() <= anchor) return {"tail_context"};
 
     const auto tail_size = static_cast<std::size_t>(tail.edges_size());
     const auto released = base.edges.size() - anchor;
-    if (released > tail_size) return false;
+    if (released > tail_size) return {"tail_size"};
 
     try {
         // С командой сверяется именно защищённый префикс полной геометрии.
         for (std::size_t i = 0; i < released; ++i) {
             const auto at = anchor + i;
             if (graph->nodes.at(base.nodes[at + 1]).id != tail.nodes(static_cast<int>(i)).node_id() ||
-                graph->edges.at(base.edges[at]).id != tail.edges(static_cast<int>(i)).edge_id()) return false;
+                graph->edges.at(base.edges[at]).id != tail.edges(static_cast<int>(i)).edge_id()) return {"tail_geometry"};
         }
-        if (!reserved_route_clear(*graph, base)) return false;
-        if (released == tail_size) return true;
+        if (auto route = check_reserved_route(*graph, base); !route.ready()) return route;
+        if (released == tail_size) return {};
 
         // За время записи журнала путь соседа мог измениться.
         const auto active = missions_.active();
         const auto claims = traffic_passages(active);
         const auto& stop = graph->nodes.at(base.nodes.back()).id;
-        if (claims.can_wait(mission.map_id, stop, mission.robot_id)) return true;
+        if (claims.can_wait(mission.map_id, stop, mission.robot_id)) return {};
+        const auto denied = [&](std::string reason) {
+            return traffic::DispatchCheck::passage(std::move(reason), claims, mission.map_id, stop, mission.robot_id);
+        };
         // До и после записи журнала заново сверяем встречный маршрут.
         const auto& guard = extensions_.at(mission.id).merge_guard;
-        if (!guard || extensions_.contains(guard->mission)) return false;
+        if (!guard) return denied("tail_stop");
+        if (extensions_.contains(guard->mission)) return denied("merge_pending");
         const auto* other = missions_.find(guard->mission);
         if (!other || other->state != "RUNNING" || !other->current_step || other->robot_id != guard->robot)
-            return false;
+            return denied("merge_mission");
         const auto& peer = plans_.at(other->id);
         const auto& route = traffic_routes_.at(guard->robot);
         const auto& path = peer.routes.at(*other->current_step);
@@ -312,21 +321,25 @@ bool MissionRunner::detour_ready(const Mission& mission, const Plan& plan,
             route.nodes.empty() || move.revision() != move.confirmed_revision() || !move.update_rejected().empty() ||
             move.released_nodes() != route.nodes.size() || route.edges.size() >= path.size() ||
             graph->nodes.at(route.nodes.back()).id != path[route.edges.size()])
-            return false;
-        return guard->permits(claims, base, route, std::span(path).subspan(route.edges.size()), stop);
+            return denied("merge_progress");
+        if (!guard->permits(claims, base, route, std::span(path).subspan(route.edges.size()), stop))
+            return denied("merge_guard");
+        return {};
     } catch (const std::logic_error&) {
-        return false;
+        return {"tail_snapshot"};
     }
 }
 
-bool MissionRunner::reserved_route_clear(const Graph& graph, const traffic::ProtectedRoute& base) const {
+traffic::DispatchCheck MissionRunner::check_reserved_route(const Graph& graph, const traffic::ProtectedRoute& base) const {
     // Сверяем тот же зарезервированный участок с текущими роботами и проездами.
     try {
         std::vector<traffic::ProtectedRoute> held;
         held.reserve(traffic_routes_.size());
         for (const auto& [robot, route] : traffic_routes_) held.push_back(route);
-        return traffic_gate_.check(graph, traffic_availability_->traffic_occupants(), held, base).granted;
+        auto gate = traffic_gate_.check(graph, traffic_availability_->traffic_occupants(), held, base);
+        if (gate.granted) return {};
+        return {"reserved_route", {}, std::move(gate.blocking_robot), std::move(gate.reason)};
     } catch (const std::logic_error&) {
-        return false;
+        return {"reserved_snapshot"};
     }
 }

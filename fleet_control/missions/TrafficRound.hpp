@@ -20,6 +20,7 @@ struct MissionRunner::TrafficRound {
     traffic::replay::DecisionCapture& capture;
 
     void resume();
+    void restore_approaches();
     void index_candidates();
     bool full() const { return reservations.full(); }
     void link();

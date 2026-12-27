@@ -24,6 +24,7 @@ public:
     PassReservations(const PassReservations&) = delete;
     PassReservations& operator=(const PassReservations&) = delete;
 
+    std::span<const TrafficOccupant> occupants() const { return start_.occupants(); }
     const std::vector<ProtectedRoute>& held() const { return held_; }
     const ProtectedRoute& base(const std::string& robot) const;
 

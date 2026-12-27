@@ -99,47 +99,6 @@ void MissionRunner::GrantWindowCheck::record_group_wait(const traffic::GroupTurn
         turn.detour.finish, turn.direct.finish, turn.peers_first.finish);
 }
 
-bool MissionRunner::GrantWindowCheck::try_joint_exit() {
-    if (detour && group_exit && grant_edges && group->joint) {
-        const auto& [c, paths, ready] = *group->joint;
-        const auto& m = *c.mission;
-        const auto& base = runner.traffic_routes_.at(m.robot_id);
-        const auto approach = std::span(detour->nodes).first(paths.approach + 1);
-        const bool eligible = !runner.extensions_.contains(m.id) && !pass.history.confirmations.contains(m.id) &&
-            !runner.passage_order_.postponed(m.id) &&
-            !runner.joint_cycle_.blocker({*job.graph, pass.snapshot.occupants()}, job.mission->robot_id, approach);
-        if (eligible && !ready && pass.history.defer_once(job.mission->id, reviewed.here)) {
-            runner.joint_cycle_.hold(job.current, approach);
-            runner.passage_order_.postpone(m.id, traffic::PassageOrder::Wait::Approach);
-            runner.passage_order_.postpone(job.mission->id, traffic::PassageOrder::Wait::Approach);
-            job.plan.base_wait.note("peer_state", m.robot_id);
-            pass.capture.observe([&](json& f) { f["await_step"] = m.id; });
-            pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
-            return true;
-        }
-        const auto decision = traffic::grant_decision(traffic::GrantKind::Detour, job.planning_started,
-            c.rank.wait_ms, c.step_attempt, c.plan->grant_block.sample());
-        const auto exit = eligible && ready
-            ? pass.turn_pass.detour(c, *job.graph, base, paths.side, paths.exit_edges, decision)
-            : traffic::BaseResult{};
-        if (exit) {
-            // При отказе бокового выезда подъезд остаётся свободным.
-            runner.joint_cycle_.hold(job.current, approach);
-            runner.passage_order_.postpone(job.mission->id, traffic::PassageOrder::Wait::Approach);
-            pass.history.expect_approach(job.mission->id, traffic::JointApproach{reviewed.here, runner.mission_stream_epoch_,
-                m.id, exit->route.key, exit->command.request().revision(), {*detour, paths.approach}});
-            spdlog::info("[traffic] joint passage: {} to {} before {} approaches {}",
-                m.id, job.graph->nodes[exit->route.nodes.back()].id, job.mission->id,
-                job.graph->nodes[next_nodes[paths.approach]].id);
-            job.plan.base_wait.note("peer_state", m.robot_id);
-            pass.capture.observe([&](json& f) { f["joint_exit"] = m.id; });
-            pass.capture.finish(*job.graph, next_nodes, pass.opposing, job.mission->robot_id);
-            return true;
-        }
-    }
-    return false;
-}
-
 bool MissionRunner::GrantWindowCheck::admitted_exit(const routing::Route& path, std::size_t end) const {
     const auto stop = path.nodes[end];
     if (!job.can_wait(stop) || !runner.stop_admitted(*job.mission, job.plan, job.step, stop, false, false) ||

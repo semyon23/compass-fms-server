@@ -118,10 +118,11 @@ struct MissionRunner::BaseDispatch {
 
     using State = ExtensionCommand::State;
     ExtensionCommand* current() const;
+    bool defer(std::string_view stage, const traffic::DispatchCheck& issue) const noexcept;
     bool check_status(const fms::v1::MissionStatus& status) const;
     bool stage();
     bool recheck(ExtensionCommand& command, const Mission& job) const;
-    bool extension_clear(const Mission& job) const;
+    traffic::DispatchCheck check_extension(const Mission& job) const;
     void finish(const grpc::Status& sent, const dpv1::ExtendMissionResponse& response) const;
     asio::awaitable<void> send();
 };
@@ -132,14 +133,30 @@ ExtensionCommand* MissionRunner::BaseDispatch::current() const {
     return runner.base_manager_.matching(request);
 }
 
+// Попытка подготовки не означает отправку роботу. Не меняем ни резерв, ни срок повтора.
+bool MissionRunner::BaseDispatch::defer(std::string_view stage, const traffic::DispatchCheck& issue) const noexcept {
+    try {
+        auto* command = current();
+        if (command && !command->dispatch_trace.observe(stage, issue)) return false;
+        const auto* job = runner.missions_.find(id);
+        spdlog::info("[grant-check] mission={} robot={} add_attempt={} step={} revision={} attempt={} "
+                     "stage={} reason={} resource={} owner={} detail={}",
+                     id, command && job ? job->robot_id : "-", attempt, request.move_node_id(), request.revision(),
+                     timing ? std::to_string(timing->command.attempts) : "-", stage, issue.reason,
+                     issue.resource, issue.owner, issue.detail);
+    } catch (...) {} // Сбой диагностики не должен блокировать команду.
+    return false;
+}
+
 bool MissionRunner::BaseDispatch::check_status(const fms::v1::MissionStatus& status) const {
     auto* command = current();
-    if (!command || !runner.traffic_ready() || command->state() == State::Blocked ||
-        command->state() == State::Confirmed) return false;
+    if (!command) return defer("status", {"command_changed"});
+    if (!runner.traffic_ready()) return defer("status", {"traffic_unavailable"});
+    if (command->state() == State::Blocked || command->state() == State::Confirmed) return false;
     if (status.mission_id() != id || status.robot_id() != runner.missions_.find(id)->robot_id ||
         status.state() != fms::v1::MISSION_STATE_RUNNING || status.current_node_id() != request.move_node_id()) {
         command->block("mission or current step changed; reconcile before extending");
-        return false;
+        return defer("status", {"step_changed"});
     }
     runner.observe_extension(status);
     return true;
@@ -147,12 +164,16 @@ bool MissionRunner::BaseDispatch::check_status(const fms::v1::MissionStatus& sta
 
 bool MissionRunner::BaseDispatch::stage() {
     auto* command = current();
-    if (!command || command->state() != State::DispatchPending) return false;
+    if (!command) return defer("before_journal", {"command_changed"});
+    if (command->state() != State::DispatchPending) return false;
     const auto& job = *runner.missions_.find(id);
     try {
         if (request.has_replace_tail()) {
             auto& plan = runner.plans_.at(id);
-            if (epoch != runner.mission_stream_epoch_ || !runner.detour_ready(job, plan, request)) {
+            const auto check = epoch != runner.mission_stream_epoch_
+                ? traffic::DispatchCheck{"stream_changed"} : runner.check_detour(job, plan, request);
+            if (!check.ready()) {
+                defer("before_journal", check);
                 runner.base_manager_.discard_detour(job.robot_id, request, attempt, bool(plan.tail_write));
                 return false;
             }
@@ -160,7 +181,10 @@ bool MissionRunner::BaseDispatch::stage() {
         // При потере ответа БД разрешаем повторную запись той же команды.
         // Перед передачей роботу проверка выездов обязательна и для этого случая.
         const bool retry = command->requires_scope() && !runner.command_journal_.all_stored(id);
-        if (!retry && !runner.joint_ready(job, *command)) return false;
+        if (!retry) {
+            const auto check = runner.check_joint_grant(job, *command);
+            if (!check.ready()) return defer("before_journal", check);
+        }
         saved = runner.stage_command(id, fms::database::v1::CONTROL_COMMAND_KIND_EXTEND_MISSION,
                                       request.SerializeAsString(), request.move_node_id(), request.revision());
         if (request.has_replace_tail()) runner.plans_.at(id).tail_write = saved;
@@ -172,39 +196,49 @@ bool MissionRunner::BaseDispatch::stage() {
     return true;
 }
 
-bool MissionRunner::BaseDispatch::extension_clear(const Mission& job) const {
+traffic::DispatchCheck MissionRunner::BaseDispatch::check_extension(const Mission& job) const {
     if (!job.current_step || *job.current_step < 0 ||
-        request.move_node_id() != std::format("s{}", *job.current_step)) return false;
+        request.move_node_id() != std::format("s{}", *job.current_step)) return {"step_changed"};
     const auto step = static_cast<std::size_t>(*job.current_step);
     const auto plan = runner.plans_.find(id);
     const auto* graph = runner.maps_.find(job.map_id);
     const auto held = runner.traffic_routes_.find(job.robot_id);
-    return plan != runner.plans_.end() && step < plan->second.progress.size() && graph &&
-           graph->version == plan->second.traffic_version && held != runner.traffic_routes_.end() &&
-           held->second.key == id + "/" + std::to_string(attempt) + "/" + request.move_node_id() &&
-           held->second.nodes.size() == request.released_nodes() && runner.reserved_route_clear(*graph, held->second);
+    if (plan == runner.plans_.end() || step >= plan->second.progress.size() || !graph ||
+        graph->version != plan->second.traffic_version || held == runner.traffic_routes_.end() ||
+        held->second.key != id + "/" + std::to_string(attempt) + "/" + request.move_node_id() ||
+        held->second.nodes.size() != request.released_nodes()) return {"extension_context"};
+    return runner.check_reserved_route(*graph, held->second);
 }
 
 bool MissionRunner::BaseDispatch::recheck(ExtensionCommand& command, const Mission& job) const {
     if (command.state() != State::DispatchPending) return false;
     if (!runner.traffic_ready() || epoch != runner.mission_stream_epoch_) {
-        if (request.has_replace_tail() || !recovery_move(job)) return false;
+        if (request.has_replace_tail() || !recovery_move(job)) return defer("after_journal", {"traffic_or_stream"});
         command.require_scope();
     }
     if (request.has_replace_tail()) {
         const auto plan = runner.plans_.find(id);
-        if (plan == runner.plans_.end() || plan->second.tail_write != saved ||
-            !runner.detour_ready(job, plan->second, request)) return false;
+        if (plan == runner.plans_.end() || plan->second.tail_write != saved)
+            return defer("after_journal", {"tail_write_changed"});
+        const auto check = runner.check_detour(job, plan->second, request);
+        if (!check.ready()) return defer("after_journal", check);
     }
     // После записи можно только повторить прежнюю команду или ждать.
-    if (!runner.joint_ready(job, command)) return false;
+    const auto joint = runner.check_joint_grant(job, command);
+    if (!joint.ready()) return defer("after_journal", joint);
     if (command.requires_scope()) return true;
-    return runner.traffic_ready() && (request.has_replace_tail() || extension_clear(job));
+    if (!runner.traffic_ready()) return defer("after_journal", {"traffic_unavailable"});
+    if (request.has_replace_tail()) return true;
+    const auto check = check_extension(job);
+    return check.ready() || defer("after_journal", check);
 }
 
 asio::awaitable<void> MissionRunner::BaseDispatch::send() {
     auto* command = current();
-    if (!command) co_return;
+    if (!command) {
+        defer("after_journal", {"command_changed"});
+        co_return;
+    }
     const auto& job = *runner.missions_.find(id);
     if (!recheck(*command, job)) co_return;
 
@@ -213,15 +247,21 @@ asio::awaitable<void> MissionRunner::BaseDispatch::send() {
     grpc::Status sent;
     if (scoped) {
         const auto permit = runner.assess_motion(id, job.robot_id, false, &request);
-        if (!permit.route.granted || !runner.traffic_availability_->robot_epoch()) co_return;
+        if (!permit.route.granted || !runner.traffic_availability_->robot_epoch()) {
+            defer("recovery", {permit.route.granted ? "robot_epoch" : "motion_denied",
+                               {}, permit.route.blocking_robot, permit.route.reason});
+            co_return;
+        }
         dpv1::RecoveryExtendRequest envelope;
         fill_scope(*envelope.mutable_scope(), permit, job.robot_id, attempt,
                    runner.traffic_availability_->robot_epoch());
         *envelope.mutable_command() = request;
+        command->dispatch_trace.rpc_started();
         if (timing) timing->rpc_started = GrantClock::now();
         sent = co_await runner.services_.call<&Dispatch::PrepareAsyncExtendMissionDuringRecovery>(
             *runner.services_.dispatch, envelope, response);
     } else {
+        command->dispatch_trace.rpc_started();
         if (timing) timing->rpc_started = GrantClock::now();
         sent = co_await runner.services_.call<&Dispatch::PrepareAsyncExtendMission>(
             *runner.services_.dispatch, request, response);
@@ -296,7 +336,12 @@ asio::awaitable<void> MissionRunner::send_extension(const std::string& id) {
         dpv1::GetMissionResponse got;
         const auto checked = co_await services_.call<&Dispatch::PrepareAsyncGetMission>(
             *services_.dispatch, get, got);
-        if (stopped_ || !checked.ok() || !delivery.check_status(got.status())) co_return;
+        if (stopped_) co_return;
+        if (!checked.ok()) {
+            delivery.defer("status", {"get_mission", {}, {}, std::to_string(static_cast<int>(checked.error_code()))});
+            co_return;
+        }
+        if (!delivery.check_status(got.status())) co_return;
     }
     if (!delivery.stage()) co_return;
     const bool scoped = base_manager_.pending(id)->requires_scope();

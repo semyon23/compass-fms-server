@@ -1,0 +1,70 @@
+{
+  "tails": {
+    "amr-01": [10,20,53,21,3,9,4,28,5,18,37],
+    "amr-02": [4,9,3,22,23,59,58,12,41],
+    "amr-03": [27,24,50,25,4,28,5,18,37],
+    "amr-04": [2,1,54,34,0,42],
+    "amr-05": [18,5,28,4,9,3,21,53,20,10,43],
+    "amr-06": []
+  },
+  "members": [
+    {
+      "robot": "amr-02",
+      "nodes": [14,4,25,50,24,27,60,59,58,12,41],
+      "rank": 1,
+      "ready": true,
+      "wait_ms": 11686,
+      "shared": 30
+    },
+    {
+      "robot": "amr-03",
+      "nodes": [39,27,24,50,25,4,28,5,18,37],
+      "rank": 1,
+      "ready": false,
+      "wait_ms": 0,
+      "shared": 254
+    },
+    {
+      "robot": "amr-05",
+      "nodes": [49,18,5,28,4,9,3,21,53,20,10,43],
+      "rank": 1,
+      "ready": false,
+      "wait_ms": 0,
+      "shared": 2046
+    },
+    {
+      "robot": "amr-01",
+      "nodes": [64,10,20,53,21,3,9,4,28,5,18,37],
+      "rank": 1,
+      "ready": false,
+      "wait_ms": 3388,
+      "shared": 1022
+    },
+    {
+      "robot": "amr-06",
+      "nodes": [43,10,20,53,21,3,33,2,32,11,17,46],
+      "rank": 1,
+      "ready": false,
+      "wait_ms": 0,
+      "shared": 31
+    }
+  ],
+  "start": [
+    {
+      "pass": 930,
+      "at_ms": 1798319514836,
+      "early": true,
+      "move": {"attempt":1,"base_request":false,"confirmed":0,"index":0,"node":"n061","rejected":false,"released":1,"revision":0,"step":"s0","waiting":false},
+      "update": 4,
+      "occupant": {"has_mission":true,"map":"map-sh47ao","node":"n061","pose":{"order":"wsl-v10-following20f5b2-A-20261227-000941-6-s1","sequence":18,"x":47.34139811855951,"y":-20.94715392770973},"radius":0.55,"robot":"amr-03","stationary":true}
+    },
+    {
+      "pass": 931,
+      "at_ms": 1798319514852,
+      "early": true,
+      "move": {"attempt":1,"base_request":false,"confirmed":0,"index":0,"node":"n061","rejected":false,"released":1,"revision":0,"step":"s0","waiting":true},
+      "update": 0,
+      "occupant": {"has_mission":true,"map":"map-sh47ao","node":"n061","pose":{"order":"wsl-v10-following20f5b2-A-20261227-000941-10-s0","sequence":0,"x":47.34139811855951,"y":-20.94715392770973},"radius":0.55,"robot":"amr-03","stationary":false}
+    }
+  ]
+}

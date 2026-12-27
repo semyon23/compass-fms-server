@@ -13,6 +13,7 @@ struct MissionRunner::PassageQueue {
         std::uint32_t after_stop;
         traffic::GrantDecision decision;
         std::optional<traffic::MoveRevision> review;
+        std::size_t grants_when_checked;
 
         traffic::grant_queue::Follower bid() const;
     };

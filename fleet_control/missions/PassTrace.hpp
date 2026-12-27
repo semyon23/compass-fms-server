@@ -35,6 +35,7 @@ public:
     void update(const fms::dispatch::v1::MissionStatusUpdate&, std::string_view instance,
                 Time received = std::chrono::steady_clock::now()) noexcept;
     std::uint64_t id() const noexcept { return pass_; }
+    bool enabled() const noexcept { return static_cast<bool>(write_); }
     bool selected(const std::string& mission) const { return write_ && missions_.contains(mission); }
     void disable() noexcept { write_ = {}; timing_ = {}; }
 

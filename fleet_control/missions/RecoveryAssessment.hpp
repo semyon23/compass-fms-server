@@ -21,6 +21,10 @@ bool matches_order(const fms::v1::RobotStatus& status, const std::string& missio
 bool matches_idle_exit(const fms::v1::RobotStatus& status, const Graph& graph,
                        const traffic::ProtectedRoute& base, const traffic::DetourReview& review);
 
+// Пауза не отменяет занятую base. Для выдачи движения используем matches_move.
+bool matches_reservation(const fms::v1::RobotStatus& status, const std::string& mission,
+                         std::size_t step, const fms::v1::MoveProgress& progress);
+
 // Compare a first-attempt MoveStep with an accepted state from live_status().
 bool matches_move(const fms::v1::RobotStatus& status, const std::string& mission,
                   std::size_t step, const fms::v1::MoveProgress& progress);

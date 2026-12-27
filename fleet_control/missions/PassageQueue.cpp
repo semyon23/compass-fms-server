@@ -1,4 +1,5 @@
 #include "missions/PassageQueue.hpp"
+#include "missions/grants/ProposalReview.hpp"
 
 #include "fleet/Availability.hpp"
 #include "traffic/RollingRenewal.hpp"
@@ -31,6 +32,7 @@ bool MissionRunner::TurnPass::follow_stop(const GrantCandidate& candidate, const
 void MissionRunner::PassageQueue::run(std::span<FollowingGrant> following) {
     // Порядок выбираем один раз. После каждой выдачи проверяем оставшиеся заявки.
     const auto order = ranking.choose();
+    ProposalReview::queue(ranking, order, following);
     index_intents();
     queue::serve(order, following.size(),
         [&] { return ranking.reservations.full(); },

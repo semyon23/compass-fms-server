@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "missions/ExtensionCommand.hpp"
+#include "missions/DispatchCheck.hpp"
 #include "missions/ExtensionSchedule.hpp"
 
 namespace {
@@ -113,6 +114,53 @@ TEST_CASE("Grant timing separates route checks, queue, journal and dispatch", "[
     CHECK(times.ready_to_end_us == 1490);
     CHECK(times.observed_block_us == 400);
     CHECK(times.last_denial_to_ready_us == 200);
+}
+
+TEST_CASE("Dispatch diagnostics identify only a unique passage claimant", "[grant-check]") {
+    using namespace traffic;
+    TrafficPassages claims;
+    const auto issue = [&] { return DispatchCheck::passage("tail_stop", claims, "map", "P", "self"); };
+    CHECK(DispatchCheck{}.ready());
+    claims.add("map", "P", "self", TrafficPassages::Part::Retained);
+    CHECK(issue().owner.empty());
+    claims.add("map", "P", "peer", TrafficPassages::Part::UnreleasedTail);
+    CHECK_FALSE(issue().ready());
+    CHECK(issue().resource == "P");
+    CHECK(issue().owner == "peer");
+    claims.add("map", "P", "another", TrafficPassages::Part::Retained);
+    CHECK(issue().owner.empty());
+
+    TrafficPassages two;
+    two.add("map", "P", "first", TrafficPassages::Part::Retained);
+    two.add("map", "P", "second", TrafficPassages::Part::Retained);
+    CHECK(DispatchCheck::passage("tail_stop", two, "map", "P", "self").owner.empty());
+}
+
+TEST_CASE("Repeated dispatch checks keep the command and its original attempt count", "[grant-check]") {
+    using namespace traffic;
+    const auto sent = request();
+    ExtensionCommand command(sent, progress(), GrantTiming{});
+    DispatchCheck issue{"exit", "P", "peer"};
+    auto& trace = command.dispatch_trace;
+    for (unsigned attempt = 1; attempt <= 10; ++attempt) {
+        const auto timing = command.begin_timing(GrantTime{});
+        REQUIRE(timing);
+        CHECK(timing->command.attempts == attempt);
+        CHECK(trace.observe("before_journal", issue) == (attempt == 1));
+    }
+    CHECK(trace.observe("after_journal", issue));
+    issue.owner = "other";
+    CHECK(trace.observe("after_journal", issue));
+    issue.resource = "Q";
+    CHECK(trace.observe("after_journal", issue));
+    CHECK_FALSE(trace.observe("after_journal", issue));
+    trace.rpc_started();
+    CHECK(trace.observe("after_journal", issue));
+    CHECK(command.state() == ExtensionCommand::State::DispatchPending);
+    CHECK(command.request().SerializeAsString() == sent.SerializeAsString());
+    const auto last = command.begin_timing(GrantTime{});
+    REQUIRE(last);
+    CHECK(last->command.attempts == 11);
 }
 
 TEST_CASE("Grant timing drops denial observations on changes of position or attempt", "[grant-timing]") {

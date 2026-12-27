@@ -31,6 +31,7 @@
 #include "traffic/JunctionApproach.hpp"
 #include "traffic/WaitContinuity.hpp"
 #include "traffic/JointPassage.hpp"
+#include "traffic/admission/ProposalCheck.hpp"
 #include "traffic/LinkedPassages.hpp"
 #include "traffic/JointBase.hpp"
 #include "traffic/MergeApproach.hpp"
@@ -3362,6 +3363,23 @@ TEST_CASE("A joint exit gets one cycle and no stale permission", "[joint-passage
     CHECK(seen.defer_once({"a/1/s1", 8, 0}));
 }
 
+// Архивный формат передаёт резервы списком. Восстанавливаем тот же снимок для двух проверок.
+static std::optional<JointPassage> replay_joint_passage(
+    const Graph& graph, routing::Router& router, const GrantWindow& window,
+    std::span<const TrafficOccupant> fleet, std::span<const ProtectedRoute> held,
+    const TrafficPassages& claims, const ProtectedRoute& far, const routing::Route& path,
+    std::size_t count, const ProtectedRoute& near, std::span<const std::string> planned) {
+    std::map<std::string, ProtectedRoute> bases;
+    for (const auto& base : held) REQUIRE(bases.emplace(base.robot, base).second);
+    const ProposalCheck check{graph, router, fleet, bases, {1, 0}};
+    return joint_passage(graph, router, window, claims, far, path, count, near, planned,
+        [&](auto routes) {
+            std::vector<BaseProposal> offers;
+            for (const auto& route : routes) offers.push_back({route, check.version});
+            return !check.inspect(offers, {}, {});
+        });
+}
+
 TEST_CASE("A side exit lets the other robot approach without locking the junction",
           "[joint-passage][decision-replay]") {
     const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/v10_joint_passage.json";
@@ -3394,11 +3412,11 @@ TEST_CASE("A side exit lets the other robot approach without locking the junctio
                 i < robot.nodes.size() ? TrafficPassages::Part::Retained : TrafficPassages::Part::UnreleasedTail);
     }
     const auto choose = [&] {
-        return joint_passage(g, router, planner.grant_window, people, held, claims, far, path, 5, near, edges);
+        return replay_joint_passage(g, router, planner.grant_window, people, held, claims, far, path, 5, near, edges);
     };
     // Проверяем возможность выезда ещё до подтверждения. Это только расчёт.
     const auto first = f.at("before").at("occupants").get<std::vector<TrafficOccupant>>();
-    REQUIRE(joint_passage(g, router, planner.grant_window, first, original, claims, far, path, 5, near, edges));
+    REQUIRE(replay_joint_passage(g, router, planner.grant_window, first, original, claims, far, path, 5, near, edges));
     // После длинной выдачи менять её уже поздно.
     CHECK_FALSE(choose());
     base(held, far.robot) = far; // До команды №7. №12 сохранила n049.
@@ -3472,7 +3490,7 @@ TEST_CASE("Joint passage depends on travel time and connectivity, not IDs", "[jo
     const std::vector<std::string> planned{"IX", "XB", "BY", "YT"};
     const auto solve = [&] {
         routing::Router router(g, 1);
-        return joint_passage(g, router, GrantWindow(g, 1), people, held, {}, far, main, 4, near, planned);
+        return replay_joint_passage(g, router, GrantWindow(g, 1), people, held, {}, far, main, 4, near, planned);
     };
     REQUIRE(solve());
     std::ranges::reverse(held);
@@ -12087,7 +12105,7 @@ TEST_CASE("A single opponent can leave a long detour without taking another appr
     REQUIRE_FALSE(claims.can_wait(g.map_id, "n023", far.robot, near.robot));
     REQUIRE_FALSE(claims.can_wait(g.map_id, "n005", far.robot, near.robot));
     const auto choose = [&] {
-        return joint_passage(g, router, window, people, held, claims, far, route, grant, near, planned);
+        return replay_joint_passage(g, router, window, people, held, claims, far, route, grant, near, planned);
     };
     const auto pair = choose();
     REQUIRE(pair);
@@ -12242,7 +12260,7 @@ TEST_CASE("A pending joint approach keeps the intersection clear for one decisio
     claims.add_active_step(g.map_id, wanted.robot, crossing, {0, moving.reached, moving.nodes.size(), true});
     claims.add_active_step(g.map_id, near.robot, initial, {0, near.reached, near.nodes.size(), true});
     REQUIRE_FALSE(claims.can_wait(g.map_id, "B", far.robot));
-    const auto pair = joint_passage(g, router, GrantWindow(g, speed), people, before, claims,
+    const auto pair = replay_joint_passage(g, router, GrantWindow(g, speed), people, before, claims,
         far, path, first.at("window_edges").get<std::size_t>(), near, planned);
     REQUIRE(pair);
     REQUIRE(pair->approach == 2);

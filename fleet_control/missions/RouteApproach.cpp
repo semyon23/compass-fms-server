@@ -23,14 +23,20 @@ void MissionRunner::GrantRoute::check_previous_approach() {
             path.nodes.back() == job.wanted.nodes.back() &&
             (!allowed.detour || path.seconds <= allowed.detour->seconds) &&
             runner.traffic_gate_.detour_approach_clear(*job.graph, pass.snapshot.occupants(), pass.reservations.held(), job.current, path, count, job.can_wait)) {
-            allowed = {.granted = true, .released_nodes = job.old_size + count, .detour = std::move(path)};
-            detour_group = runner.choose_group(first_grant, &allowed);
-            pass.capture.observe([&](json& f) {
-                f["joint_approach"] = {{"nodes", allowed.detour->nodes}, {"edges", allowed.detour->edges},
-                                       {"released", count}};
-            });
+            propose_approach(std::move(hint.approach));
         }
     }
+}
+
+void MissionRunner::GrantRoute::propose_approach(routing::Approach approach) {
+    // Одинаковая проверка окна и очереди для сохранённого и пересчитанного пути.
+    allowed = {.granted = true, .released_nodes = job.old_size + approach.released_edges,
+               .detour = std::move(approach.route)};
+    detour_group = runner.choose_group(first_grant, &allowed);
+    pass.capture.observe([&](json& f) {
+        f["joint_approach"] = {{"nodes", allowed.detour->nodes}, {"edges", allowed.detour->edges},
+                               {"released", approach.released_edges}};
+    });
 }
 
 void MissionRunner::GrantRoute::check_service_turn() {
@@ -182,7 +188,7 @@ void MissionRunner::GrantRoute::enqueue_follower() {
                     job.planning_started, job.candidate.rank.wait_ms, job.candidate.step_attempt,
                     job.plan.grant_block.sample());
                 pass.following.push_back({&job.candidate, std::move(approach), job.old_size - 1,
-                                     job.wanted.nodes[released], decision, checked});
+                                     job.wanted.nodes[released], decision, checked, pass.reservations.count()});
                 pass.capture.observe([&](json& f) {
                     f["following"] = {{"stop", job.graph->nodes[job.wanted.nodes[released - 1]].id},
                                       {"leader", allowed.blocking_robot}};

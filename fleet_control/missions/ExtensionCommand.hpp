@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "fleet_dispatch.pb.h"
+#include "missions/DispatchCheck.hpp"
 #include "traffic/GrantTiming.hpp"
 #include "traffic/MergeApproach.hpp"
 
@@ -35,6 +36,10 @@ public:
 
     const fms::dispatch::v1::ExtendMissionRequest& request() const;
     State state() const;
+    std::optional<traffic::GrantTime> queued_at() const noexcept {
+        if (!timing_) return std::nullopt;
+        return timing_->queued;
+    }
     bool requires_scope() const { return scoped_; }
     void require_scope() { scoped_ = true; }
     std::optional<traffic::GrantAttempt> begin_timing(traffic::GrantTime picked) noexcept {
@@ -46,6 +51,7 @@ public:
     // Ключи въездов, для которых эта выдача сохранила выезд.
     // Не храним ссылки на снимок планировщика через co_await.
     std::vector<std::string> protected_arrivals;
+    traffic::DispatchTrace dispatch_trace;
     const std::string& reason() const;
     void block(std::string reason);
     void observe(const fms::v1::MoveProgress& progress);
