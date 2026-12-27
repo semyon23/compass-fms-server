@@ -1,6 +1,6 @@
 #include "unit_tests/FollowingScene.hpp"
-#include "missions/FollowingRelease.hpp"
-#include "missions/FollowingReview.hpp"
+#include "missions/following/FollowingRelease.hpp"
+#include "missions/following/FollowingReview.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "traffic/GroupPassage.hpp"
 

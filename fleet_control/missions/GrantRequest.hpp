@@ -1,7 +1,7 @@
 #pragma once
 
 #include "missions/TrafficRound.hpp"
-#include "missions/FollowingQueue.hpp"
+#include "missions/following/FollowingQueue.hpp"
 
 // Входные данные одного робота. current остаётся прежней до выдачи.
 // wanted можно менять только после последнего разрешённого узла.

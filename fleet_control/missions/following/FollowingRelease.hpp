@@ -1,6 +1,6 @@
 #pragma once
 
-#include "missions/FollowingQueue.hpp"
+#include "missions/following/FollowingQueue.hpp"
 #include "traffic/RouteContinuation.hpp"
 
 namespace traffic {

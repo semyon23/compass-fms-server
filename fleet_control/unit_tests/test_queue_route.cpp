@@ -1,4 +1,4 @@
-#include "missions/FollowingReview.hpp"
+#include "missions/following/FollowingReview.hpp"
 #include "missions/QueueWait.hpp"
 #include "unit_tests/QueueScene.hpp"
 

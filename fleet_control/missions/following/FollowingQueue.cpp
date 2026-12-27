@@ -1,4 +1,4 @@
-#include "missions/FollowingQueue.hpp"
+#include "missions/following/FollowingQueue.hpp"
 #include "missions/ExtensionCommand.hpp"
 #include "missions/MoveObservation.hpp"
 #include "missions/RecoveryAssessment.hpp"

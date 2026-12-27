@@ -87,13 +87,13 @@ add_executable(fleet_control fc_main.cpp
         missions/PassTrace.cpp
         missions/TrafficChanges.cpp
         missions/BaseTracking.cpp
-        missions/FollowingQueue.cpp
-        missions/FollowingReview.cpp
+        missions/following/FollowingQueue.cpp
+        missions/following/FollowingReview.cpp
         missions/QueueWait.cpp
         missions/QueueArrival.cpp
-        missions/RouteRequest.cpp
-        missions/FollowingOrder.cpp
-        missions/FollowingRelease.cpp
+        missions/following/RouteRequest.cpp
+        missions/following/FollowingOrder.cpp
+        missions/following/FollowingRelease.cpp
         missions/MoveObservation.cpp
         traffic/FixedRouteGate.cpp
         traffic/TrafficSnapshot.cpp
@@ -246,13 +246,13 @@ if(FMS_BUILD_TESTS)
             missions/PassTrace.cpp
             missions/TrafficChanges.cpp
             missions/BaseTracking.cpp
-            missions/FollowingQueue.cpp
-            missions/FollowingReview.cpp
+            missions/following/FollowingQueue.cpp
+            missions/following/FollowingReview.cpp
             missions/QueueWait.cpp
             missions/QueueArrival.cpp
-            missions/RouteRequest.cpp
-            missions/FollowingOrder.cpp
-            missions/FollowingRelease.cpp
+            missions/following/RouteRequest.cpp
+            missions/following/FollowingOrder.cpp
+            missions/following/FollowingRelease.cpp
             missions/MoveObservation.cpp
             traffic/FixedRouteGate.cpp
             traffic/TrafficSnapshot.cpp

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "missions/FollowingQueue.hpp"
+#include "missions/following/FollowingQueue.hpp"
 
 namespace traffic {
 struct ReadyPassage;

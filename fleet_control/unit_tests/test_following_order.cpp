@@ -1,4 +1,4 @@
-#include "missions/FollowingOrder.hpp"
+#include "missions/following/FollowingOrder.hpp"
 #include "missions/PassageOrder.hpp"
 #include "traffic/GroupPassage.hpp"
 #include "traffic/TrafficPassages.hpp"

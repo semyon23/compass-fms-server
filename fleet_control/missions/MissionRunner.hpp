@@ -45,7 +45,7 @@
 #include "traffic/JointPassage.hpp"
 #include "traffic/JointBase.hpp"
 #include "traffic/RouteReview.hpp"
-#include "missions/FollowingReview.hpp"
+#include "missions/following/FollowingReview.hpp"
 #include "missions/QueueWait.hpp"
 #include "missions/MoveObservation.hpp"
 #include "missions/YieldPlanner.hpp"

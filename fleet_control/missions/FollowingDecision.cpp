@@ -1,6 +1,6 @@
 #include "missions/GrantRoute.hpp"
-#include "missions/FollowingOrder.hpp"
-#include "missions/FollowingRelease.hpp"
+#include "missions/following/FollowingOrder.hpp"
+#include "missions/following/FollowingRelease.hpp"
 
 namespace {
 using Review = traffic::FollowingReview;

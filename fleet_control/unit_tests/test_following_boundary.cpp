@@ -1,4 +1,4 @@
-#include "missions/FollowingReview.hpp"
+#include "missions/following/FollowingReview.hpp"
 #include "traffic/GroupDetour.hpp"
 #include "unit_tests/FollowingScene.hpp"
 

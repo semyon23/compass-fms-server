@@ -1,6 +1,6 @@
 #pragma once
 
-#include "missions/FollowingQueue.hpp"
+#include "missions/following/FollowingQueue.hpp"
 #include "unit_tests/ReplayScene.hpp"
 #include "fms_types.pb.h"
 
