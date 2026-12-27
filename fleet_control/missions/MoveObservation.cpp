@@ -45,16 +45,20 @@ std::optional<Renewal> MoveObservation::renewal(const TimedDetourPlanner& planne
     return Renewal{*time, !requested};
 }
 
-bool at_last_edge_end(const Graph& graph, const ProtectedRoute& base, const fms::v1::RobotStatus& state) {
+bool near_base_end(const Graph& graph, const ProtectedRoute& base, const fms::v1::RobotStatus& state) {
     if (!state.has_pose() || state.pose().map_id() != graph.map_id || base.nodes.size() < 2 ||
-        base.reached != base.nodes.size() - 2 || base.nodes.back() >= graph.nodes.size() ||
-        base.nodes[base.reached] >= graph.nodes.size()) return false;
-    const auto& from = graph.nodes[base.nodes[base.reached]];
+        base.nodes.back() >= graph.nodes.size() || base.nodes[base.nodes.size() - 2] >= graph.nodes.size())
+        return false;
+    const auto& from = graph.nodes[base.nodes[base.nodes.size() - 2]];
     const auto& end = graph.nodes[base.nodes.back()];
     const auto& pose = state.pose();
     const auto distance = std::hypot(pose.x() - end.x, pose.y() - end.y);
     // Поза уточняет причину остановки. До нового lastNodeId ребро защищено.
     return distance <= kOnNodeTolerance && distance < std::hypot(pose.x() - from.x, pose.y() - from.y);
+}
+
+bool at_last_edge_end(const Graph& graph, const ProtectedRoute& base, const fms::v1::RobotStatus& state) {
+    return base.nodes.size() >= 2 && base.reached == base.nodes.size() - 2 && near_base_end(graph, base, state);
 }
 
 DetourObservation MoveObservation::motion(const TrafficForecast& forecast, Time max_age_ms) const {

@@ -20,7 +20,7 @@ struct RouteRequest {
         std::uint32_t in_edge, out_edge;
         bool operator==(const Passage&) const = default;
     };
-    enum class Reason { None, Release, Crossing, CrossingSync };
+    enum class Reason { None, Release, Crossing, CrossingSync, BoundarySync };
     struct Check {
         Reason reason = Reason::None;
         Time clearance_ms{}; // Оценка для сравнения. Она не снимает резерв.

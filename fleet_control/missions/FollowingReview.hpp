@@ -13,6 +13,7 @@ public:
     enum class Action {
         NotApplicable, // Нет основания для попутного движения.
         OutOfSync,     // Данные разошлись. Основания начать сверку нет.
+        Unconfirmed,   // Срок вышел, но сообщения о выезде всё ещё расходятся.
         Expired,       // Исходный срок ожидания или сверки истёк.
         Detour,        // Объезд прошёл сравнение с альтернативой.
         Wait, Approach, Sync
@@ -75,6 +76,10 @@ public:
     [[nodiscard]] std::optional<Tick> group_deadline(const Input&, const ProtectedRoute& leader) const;
 
 private:
+    struct PendingExit {
+        std::string robot, key;
+        std::uint32_t edge;
+    };
     // Держим только срок и идентификаторы. Разрешение проезда сюда не попадает.
     struct Limit {
         std::string key;
@@ -88,8 +93,12 @@ private:
         std::string moving_node;
         std::optional<RouteRequest::Passage> crossing;
         std::size_t released{}; // Размер подтверждённой base ведущего.
+        std::optional<PendingExit> pending_exit;
     };
     std::optional<Limit> limit_;
+    bool missing_boundary_state(const Input& in);
+    Tick sync_deadline(Tick now);
+    Choice boundary_choice(const Input& in, Choice costs);
     Choice timed_choice(const Input& in, Choice costs, bool following, std::size_t approach);
     void remember_leader(const Input& in, bool following);
     bool handover(const Input& in) const;

@@ -34,6 +34,7 @@ struct FollowingQueue {
         bool arriving{}; // Остановка у конца последнего ребра. Узел ещё не подтверждён.
         bool final_update{}; // Итоговый State получен, последнее ребро ещё в резерве.
         bool extending{}; // Сверяем продление. revision ещё относится к прежней base.
+        bool boundary_update{}; // State и прогресс по разные стороны последнего ребра base.
     };
 
     const Graph& graph;

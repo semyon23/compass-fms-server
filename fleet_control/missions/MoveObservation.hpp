@@ -21,6 +21,7 @@ struct Renewal {
 };
 
 // Положение уточняет причину остановки. Оно не подтверждает освобождение ребра.
+[[nodiscard]] bool near_base_end(const Graph&, const ProtectedRoute&, const fms::v1::RobotStatus&);
 [[nodiscard]] bool at_last_edge_end(const Graph&, const ProtectedRoute&, const fms::v1::RobotStatus&);
 
 // Один согласованный State для текущего шага. Ссылки живут только до конца расчёта.

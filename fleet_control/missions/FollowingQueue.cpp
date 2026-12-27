@@ -135,41 +135,51 @@ bool follows(const ProtectedRoute& path, std::size_t next, const ProtectedRoute&
     return base.reached + 1 == route.nodes.size() || route.nodes[base.reached + 1] != path.nodes[next - 1];
 }
 
-// Разрешаем короткую сверку только на общем участке. Ни один из двух
-// индексов по отдельности не доказывает, что робот уже освободил ребро.
-bool adjacent_update(const FollowingQueue& queue, const TrafficOccupant& owner,
-                     const FollowingQueue::Peer& peer, const ProtectedRoute& base,
-                     const ProtectedRoute& path, std::size_t next) {
-    if (!peer.step || !owner.pose || !owner.has_mission || base.map != path.map ||
-        base.version != path.version || base.nodes.size() != base.edges.size() + 1) return false;
-    const auto& s = *peer.robot;
-    const auto& move = peer.step->move;
-    if (!s.localized() || s.pose().map_id() != path.map ||
-        owner.map != path.map || owner.node != s.last_node_id() ||
-        owner.pose->order != s.observed_order().order_id() ||
-        owner.pose->sequence != s.observed_order().node_sequence() || owner.pose->sequence % 2 ||
-        !peer.step->same_order(s, queue.instance, queue.now_ms) || move.waiting_for_release() ||
-        move.released_nodes() != base.nodes.size() || move.last_node_index() != base.reached)
-        return false;
-    const std::size_t index = owner.pose->sequence / 2;
-    // У конца base State с новым узлом может прийти первым. Разрешена
-    // только сверка. Остановку на промежуточном ребре так не трактуем.
-    if (!s.driving() && (index != base.reached + 1 || index != base.edges.size() ||
-                        !stopped_on_node(s, queue.graph, owner.node))) return false;
-    const auto [low, high] = std::minmax(index, base.reached);
-    if (high >= base.nodes.size() || high != low + 1 ||
-        queue.graph.find_node(owner.node) != base.nodes[index] ||
-        queue.graph.find_node(move.last_node_id()) != base.nodes[base.reached]) return false;
-
-    // Габарит может закрыть и предыдущее ребро. До места расхождения
-    // проверяем непрерывную последовательность, включая направление.
+// Габарит может закрыть и предыдущее ребро. До места расхождения
+// проверяем непрерывную последовательность, включая направление.
+bool shared_approach(const ProtectedRoute& path, std::size_t next,
+                     const ProtectedRoute& base, std::size_t low) {
     for (auto i = next; i <= next + low && i < path.nodes.size(); ++i) {
         const auto start = low - (i - next);
         if (base.nodes[start] == path.nodes[next] && i < path.edges.size() &&
             std::equal(base.edges.begin() + start, base.edges.begin() + low + 1, path.edges.begin() + next))
             return true;
     }
-    return base.nodes[high] == path.nodes[next] && base.edges[low] == path.edges[next - 1];
+    return base.nodes[low + 1] == path.nodes[next] && base.edges[low] == path.edges[next - 1];
+}
+
+// Ни один из двух индексов по отдельности не подтверждает освобождение.
+void inspect_updates(const FollowingQueue& queue, const TrafficOccupant& owner,
+                     const FollowingQueue::Peer& peer, const ProtectedRoute& base,
+                     const ProtectedRoute& path, std::size_t next, FollowingQueue::Link& link) {
+    if (!peer.step || !owner.pose || !owner.has_mission || base.map != path.map ||
+        base.version != path.version || base.nodes.size() != base.edges.size() + 1) return;
+    const auto& s = *peer.robot;
+    const auto& move = peer.step->move;
+    if (!s.localized() || s.pose().map_id() != path.map ||
+        owner.map != path.map || owner.node != s.last_node_id() ||
+        owner.pose->order != s.observed_order().order_id() ||
+        owner.pose->sequence != s.observed_order().node_sequence() || owner.pose->sequence % 2 ||
+        !peer.step->same_order(s, queue.instance, queue.now_ms) ||
+        move.released_nodes() != base.nodes.size() || move.last_node_index() != base.reached) return;
+    const std::size_t index = owner.pose->sequence / 2;
+    const auto [low, high] = std::minmax(index, base.reached);
+    if (high >= base.nodes.size() || high != low + 1 ||
+        queue.graph.find_node(owner.node) != base.nodes[index] ||
+        queue.graph.find_node(move.last_node_id()) != base.nodes[base.reached]) return;
+
+    // У границы сообщения могут прийти в любом порядке. Поза уточняет
+    // место остановки, но сама по себе не подтверждает освобождение.
+    if (!s.driving() && high == base.edges.size() && move.total_nodes() > move.released_nodes() &&
+        peer.step->attempt == 1 && !owner.stationary && move.waiting_for_release() == (base.reached == high) &&
+        near_base_end(queue.graph, base, s)) {
+        link.boundary_update = true;
+        link.revision = move.confirmed_revision();
+    }
+    // Для обычной попутной сверки нужен ещё и общий подход.
+    if (move.waiting_for_release() || (!s.driving() && (index != high || index != base.edges.size() ||
+        !stopped_on_node(s, queue.graph, owner.node)))) return;
+    link.adjacent_update = shared_approach(path, next, base, low);
 }
 
 // Итоговый State не является активным заказом. Проверяем его отдельно,
@@ -226,6 +236,7 @@ void to_json(nlohmann::json& out, const FollowingQueue::Link& link) {
            {"arriving", link.arriving}};
     if (link.final_update) out["final_update"] = true;
     if (link.extending) out["extending"] = true;
+    if (link.boundary_update) out["boundary_update"] = true;
 }
 
 std::vector<FollowingQueue::Link> FollowingQueue::inspect(const ProtectedRoute& wanted) const {
@@ -256,7 +267,7 @@ std::vector<FollowingQueue::Link> FollowingQueue::inspect(const ProtectedRoute& 
         link.state = classify(*this, *owner, base, peer, link);
         if (base) link.key = base->key;
         if (base && link.state == State::OutOfSync) {
-            link.adjacent_update = adjacent_update(*this, *owner, peer, *base, path, next);
+            inspect_updates(*this, *owner, peer, *base, path, next, link);
             link.final_update = final_update(*this, *owner, peer, *base);
             if (link.final_update) link.revision = peer.step->move.confirmed_revision();
         }

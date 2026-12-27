@@ -10,11 +10,24 @@ std::string_view decision_name(Action action) {
     switch (action) {
         case Action::NotApplicable: return "not_applicable";
         case Action::OutOfSync:     return "out_of_sync";
+        case Action::Unconfirmed:   return "unconfirmed";
         case Action::Expired:       return "expired";
         case Action::Detour:        return "detour";
         case Action::Wait:          return "wait";
         case Action::Sync:          return "sync";
         case Action::Approach:      return "approach";
+    }
+    return "unknown";
+}
+
+std::string_view request_name(traffic::RouteRequest::Reason reason) {
+    using enum traffic::RouteRequest::Reason;
+    switch (reason) {
+        case BoundarySync: return "boundary_sync";
+        case Release:      return "release";
+        case CrossingSync: return "crossing_sync";
+        case Crossing:     return "crossing";
+        case None:         return "none";
     }
     return "unknown";
 }
@@ -201,7 +214,7 @@ traffic::RouteRequest::Check MissionRunner::GrantRoute::before_turn(
     const auto& path = job.wanted;
     const auto& via = *allowed.detour;
     if (!path.reached || via.nodes.size() < 2 || via.nodes[1] != path.nodes[path.reached - 1] ||
-        (!link.final_update && !link.extending &&
+        (!link.final_update && !link.extending && !link.boundary_update &&
          link.direction != traffic::FollowingQueue::Direction::Other)) return {};
 
     const auto& held = pass.reservations.held();
@@ -214,8 +227,7 @@ traffic::RouteRequest::Check MissionRunner::GrantRoute::before_turn(
     if (request.reason != traffic::RouteRequest::Reason::None) {
         pass.capture.observe([&](nlohmann::json& f) {
             auto& row = f["route_request"];
-            row["reason"] = link.final_update ? "release" :
-                request.reason == traffic::RouteRequest::Reason::CrossingSync ? "crossing_sync" : "crossing";
+            row["reason"] = request_name(request.reason);
             row["owner"] = link.key;
             row["clearance_ms"] = request.clearance_ms;
             row["clear_after_exit"] = request.clear_after_exit;
@@ -281,6 +293,11 @@ bool MissionRunner::GrantRoute::apply_following(const Review::Choice& choice, tr
             allowed = std::move(prefix);
             detour_group.reset();
             return false;
+        case Unconfirmed:
+            // Срок истёк. Не ставим просроченный таймер на следующий проход.
+            job.plan.base_wait.note("peer_state_timeout", choice.peer);
+            job.plan.grant_block.denied(traffic::GrantClock::now());
+            return true;
         case Wait:
         case Sync:
             job.plan.base_wait.note(choice.action == Sync ? "peer_state" : "following", choice.peer);

@@ -90,22 +90,26 @@ void replay_request(const RouteRequest& request, const DetourTiming& timing, con
     const auto& head = chain.front();
     const auto& row = frame.at("route_request");
     const bool release = head.value("final_update", false);
+    const bool boundary = head.value("boundary_update", false);
     REQUIRE(row.at("owner") == head.at("key"));
     const bool extending = head.value("extending", false);
     const bool arriving = head.value("arriving", false);
     const bool sync = extending || arriving;
-    REQUIRE(row.at("reason") == (release ? "release" : sync ? "crossing_sync" : "crossing"));
+    const bool unknown = release || extending || boundary;
+    REQUIRE(row.at("reason") == (boundary ? "boundary_sync" :
+        release ? "release" : sync ? "crossing_sync" : "crossing"));
     const bool pending = extending && head.at("state") == "pending";
-    REQUIRE(head.at("state") == (pending ? "pending" : release || extending ? "out_of_sync" :
+    REQUIRE(head.at("state") == (pending ? "pending" : unknown ? "out_of_sync" :
                                  arriving ? "stopped" : "moving"));
-    REQUIRE(head.at("direction") == (release || extending ? "unknown" : "other"));
+    REQUIRE(head.at("direction") == (unknown ? "unknown" : "other"));
     FollowingQueue::Link link{head.at("robot"), head.at("target"),
-        pending ? FollowingQueue::State::Pending : release || extending ? FollowingQueue::State::OutOfSync :
+        pending ? FollowingQueue::State::Pending : unknown ? FollowingQueue::State::OutOfSync :
             arriving ? FollowingQueue::State::Stopped : FollowingQueue::State::Moving,
-        release || extending ? FollowingQueue::Direction::Unknown : FollowingQueue::Direction::Other,
+        unknown ? FollowingQueue::Direction::Unknown : FollowingQueue::Direction::Other,
         head.at("recheck_at"), head.at("occupied"), head.at("progress"), head.at("key"),
         head.at("free_edges"), head.at("revision"), head.at("has_exit")};
     link.final_update = release;
+    link.boundary_update = boundary;
     link.extending = extending;
     link.arriving = arriving;
     std::vector<ReadyPassage> peers;
@@ -114,12 +118,17 @@ void replay_request(const RouteRequest& request, const DetourTiming& timing, con
     REQUIRE(timing.ready_opposing);
     REQUIRE(timing.ready_opposing(std::span(request.path.nodes).subspan(request.path.reached)) == !peers.empty());
     const auto check = request.before_turn(link, timing, peers);
-    REQUIRE(check.reason == (release ? RouteRequest::Reason::Release :
+    REQUIRE(check.reason == (boundary ? RouteRequest::Reason::BoundarySync : release ? RouteRequest::Reason::Release :
                              sync ? RouteRequest::Reason::CrossingSync : RouteRequest::Reason::Crossing));
     REQUIRE(check.clearance_ms == row.at("clearance_ms"));
     REQUIRE(check.clear_after_exit == row.at("clear_after_exit"));
     const auto& result = frame.at("following_choice");
-    REQUIRE(result.at("action") == (release || sync ? "sync" : "wait"));
+    if (boundary) {
+        REQUIRE((result.at("action") == "sync" || result.at("action") == "unconfirmed"));
+        REQUIRE(result.at("left_ms").get<Time>() <= DetourTiming::max_state_review);
+        if (result.at("action") == "sync")
+            REQUIRE(result.at("left_ms").get<Time>() <= frame.at("prior_wait").at("left_ms").get<Time>());
+    } else REQUIRE(result.at("action") == (release || sync ? "sync" : "wait"));
     if (sync) REQUIRE(result.at("left_ms").get<Time>() <= DetourTiming::max_state_review);
     REQUIRE(result.at("advance_edges") == 0);
     if (release) REQUIRE(result.at("left_ms").get<Time>() <= frame.at("prior_wait").at("left_ms").get<Time>());
@@ -129,7 +138,7 @@ void replay_request(const RouteRequest& request, const DetourTiming& timing, con
 // Не интерпретируем их как подтверждённый выигрыш объезда.
 bool following_changes_candidate(const json& row) {
     const auto& action = row.at("action");
-    if (action == "wait" || action == "sync" || action == "approach") return true;
+    if (action == "wait" || action == "sync" || action == "approach" || action == "unconfirmed") return true;
     const bool known = action == "detour" || action == "not_applicable" ||
                        action == "out_of_sync" || action == "expired";
     REQUIRE(known);
@@ -357,7 +366,19 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
         const auto left = row->at("left_ms").get<Time>();
         const bool approach = row->at("action") == "approach";
         const bool before_window = approach && row->contains("detour_edges") && row->at("detour_edges") == 0;
-        if (before_window) REQUIRE(left >= 0);
+        const bool unconfirmed = row->at("action") == "unconfirmed";
+        if (unconfirmed) {
+            REQUIRE(left == 0);
+            REQUIRE(row->at("advance_edges") == 0);
+            if (frame.contains("route_request")) {
+                REQUIRE(frame.at("route_request").at("reason") == "boundary_sync");
+            } else {
+                REQUIRE(chain.size() == 1);
+                REQUIRE(chain.front().at("state") == "unknown");
+                REQUIRE(chain.front().at("free_edges") == 0);
+                REQUIRE(chain.front().at("target") == graph.nodes.at(wanted.nodes.at(old)).id);
+            }
+        } else if (before_window) REQUIRE(left >= 0);
         else REQUIRE(left > 0);
         REQUIRE(left <= DetourTiming::max_exit_wait);
         REQUIRE(left <= via->drive + via->penalty - direct->drive - direct->penalty);
@@ -365,13 +386,13 @@ GateResult replay_inputs(const Graph& graph, routing::Router& router, const Time
         if (request) replay_request({graph, occupants, held, wanted, *actual.detour}, timing, frame);
         if (row->at("action") == "sync") {
             REQUIRE(left <= DetourTiming::max_state_review);
-        } else if (!request) {
+        } else if (!request && !unconfirmed) {
             REQUIRE(chain.front().at("direction") == "same");
             REQUIRE(chain.back().at("state") == "moving");
             REQUIRE(chain.back().at("recheck_at") != "");
         }
         if (!approach) {
-            REQUIRE((row->at("action") == "wait" || row->at("action") == "sync"));
+            REQUIRE((unconfirmed || row->at("action") == "wait" || row->at("action") == "sync"));
             REQUIRE(can_wait(wanted.nodes[old - 1]));
             if (!row->contains("detour_edges")) {
                 REQUIRE_FALSE(frame.contains("window_edges"));
@@ -603,6 +624,48 @@ GateResult replay_frame(const Graph& graph, routing::Router& router, const Timed
                          frame.at("occupants").get<std::vector<TrafficOccupant>>(), compare_history, tick);
 }
 } // namespace
+
+TEST_CASE("A 183: replay keeps the old base during reconciliation and after a missed update",
+          "[following-boundary][decision-replay]") {
+    const auto file = std::filesystem::path(__FILE__).parent_path() / "fixtures/following_boundary.json";
+    auto f = json::parse(std::ifstream(file)).at("183");
+    following_test::Frame scene("", &f);
+    TimedDetourPlanner planner(scene.graph, 1.);
+    routing::Router router(scene.graph, 1.);
+    const auto old = replay_frame(scene.graph, router, planner, f);
+    REQUIRE(old.granted);
+    REQUIRE(old.detour);
+    REQUIRE(f.at("window_edges") == 2);
+    const auto prior = read_detour_wait(f, {});
+    REQUIRE(prior);
+    const DetourTiming timing{planner, [](const auto&) { return DetourObservation{}; }, {}, &*prior};
+    const RouteRequest request{scene.graph, scene.fleet, scene.held, scene.wanted, *old.detour};
+    const auto chain = scene.queue();
+    REQUIRE(chain.size() == 1);
+    const auto check = request.before_turn(chain.front(), timing, {});
+    REQUIRE(check.reason == RouteRequest::Reason::BoundarySync);
+    f.erase("issued_order");
+    f["following_chain"] = chain;
+    f["route_request"] = {{"reason", "boundary_sync"}, {"owner", chain.front().key},
+                          {"clearance_ms", 0}, {"clear_after_exit", false}};
+    FollowingReview review;
+    for (const int ms : {0, 1000}) {
+        const auto now = Clock::time_point{} + std::chrono::milliseconds(ms);
+        const auto result = review.choose({scene.graph, planner.grant_window, scene.wanted, *old.detour,
+            chain, now, prior->until, true, false, 0, true, check});
+        REQUIRE(result.action == (ms ? FollowingReview::Action::Unconfirmed : FollowingReview::Action::Sync));
+        f["prior_wait"]["left_ms"] = 9305 - ms;
+        f["prior_wait"]["continuation_left_ms"] = 29305 - ms;
+        f["following_choice"] = {{"action", ms ? "unconfirmed" : "sync"}, {"peer", result.peer},
+            {"advance_edges", result.edges}, {"detour_edges", f.at("window_edges")},
+            {"direct_ms", result.direct_ms}, {"detour_ms", result.detour_ms},
+            {"left_ms", ms ? 0 : std::chrono::ceil<std::chrono::milliseconds>(result.until - now).count()}};
+        const auto kept = replay_frame(scene.graph, router, planner, f, true, now);
+        CHECK_FALSE(kept.granted);
+        CHECK_FALSE(kept.detour);
+        CHECK(kept.released_nodes == scene.wanted.reached + 1);
+    }
+}
 
 TEST_CASE("B30 compares the old detour with a request without issuing a new base",
           "[route-request][decision-replay]") {

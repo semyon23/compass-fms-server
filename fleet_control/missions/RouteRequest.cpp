@@ -10,15 +10,30 @@ using Link = FollowingQueue::Link;
 using State = FollowingQueue::State;
 using Nodes = std::span<const std::uint32_t>;
 
-// Прибытие не снимает резерв. Сохраняем только ожидание того же шага,
-// того же владельца и того же последнего ребра.
+// Повторное сообщение может сохранить прежнее ожидание только для того же выезда.
+bool same_wait(const ProtectedRoute& path, const ProtectedRoute& owner, const Link& link,
+               const DetourWait& wait) {
+    return wait.confirmed_exit && !wait.queue && !wait.parallel_exit &&
+        wait.route_key == path.key && wait.blocker == owner.robot && wait.blocker_key == owner.key &&
+        (!wait.blocker_order || *wait.blocker_order == DetourOrder{owner.version, link.revision});
+}
+
+bool boundary_sync(const ProtectedRoute& path, const ProtectedRoute& owner,
+                   const Link& link, const DetourWait& wait) {
+    if (owner.edges.empty() || !same_wait(path, owner, link, wait) || wait.fork_exit) return false;
+    const auto last = owner.edges.size() - 1;
+    const auto next = path.reached + 1;
+    // У роботов могут быть разные въезды. Проверяем общее ребро выезда
+    // по направлению и номеру прохода, даже если прогресс пришёл первым.
+    return wait.blocker_reached == last && owner.reached >= last && next < path.edges.size() &&
+        path.nodes[next] == owner.nodes[last] && path.nodes[next + 1] == owner.nodes.back() &&
+        path.edges[next] == owner.edges[last] && owner.nodes.back() != path.nodes[path.reached];
+}
+
 bool awaiting_release(const RouteRequest& request, const Link& link,
                       const ProtectedRoute& owner, const DetourWait& wait) {
     const auto& path = request.path;
-    return wait.confirmed_exit && !wait.queue && !wait.parallel_exit &&
-        wait.route_key == path.key && wait.blocker == owner.robot &&
-        wait.blocker_key == owner.key && wait.blocker_reached == owner.reached &&
-        (!wait.blocker_order || *wait.blocker_order == DetourOrder{owner.version, link.revision}) &&
+    return same_wait(path, owner, link, wait) && wait.blocker_reached == owner.reached &&
         owner.reached + 1 == owner.edges.size() && owner.nodes[owner.reached] == path.nodes[path.reached + 1] &&
         owner.nodes.back() != path.nodes[path.reached] && owner.nodes.back() != owner.nodes[owner.reached] &&
         link.occupied == request.graph.nodes.at(owner.nodes.back()).id;
@@ -49,10 +64,13 @@ RouteRequest::Check RouteRequest::before_turn(
 
     const auto it = std::ranges::find(held, link.robot, &ProtectedRoute::robot);
     if (it == held.end() || it->key != link.key || it->map != path.map || it->version != path.version ||
-        it->nodes.size() != it->edges.size() + 1 || it->reached >= it->edges.size() ||
+        it->nodes.size() != it->edges.size() + 1 || it->reached >= it->nodes.size() ||
         it->nodes[it->reached] >= graph.nodes.size() || it->nodes.back() >= graph.nodes.size() ||
         link.progress != graph.nodes.at(it->nodes[it->reached]).id) return {};
     const auto& owner = *it;
+    if (link.state == State::OutOfSync && link.boundary_update && opposing.empty() && timing.waiting &&
+        boundary_sync(path, owner, link, *timing.waiting)) return {Reason::BoundarySync};
+    if (owner.reached == owner.edges.size()) return {};
     if (link.state == State::OutOfSync && link.final_update && opposing.empty() && timing.waiting &&
         timing.waiting->until > timing.tick && awaiting_release(*this, link, owner, *timing.waiting))
         return {Reason::Release};

@@ -207,6 +207,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_base_boundary.cpp
             unit_tests/test_following_queue.cpp
             unit_tests/test_following_results.cpp
+            unit_tests/test_following_boundary.cpp
             unit_tests/test_following_departure.cpp
             unit_tests/test_following_order.cpp
             unit_tests/test_route_request.cpp

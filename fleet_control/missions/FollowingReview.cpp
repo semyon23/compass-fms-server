@@ -164,9 +164,54 @@ void FollowingReview::remember_leader(const Input& in, bool following) {
     if (head.state == State::Moving) limit.sync_until.reset();
 }
 
+// Потеря связи после начала сверки не означает, что ведущий выехал.
+// Обычный Unknown у другого робота не создаёт такой остановки.
+bool FollowingReview::missing_boundary_state(const Input& in) {
+    const auto& path = in.wanted;
+    if (!same_boundary(path) || !limit_->pending_exit) return false;
+    const auto& pending = *limit_->pending_exit;
+    const auto& head = in.chain.front();
+    if (head.state != State::Unknown || head.key != pending.key || head.robot != pending.robot ||
+        path.reached != limit_->boundary || path.reached + 1 >= path.edges.size() ||
+        path.edges[path.reached + 1] != pending.edge) {
+        limit_->pending_exit.reset();
+        return false;
+    }
+    return !head.free_edges && path.reached && in.detour.nodes.size() > 1 &&
+        in.detour.nodes[1] == path.nodes[path.reached - 1];
+}
+
+FollowingReview::Tick FollowingReview::sync_deadline(Tick now) {
+    auto& sync = limit_->sync_until;
+    if (!sync) sync = now + std::chrono::milliseconds(DetourTiming::max_state_review);
+    return std::min(*sync, limit_->until);
+}
+
+FollowingReview::Choice FollowingReview::boundary_choice(const Input& in, Choice out) {
+    if (!in.safe_here || !in.detour_available || in.chain.size() != 1 || !in.deadline) return out;
+    const auto& head = in.chain.front();
+    if (in.request.reason == RouteRequest::Reason::BoundarySync) {
+        const auto next = in.wanted.reached + 1;
+        if (!head.boundary_update || head.state != State::OutOfSync || next >= in.wanted.edges.size()) return out;
+        limit_wait(in.wanted, wait_limit(in, out));
+        limit_->pending_exit = PendingExit{head.robot, head.key, in.wanted.edges[next]};
+        const auto until = sync_deadline(in.now);
+        if (in.now < until) {
+            out.until = until;
+            out.action = Action::Sync;
+        }
+    }
+    // Истечение срока не подтверждает выезд. Не запускаем новый таймер.
+    if (out.action != Action::Sync) out.action = Action::Unconfirmed;
+    out.peer = head.robot;
+    return out;
+}
+
 FollowingReview::Choice FollowingReview::choose(const Input& in) {
     Choice out;
     if (in.chain.empty() || !direct_saves_time(in, out)) return out;
+    if (in.request.reason == RouteRequest::Reason::BoundarySync || missing_boundary_state(in))
+        return boundary_choice(in, std::move(out));
     const auto& last = in.chain.back();
     const bool following = exit_confirmed(in.chain);
     const bool crossing = in.request.reason == RouteRequest::Reason::Crossing;
@@ -220,10 +265,7 @@ FollowingReview::Choice FollowingReview::timed_choice(const Input& in, Choice ou
     }
     auto until = limit_wait(in.wanted, end);
     auto& limit = *limit_;
-    if (!exiting) {
-        if (!limit.sync_until) limit.sync_until = in.now + milliseconds(DetourTiming::max_state_review);
-        until = std::min(until, *limit.sync_until);
-    }
+    if (!exiting) until = sync_deadline(in.now);
     if (in.now >= until) {
         // Повтор с тем же расхождением не открывает ещё одно окно.
         limit.until = until;
