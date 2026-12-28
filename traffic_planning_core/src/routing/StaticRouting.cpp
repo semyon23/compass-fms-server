@@ -103,7 +103,7 @@ std::optional<PathMetrics> SearchSpace::measure(std::span<const std::string> edg
 std::optional<long double> SearchSpace::cost(std::size_t transition) const {
     const auto metrics = measure(graph.transitions[transition].edges);
     if (!metrics) return std::nullopt;
-    return metrics->cost();
+    return objective == Objective::EarliestArrival ? metrics->seconds : metrics->cost();
 }
 
 std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal) {

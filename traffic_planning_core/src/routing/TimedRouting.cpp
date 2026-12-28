@@ -64,7 +64,7 @@ std::expected<TimedStart, PlanningError> origin(const PlanningRequest& request, 
 
 std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest& request,
     const MovementRequest& candidate, const RobotState& robot, const GeometryProfile* profile,
-    const ReservationTable& table, std::span<const reservations::Estimate> estimates) {
+    const ReservationTable& table, std::span<const reservations::Estimate> estimates, TimedOptions options) {
     const auto deadline = candidate.timing->latest_arrival;
     if (deadline < request.snapshot.now || deadline == Milliseconds::max()) {
         return std::unexpected(PlanningError::InvalidTimeWindow);
@@ -73,6 +73,7 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
     auto space = robot_space(graph, robot, profile);
     if (!space) return std::unexpected(space.error());
     if (!space->footprint) return std::unexpected(PlanningError::InsufficientData);
+    space->objective = options.objective;
     if (auto result = set_goals(*space, candidate.goal_id); !result) return std::unexpected(result.error());
     for (const auto& [id, records] : table.robots) {
         if (records.unbounded) return std::unexpected(PlanningError::InsufficientData);
@@ -84,10 +85,10 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
         if (auto check = forced_exit(graph, robot); !check) return std::unexpected(check.error());
     }
     const reservations::Resources resources(graph, request.snapshot);
-    const reservations::Calendar calendar(table, robot.robot_id, request.snapshot.now);
+    const reservations::Calendar calendar(table, robot.robot_id, request.snapshot.now, options.limits);
     SearchBudget budget(request.max_route_expansions);
     return sipp({*space, resources, calendar, *start, candidate.goal_id, deadline,
-                 {robot.robot_id, request.snapshot.required_exits}}, budget);
+                 {robot.robot_id, request.snapshot.required_exits}, options}, budget);
 }
 
 } // namespace traffic_planning_core::routing

@@ -1,5 +1,6 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 #include "conflicts/ConflictDetector.hpp"
+#include "coordination/GroupSearch.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
 #include "routing/Sipp.hpp"
@@ -157,12 +158,24 @@ std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest
 std::expected<PlanningResult, PlanningError>
 TrafficPlanner::plan(const PlanningRequest& request) const {
     if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
-    // Проба маршрута ещё не позволяет выдать разрешение на движение.
-    if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
+    if (!request.snapshot.movements.empty() && !request.group_search) {
+        return std::unexpected(PlanningError::RoutingUnavailable);
+    }
     auto fleet = assess_fleet(request);
     if (!fleet) return std::unexpected(fleet.error());
     fleet->result.conflicts = conflicts::detect(fleet->result.reservations, request.snapshot.now,
                                                request.snapshot.required_exits);
+    if (!request.snapshot.movements.empty()) {
+        std::vector<coordination::Job> jobs;
+        for (const auto& movement : request.snapshot.movements) {
+            const auto input = resolve_robot(request, movement.robot_id);
+            if (!input) return std::unexpected(input.error());
+            jobs.push_back({movement, input->robot, input->profile});
+        }
+        auto proposals = coordination::coordinate(request, fleet->result.reservations, fleet->estimates, jobs);
+        if (!proposals) return std::unexpected(proposals.error());
+        fleet->result.proposals = std::move(*proposals);
+    }
     for (auto& estimate : fleet->estimates) fleet->result.motion.push_back(std::move(estimate.report));
     return std::move(fleet->result);
 }

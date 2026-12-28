@@ -33,17 +33,19 @@ struct Label {
     ReservationSpace lane{};
     bool dominated{};
 
-    long double cost() const {
-        return driving_seconds + penalty + static_cast<long double>(waiting.count()) / 1000;
+    long double cost(Objective objective = Objective::MapCost) const {
+        return driving_seconds + (objective == Objective::MapCost ? penalty : 0.L)
+               + static_cast<long double>(waiting.count()) / 1000;
     }
 };
 
 struct Candidate {
     long double priority;
+    long double penalty;
     std::size_t sequence;
     const Label* label;
     bool operator>(const Candidate& other) const {
-        return std::tie(priority, sequence) > std::tie(other.priority, other.sequence);
+        return std::tie(priority, penalty, sequence) > std::tie(other.priority, other.penalty, other.sequence);
     }
 };
 
@@ -55,8 +57,17 @@ bool dominates(const Label& a, const Label& b) {
 
 class Frontier {
 public:
+    explicit Frontier(const TimedOptions& options) : objective_(options.objective) {
+        // После последнего ограничения вновь можно объединять одинаковые подходы к узлу.
+        for (const auto& limit : options.limits) {
+            last_distinct_ = std::max(last_distinct_, limit.visit + 1);
+        }
+        if (options.fixed_path) last_distinct_ = std::numeric_limits<std::size_t>::max();
+    }
+
     void offer(Label next, long double bound) {
-        auto& alternatives = best_[{next.position.node, next.parent ? next.position.incoming : std::nullopt}];
+        auto& alternatives = best_[{next.position.node, next.parent ? next.position.incoming : std::nullopt,
+                                    std::min(last_distinct_, next.position.space.visit)}];
         for (const auto* old : alternatives) {
             if (dominates(*old, next)) return;
         }
@@ -67,7 +78,8 @@ public:
         });
         auto& saved = labels_.emplace_back(std::move(next));
         alternatives.push_back(&saved);
-        queue_.push({saved.cost() + bound, labels_.size(), &saved});
+        queue_.push({saved.cost(objective_) + bound, objective_ == Objective::MapCost ? 0.L : saved.penalty,
+                     labels_.size(), &saved});
     }
 
     const Label* next() {
@@ -80,7 +92,9 @@ public:
     }
 
 private:
-    using Key = std::pair<std::string, std::optional<std::string>>;
+    Objective objective_;
+    std::size_t last_distinct_{};
+    using Key = std::tuple<std::string, std::optional<std::string>, std::size_t>;
     std::map<Key, std::vector<Label*>> best_;
     std::deque<Label> labels_;
     std::priority_queue<Candidate, std::vector<Candidate>, std::greater<>> queue_;
@@ -123,6 +137,8 @@ std::expected<Label, PlanningError> initial(const TimedSearch& search) {
 }
 
 bool can_finish(const TimedSearch& search, const Label& current) {
+    if (search.options.fixed_path &&
+        current.position.space.visit - search.start.visit != search.options.fixed_path->size()) return false;
     if (!current.position.can_wait || !search.space.goals.contains(current.position.node)) return false;
     // Без известного следующего выезда цель должна допускать удержание после горизонта.
     const auto windows = search.calendar.availability(current.position.space).free;
@@ -208,7 +224,8 @@ bool repeats_without_stop(const Label& from, const std::string& edge) {
 
 class Search {
 public:
-    Search(const TimedSearch& search, const Distances& bounds) : search_(search), bounds_(bounds) {}
+    Search(const TimedSearch& search, const Distances& bounds)
+        : search_(search), bounds_(bounds), frontier_(search.options) {}
 
     std::expected<RouteEstimate, PlanningError> run(Label start, SearchBudget& budget) {
         frontier_.offer(std::move(start), 0);
@@ -235,6 +252,10 @@ public:
 
 private:
     void expand(const Label& from, const NetworkEdge& edge) {
+        if (const auto path = search_.options.fixed_path) {
+            const auto i = from.position.space.visit - search_.start.visit;
+            if (i >= path->size() || (*path)[i] != edge.edge.id) return;
+        }
         const auto& target = search_.space.graph.nodes.at(edge.edge.to).point;
         const auto lower = bounds_.find(edge.edge.to);
         if (lower == bounds_.end() && target.rules.usage != NodeUsage::Transit) return;

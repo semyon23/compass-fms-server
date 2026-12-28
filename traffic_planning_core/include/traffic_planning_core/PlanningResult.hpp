@@ -39,7 +39,9 @@ enum class PlanningError {
     InsufficientData,
     StartBlocked,
     RouteBlocked,
-    NoRouteWithinWindow
+    NoRouteWithinWindow,
+    InvalidGroupRequest,
+    NoCompatibleSchedule
 };
 
 enum class Decision {
@@ -50,16 +52,6 @@ struct RobotPlan {
     std::string request_id;
     std::string robot_id;
     Decision decision{Decision::Keep};
-};
-
-struct PlanningResult {
-    SnapshotId source;
-    std::vector<RobotPlan> plans;
-    std::vector<MotionAssessment> motion{};
-    std::optional<SnapshotId> based_on{};
-    ReservationTable reservations{};
-    std::map<std::string, ReservationConflict, std::less<>> blockers{};
-    ConflictGraph conflicts{};
 };
 
 struct TimedVisit {
@@ -89,6 +81,60 @@ struct RouteEstimate {
     std::optional<RouteSchedule> schedule{};
 
     bool operator==(const RouteEstimate&) const = default;
+};
+
+struct Passage {
+    std::string robot_id;
+    std::size_t visit{};
+    bool on_lane{};
+    std::string element_id; // ID направленного ребра или узла.
+    auto operator<=>(const Passage&) const = default;
+};
+
+struct PassageOrder {
+    Passage before;
+    Passage after;
+    auto operator<=>(const PassageOrder&) const = default;
+};
+
+struct GroupCost {
+    Milliseconds total_loss{};
+    Milliseconds worst_loss{};
+    Milliseconds waiting{};
+    double extra_distance_m{};
+    double penalty_seconds{};
+    std::size_t changed_routes{};
+    bool operator==(const GroupCost&) const = default;
+};
+
+struct CoordinatedRoute {
+    std::string request_id;
+    RouteEstimate route;
+    Milliseconds free_travel{};
+    Milliseconds loss{};
+    bool operator==(const CoordinatedRoute&) const = default;
+};
+
+struct GroupProposal {
+    std::vector<std::string> members; // Включая участников без заявки.
+    std::map<std::string, CoordinatedRoute, std::less<>> routes{};
+    std::vector<PassageOrder> order{};
+    GroupCost cost{};
+    std::size_t branches{};
+    bool limited{};
+    std::optional<PlanningError> failure{};
+    bool operator==(const GroupProposal&) const = default;
+};
+
+struct PlanningResult {
+    SnapshotId source;
+    std::vector<RobotPlan> plans;
+    std::vector<MotionAssessment> motion{};
+    std::optional<SnapshotId> based_on{};
+    ReservationTable reservations{};
+    std::map<std::string, ReservationConflict, std::less<>> blockers{};
+    ConflictGraph conflicts{};
+    std::vector<GroupProposal> proposals{}; // Проверенные расписания, без команд и новых прав.
 };
 
 } // namespace traffic_planning_core

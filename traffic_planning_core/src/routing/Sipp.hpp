@@ -17,6 +17,12 @@ struct TimedStart {
     std::optional<std::string> closed_edge{};
 };
 
+struct TimedOptions {
+    Objective objective{Objective::MapCost};
+    std::optional<std::span<const std::string>> fixed_path{};
+    std::span<const reservations::PassageLimit> limits{};
+};
+
 struct TimedSearch {
     const SearchSpace& space;
     const reservations::Resources& resources;
@@ -25,12 +31,13 @@ struct TimedSearch {
     const std::string& goal;
     Milliseconds deadline;
     motion::ExitConstraints exits{};
+    TimedOptions options{};
 };
 
 std::expected<RouteEstimate, PlanningError> sipp(const TimedSearch& search, SearchBudget& budget);
 
 std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest& request,
     const MovementRequest& candidate, const RobotState& robot, const GeometryProfile* profile,
-    const ReservationTable& table, std::span<const reservations::Estimate> estimates);
+    const ReservationTable& table, std::span<const reservations::Estimate> estimates, TimedOptions options = {});
 
 } // namespace traffic_planning_core::routing

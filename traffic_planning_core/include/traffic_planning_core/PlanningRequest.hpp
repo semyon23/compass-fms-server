@@ -45,6 +45,11 @@ struct PlanningSnapshot {
     std::vector<RequiredExit> required_exits{}; // Известные манёвры выезда в этом снимке.
 };
 
+struct GroupSearchOptions {
+    std::size_t max_branches{}; // На компоненту, включая корень и неудачные попытки.
+    Milliseconds switch_margin{1000};
+};
+
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.
 struct PlanningRequest {
     const PlanningEnvironment& environment;
@@ -52,6 +57,7 @@ struct PlanningRequest {
     const PlanningState& state;
     // Общий предел извлечённых для обработки узлов Дейкстры и A*.
     std::optional<std::size_t> max_route_expansions{};
+    std::optional<GroupSearchOptions> group_search{}; // Только сравнение, без выдачи движения.
 };
 
 } // namespace traffic_planning_core

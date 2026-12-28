@@ -27,6 +27,8 @@ struct Traversal {
     double heading_rad{};
 };
 
+enum class Objective { MapCost, EarliestArrival };
+
 struct SearchSpace {
     const TransportNetwork& graph;
     double speed_limit_mps;
@@ -34,6 +36,7 @@ struct SearchSpace {
     std::optional<Footprint> footprint{};
     std::optional<double> device_height_m{};
     double initial_heading_rad{};
+    Objective objective{Objective::MapCost};
 
     [[nodiscard]] std::expected<motion::Leg, PlanningError> leg(const NetworkEdge& edge, Pose start,
         std::optional<double> offset = {}) const;

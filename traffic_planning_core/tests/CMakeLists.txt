@@ -5,11 +5,13 @@ add_executable(traffic_planning_core_tests
     unit/test_conflict_detector.cpp
     unit/test_geometry.cpp
     unit/test_node_rules.cpp
+    unit/test_passage_order.cpp
     unit/test_reservation_table.cpp
     unit/test_safe_intervals.cpp
     unit/test_route_search.cpp
     integration/test_planning_contract.cpp
     integration/test_conflict_graph.cpp
+    integration/test_group_search.cpp
     integration/test_geometry_contract.cpp
     integration/test_motion_progress.cpp
     integration/test_motion_time.cpp
@@ -18,6 +20,8 @@ add_executable(traffic_planning_core_tests
     integration/test_timed_evaluation.cpp
     integration/test_transport_network.cpp
     scenarios/test_network_maps.cpp
+    scenarios/test_pbs_routes.cpp
+    scenarios/test_pbs_reference.cpp
     scenarios/test_conflict_components.cpp
     scenarios/test_conflict_groups.cpp
     scenarios/test_geometry_routes.cpp

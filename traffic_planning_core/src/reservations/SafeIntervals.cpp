@@ -51,6 +51,13 @@ std::vector<TimeWindow> complement(std::vector<TimeWindow> occupied, Millisecond
 Availability Calendar::availability(const ReservationSpace& space) const {
     Availability result;
     std::vector<TimeWindow> blocked;
+    for (const auto& limit : limits_) {
+        if (space.visit != limit.visit ||
+            std::ranges::find(space.resources, limit.target) == space.resources.end() ||
+            !intersects(space, limit.leader.space)) continue;
+        const auto end = limit.leader.interval ? limit.leader.interval->end : std::nullopt;
+        if (!end || *end > now_) blocked.push_back({now_, end});
+    }
     for (const auto& [id, robot] : table_.robots) {
         if (id == robot_) continue;
         if (robot.unbounded) return {};
