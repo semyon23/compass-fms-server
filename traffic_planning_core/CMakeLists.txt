@@ -4,6 +4,7 @@ project(traffic_planning_core LANGUAGES CXX)
 option(TRAFFIC_PLANNING_CORE_BUILD_TESTS "Build the standalone Catch2 tests" OFF)
 
 add_library(traffic_planning_core STATIC
+    src/conflicts/ConflictDetector.cpp
     src/geometry/Footprint.cpp
     src/geometry/Polygon.cpp
     src/geometry/SweptArea.cpp

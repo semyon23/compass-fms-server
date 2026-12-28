@@ -4,6 +4,8 @@
 #include "traffic_planning_core/PlanningResult.hpp"
 
 #include <expected>
+#include <span>
+#include <string_view>
 
 namespace traffic_planning_core::motion {
 
@@ -39,13 +41,19 @@ std::expected<Progress, MotionIssue> locate(const AssessmentInput& input, const 
 std::expected<MotionAssessment, PlanningError> forecast(const AssessmentInput& input,
                                                        const Progress& progress, const RemainingPath& path);
 
+struct ExitConstraints {
+    std::string_view robot_id;
+    std::span<const RequiredExit> exits;
+};
+
 struct StopConstraints {
     std::optional<std::size_t> first_conflict{};
     bool pending_extension{};
+    ExitConstraints exits{};
 };
 
 StopReason holding_position(const TransportNetwork& graph, const std::string& id,
-                            const OccupiedArea& area, const StopContext& context);
+                            const OccupiedArea& area, const StopContext& context, ExitConstraints exits);
 
 std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const StopConstraints& constraints,
                                               const RemainingPath& path, MotionAssessment& report);

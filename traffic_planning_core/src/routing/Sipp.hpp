@@ -24,6 +24,7 @@ struct TimedSearch {
     const TimedStart& start;
     const std::string& goal;
     Milliseconds deadline;
+    motion::ExitConstraints exits{};
 };
 
 std::expected<RouteEstimate, PlanningError> sipp(const TimedSearch& search, SearchBudget& budget);

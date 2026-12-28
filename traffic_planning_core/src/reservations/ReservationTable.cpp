@@ -1,27 +1,29 @@
 #include "reservations/Resources.hpp"
 
 namespace traffic_planning_core {
-namespace {
+namespace reservations {
 
-bool incompatible(const ResourceUse& a, const ResourceUse& b) {
+Relation relation(const ResourceUse& a, const ResourceUse& b) {
     if (const auto* first = std::get_if<SectionUse>(&a)) {
         const auto* second = std::get_if<SectionUse>(&b);
-        return second && first->index == second->index &&
-               (first->exclusive || second->exclusive || first->forward != second->forward);
+        if (!second || first->index != second->index) return Relation::Separate;
+        if (first->exclusive || second->exclusive) return Relation::Exclusive;
+        return first->forward == second->forward ? Relation::Following : Relation::Opposing;
     }
-    return a == b;
+    return a == b ? Relation::Shared : Relation::Separate;
 }
 
-} // namespace
-
-bool reservations::intersects(const ReservationSpace& a, const ReservationSpace& b) {
+bool intersects(const ReservationSpace& a, const ReservationSpace& b) {
     for (const auto& first : a.resources) {
         for (const auto& second : b.resources) {
-            if (incompatible(first, second)) return true;
+            const auto match = relation(first, second);
+            if (match != Relation::Separate && match != Relation::Following) return true;
         }
     }
     return a.area.overlaps(b.area);
 }
+
+} // namespace reservations
 
 using reservations::intersects;
 

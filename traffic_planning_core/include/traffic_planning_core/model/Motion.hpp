@@ -60,6 +60,12 @@ struct BrakingProfile {
     double reserve_m{};
 };
 
+struct RequiredExit {
+    std::string robot_id;
+    std::size_t visit{};
+    OccupiedArea area;
+};
+
 struct StopContext {
     std::vector<Polygon> no_stop_areas{};
     std::vector<OccupiedArea> required_exits{};

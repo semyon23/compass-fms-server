@@ -225,6 +225,11 @@ std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& re
         auto result = protect_stationary(table.robots[robot.robot_id], request, resources, robot);
         if (!result) return std::unexpected(result.error());
     }
+    for (const auto& exit : snapshot.required_exits) {
+        if (exit.area.empty() || !table.robots.contains(exit.robot_id)) {
+            return std::unexpected(PlanningError::InvalidReservation);
+        }
+    }
     return table;
 }
 

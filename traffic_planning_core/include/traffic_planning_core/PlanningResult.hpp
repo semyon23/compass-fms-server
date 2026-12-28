@@ -2,7 +2,7 @@
 
 #include "traffic_planning_core/model/PlanningIds.hpp"
 #include "traffic_planning_core/model/Geometry.hpp"
-#include "traffic_planning_core/model/Reservations.hpp"
+#include "traffic_planning_core/model/Conflicts.hpp"
 
 #include <chrono>
 #include <optional>
@@ -59,6 +59,7 @@ struct PlanningResult {
     std::optional<SnapshotId> based_on{};
     ReservationTable reservations{};
     std::map<std::string, ReservationConflict, std::less<>> blockers{};
+    ConflictGraph conflicts{};
 };
 
 struct TimedVisit {
@@ -73,6 +74,7 @@ struct RouteSchedule {
     std::vector<TimedVisit> visits{};
     std::vector<PlannedReservation> reservations{};
     std::vector<ReservationConflict> dependencies{}; // Требуют подтверждённого освобождения.
+    ConflictGraph conflicts{}; // Общая область сравнения текущих путей и пробы.
     bool operator==(const RouteSchedule&) const = default;
 };
 

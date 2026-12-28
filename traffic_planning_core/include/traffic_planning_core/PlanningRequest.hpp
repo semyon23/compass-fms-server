@@ -42,6 +42,7 @@ struct PlanningSnapshot {
     std::vector<ExecutionState> executions{};
     std::map<std::string, Polygon, std::less<>> conflict_zones{};
     std::vector<ExecutionId> retired{}; // Control подтвердил прекращение всех прав этого исполнения.
+    std::vector<RequiredExit> required_exits{}; // Известные манёвры выезда в этом снимке.
 };
 
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.

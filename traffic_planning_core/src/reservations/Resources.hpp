@@ -28,6 +28,8 @@ private:
     std::vector<std::optional<SectionUse>> sections_;
 };
 
+enum class Relation { Separate, Shared, Opposing, Exclusive, Following };
+Relation relation(const ResourceUse& a, const ResourceUse& b);
 bool intersects(const ReservationSpace& a, const ReservationSpace& b);
 
 } // namespace traffic_planning_core::reservations

@@ -1,4 +1,5 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
+#include "conflicts/ConflictDetector.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
 #include "routing/Sipp.hpp"
@@ -80,6 +81,7 @@ std::expected<void, PlanningError> assess_execution(const PlanningRequest& reque
     const auto& id = execution.id.robot_id;
     auto& records = result.reservations.robots.at(id);
     motion::StopConstraints constraints;
+    constraints.exits = {id, request.snapshot.required_exits};
     constraints.pending_extension = records.route && records.route->pending.has_value();
     if (auto conflict = reservations::first_blocker(result.reservations, id)) {
         constraints.first_conflict = conflict->requested_visit;
@@ -159,6 +161,8 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
     if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     auto fleet = assess_fleet(request);
     if (!fleet) return std::unexpected(fleet.error());
+    fleet->result.conflicts = conflicts::detect(fleet->result.reservations, request.snapshot.now,
+                                               request.snapshot.required_exits);
     for (auto& estimate : fleet->estimates) fleet->result.motion.push_back(std::move(estimate.report));
     return std::move(fleet->result);
 }
@@ -173,8 +177,13 @@ TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementReq
     if (candidate.timing) {
         const auto fleet = assess_fleet(request);
         if (!fleet) return std::unexpected(fleet.error());
-        return routing::evaluate_timed(request, candidate, input->robot, input->profile,
-                                       fleet->result.reservations, fleet->estimates);
+        auto route = routing::evaluate_timed(request, candidate, input->robot, input->profile,
+                                             fleet->result.reservations, fleet->estimates);
+        if (!route) return route;
+        const conflicts::Alternative trial{candidate.robot_id, route->schedule->reservations};
+        route->schedule->conflicts = conflicts::detect(fleet->result.reservations, request.snapshot.now,
+                                                      request.snapshot.required_exits, {&trial, 1});
+        return route;
     }
     return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions, input->profile);
 }

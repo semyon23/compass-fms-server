@@ -41,25 +41,29 @@ bool overlaps_any(const OccupiedArea& area, const std::vector<OccupiedArea>& oth
 }
 
 StopReason position_check(const AssessmentInput& input, const VisitForecast& visit,
-                          const std::optional<OccupiedArea>& area, std::optional<double> braking) {
+                          const std::optional<OccupiedArea>& area, std::optional<double> braking,
+                          ExitConstraints exits) {
     const auto& node = input.graph.nodes.at(visit.node_id);
     if (node.point.rules.usage == NodeUsage::Transit) return StopReason::Transit;
     if (!node.allows_stop()) return StopReason::StopForbidden;
     const auto& context = input.execution.surroundings;
     if (!area || !context || !braking) return StopReason::InsufficientData;
     if (visit.distance_m < *braking) return StopReason::InsufficientDistance;
-    return holding_position(input.graph, visit.node_id, *area, *context);
+    return holding_position(input.graph, visit.node_id, *area, *context, exits);
 }
 
 } // namespace
 
 StopReason holding_position(const TransportNetwork& graph, const std::string& id,
-                            const OccupiedArea& area, const StopContext& context) {
+                            const OccupiedArea& area, const StopContext& context, ExitConstraints exits) {
     const auto& node = graph.nodes.at(id);
     if (node.point.rules.usage == NodeUsage::Transit) return StopReason::Transit;
     if (!node.allows_stop()) return StopReason::StopForbidden;
     if (overlaps_any(area, context.occupied)) return StopReason::BlockedPath;
     if (overlaps_any(area, context.required_exits)) return StopReason::RequiredExit;
+    for (const auto& exit : exits.exits) {
+        if (exit.robot_id != exits.robot_id && area.overlaps(exit.area)) return StopReason::RequiredExit;
+    }
     for (const auto& [zone_id, zone] : graph.zones) {
         if (zone.kind == ZoneKind::Blocked && area.touches(zone.vertices)) return StopReason::ConflictArea;
     }
@@ -98,7 +102,8 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
                 (leg.swept && overlaps_any(*leg.swept, context->occupied))) blocked = true;
         }
         const bool at_rest = index == 0 && sample.speed_mps == 0;
-        auto reason = position_check(input, visit, area, at_rest ? std::optional{0.} : report.stopping_distance_m);
+        auto reason = position_check(input, visit, area, at_rest ? std::optional{0.} : report.stopping_distance_m,
+                                     constraints.exits);
         if (blocked) {
             reason = StopReason::BlockedPath;
             visit.arrival_at.reset();

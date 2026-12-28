@@ -96,7 +96,7 @@ Position position(const TimedSearch& search, const std::string& id, Pose pose,
     if (search.space.goals.contains(id) && search.space.graph.stations.contains(search.goal)) {
         space.resources.emplace_back(StationUse{search.goal});
     }
-    const auto reason = motion::holding_position(search.space.graph, id, area, search.start.context);
+    const auto reason = motion::holding_position(search.space.graph, id, area, search.start.context, search.exits);
     const bool crossing = std::ranges::any_of(space.resources, [](const auto& resource) {
         return std::holds_alternative<ConflictZoneUse>(resource);
     });
@@ -130,9 +130,9 @@ bool can_finish(const TimedSearch& search, const Label& current) {
 }
 
 void add_reservation(RouteSchedule& schedule, const reservations::Calendar& calendar,
-                     const ReservationSpace& space, TimeWindow interval) {
+                     const ReservationSpace& space, TimeWindow interval, bool delayed_entry) {
     if (interval.end && *interval.end == interval.begin) interval.end = interval.begin + tick;
-    schedule.reservations.push_back({space, interval});
+    schedule.reservations.push_back({space, interval, delayed_entry});
     for (const auto& dependency : calendar.availability(space).dependencies) {
         if (std::ranges::find(schedule.dependencies, dependency) == schedule.dependencies.end()) {
             schedule.dependencies.push_back(dependency);
@@ -169,14 +169,17 @@ RouteEstimate reconstruct(const TimedSearch& search, const Label& goal) {
     for (std::size_t i = 0; i < path.size(); ++i) {
         const auto& step = *path[i];
         const auto& visit = schedule.visits[i];
+        // Если выезд сдвинут ещё дальше из-за следующего окна, исходное окно уже не ограничивает его.
+        const bool delayed = step.parent && step.departure > step.parent->arrival &&
+                             schedule.visits[i - 1].departure == step.departure;
         if (i != 0) {
             route.edges.push_back(*step.position.incoming);
             geometry.edges.push_back(step.lane.area);
             add_reservation(schedule, search.calendar, step.lane,
-                            {*schedule.visits[i - 1].departure, visit.arrival});
+                            {*schedule.visits[i - 1].departure, visit.arrival}, delayed);
         }
         route.nodes.push_back(step.position.node);
-        add_reservation(schedule, search.calendar, step.position.space, {visit.arrival, visit.departure});
+        add_reservation(schedule, search.calendar, step.position.space, {visit.arrival, visit.departure}, delayed);
     }
     return route;
 }

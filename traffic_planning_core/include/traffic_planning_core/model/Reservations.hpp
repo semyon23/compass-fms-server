@@ -78,6 +78,7 @@ struct CommittedReservation {
 struct PlannedReservation {
     ReservationSpace space;
     std::optional<TimeWindow> interval{}; // Нет интервала — неизвестен даже момент входа.
+    bool delayed_entry{}; // Проход сдвинут ожиданием до доступного окна.
     bool operator==(const PlannedReservation&) const = default;
 };
 
@@ -101,7 +102,7 @@ struct RobotReservations {
     bool operator==(const RobotReservations&) const = default;
 };
 
-enum class Protection { Occupied, Committed, Pending, Forecast, Unknown, Requested };
+enum class Protection { Occupied, Committed, Pending, Forecast, Unknown, Requested, RequiredExit };
 
 struct ReservationConflict {
     std::string owner;
