@@ -88,6 +88,8 @@ struct SectionDefinition {
     std::string id;
     std::vector<std::string> edges;  // В порядке прохода по участку.
     TrafficMode mode{TrafficMode::Automatic};
+    double minimum_gap_m{};
+    std::optional<std::size_t> max_robots{};
 };
 
 struct NetworkDefinition {

@@ -21,6 +21,8 @@ add_executable(traffic_planning_core_tests
     integration/test_timed_evaluation.cpp
     integration/test_transport_network.cpp
     scenarios/test_network_maps.cpp
+    scenarios/test_following.cpp
+    scenarios/test_corridor_flow.cpp
     scenarios/test_pbs_routes.cpp
     scenarios/test_pbs_reference.cpp
     scenarios/test_priority_policy.cpp

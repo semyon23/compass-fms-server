@@ -1,6 +1,7 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 #include "conflicts/ConflictDetector.hpp"
 #include "coordination/GroupSearch.hpp"
+#include "coordination/flow/Review.hpp"
 #include "state/PassageQueue.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
@@ -179,6 +180,7 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
         fleet->result.proposals = std::move(*proposals);
     }
     for (auto& estimate : fleet->estimates) fleet->result.motion.push_back(std::move(estimate.report));
+    fleet->result.flow = flow::review(request, fleet->result);
     return std::move(fleet->result);
 }
 
@@ -225,6 +227,7 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
         next.observations.insert_or_assign(report.execution.robot_id, *report.accepted);
     }
     next.reservations = result.reservations;
+    next.flow = result.flow.memory;
     next.last_applied = result.source;
     return next;
 }

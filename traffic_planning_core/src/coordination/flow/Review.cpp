@@ -1,0 +1,172 @@
+#include "coordination/flow/Review.hpp"
+#include "coordination/flow/Trial.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <tuple>
+
+namespace traffic_planning_core::flow {
+namespace {
+
+struct Entry {
+    bool forward;
+    std::size_t visit;
+};
+
+using Entries = std::map<std::size_t, Entry>;
+
+std::optional<Obstacle> gate(const Traffic& traffic, Entries& path, const std::string& id,
+                             std::size_t index, Entry entry) {
+    const auto& section = traffic.sections[index];
+    const auto& report = traffic.review.sections[index];
+    const auto& limit = traffic.definition(index);
+    if (report.phase == FlowPhase::Blocked) return Obstacle{FlowReason::InconsistentFlow};
+    if (report.forward && entry.forward != report.forward) return Obstacle{FlowReason::Opposing};
+    const auto [it, first] = path.emplace(index, entry);
+    if (!first && it->second.forward != entry.forward) return Obstacle{FlowReason::Opposing};
+    if (section.rights.contains(id) || section.lateral.contains(id)) return {};
+    if (report.phase == FlowPhase::Draining || !section.lateral.empty()) return Obstacle{FlowReason::Draining};
+    const auto count = report.holders.size() + report.entries.size();
+    if ((limit.mode == TrafficMode::Exclusive && count) || (limit.max_robots && count >= *limit.max_robots)) {
+        return Obstacle{FlowReason::Capacity};
+    }
+    return {};
+}
+
+std::optional<Obstacle> check_edge(const Traffic& traffic, const Participant& robot, std::size_t edge,
+                                   Entries& path) {
+    if (!robot.follows_route(edge)) return Obstacle{FlowReason::PlanChanged};
+    const auto& execution = robot.execution;
+    if (robot.scheduled_wait(edge)) return Obstacle{FlowReason::ScheduledWait};
+    const auto& id = execution.id.robot_id;
+    const auto& name = execution.edges[edge];
+    const auto use = traffic.use(name);
+    if (auto stop = gate(traffic, path, id, use.index, {use.forward, edge + 1})) return stop;
+
+    // Боковой въезд занимает точку слияния до начала первого продольного ребра.
+    const auto& node = traffic.request.environment.network().edges.at(name).edge.to;
+    const auto junction = traffic.junctions.find(node);
+    if (junction == traffic.junctions.end()) return {};
+    for (const auto index : junction->second) {
+        if (index == use.index || traffic.sections[index].rights.contains(id)) continue;
+        if (edge + 1 == execution.edges.size() || !robot.follows_route(edge + 1)) return Obstacle{FlowReason::NoStop};
+        const auto next = traffic.use(execution.edges[edge + 1]);
+        if (next.index != index) return Obstacle{FlowReason::NoStop};
+        if (auto stop = gate(traffic, path, id, index, {next.forward, edge + 1})) return stop;
+    }
+    return {};
+}
+
+bool conflict_zone(const ReservationSpace& space) {
+    return std::ranges::any_of(space.resources, [](const auto& use) {
+        return std::holds_alternative<ConflictZoneUse>(use);
+    });
+}
+
+std::optional<Obstacle> check_current(const Traffic& traffic, const Trial& trial, const Participant& robot) {
+    const auto& id = robot.execution.id.robot_id;
+    if (!robot.report.accepted || !robot.report.stopping_distance_m || robot.records.unbounded ||
+        !robot.records.occupancy || !robot.execution.surroundings) return Obstacle{FlowReason::InsufficientData};
+    for (const auto& report : traffic.review.sections) {
+        if (report.phase == FlowPhase::Blocked &&
+            std::ranges::find(report.holders, id) != report.holders.end()) return Obstacle{FlowReason::InconsistentFlow};
+        for (const auto& gap : report.gaps) {
+            if (gap.follower != id) continue;
+            if (!gap.required_m) return Obstacle{FlowReason::InsufficientData, gap.leader};
+            if (gap.available_m < *gap.required_m) return Obstacle{FlowReason::Spacing, gap.leader};
+        }
+    }
+    if (robot.report.base_needs_review) return Obstacle{FlowReason::UnsafeBase};
+    if (auto stop = trial.check(id, robot.records.occupancy->space)) return stop;
+    for (const auto& claim : robot.records.committed) {
+        if (claim.space.visit == robot.execution.base_end && conflict_zone(claim.space) &&
+            std::ranges::any_of(claim.space.resources, [](const auto& r) { return std::holds_alternative<NodeUse>(r); })) {
+            return Obstacle{FlowReason::UnsafeBase};
+        }
+        if (auto stop = trial.check(id, claim.space)) return stop;
+    }
+    return {};
+}
+
+FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot) {
+    const auto& execution = robot.execution;
+    const auto& id = execution.id.robot_id;
+    const auto base = execution.base_end;
+    if (const auto stop = check_current(traffic, trial, robot)) return {base, {}, stop->reason, stop->owner};
+    if (robot.pending()) return {base, base, FlowReason::PendingCommand};
+    if (base == execution.edges.size()) return {base, base};
+    if (!robot.ready()) return {base, base, FlowReason::NoStop};
+
+    Entries path;
+    FlowLimit limit{base, base, FlowReason::NoStop};
+    const auto& visits = robot.report.visits;
+    for (const auto& plan : robot.records.planned) {
+        const auto& space = plan.space;
+        if (space.visit <= base) continue;
+        const auto& visit = visits.at(space.visit - visits.front().visit);
+        const bool lane = std::ranges::any_of(space.resources, [](const auto& r) {
+            return std::holds_alternative<LaneUse>(r);
+        });
+        auto stop = lane ? check_edge(traffic, robot, space.visit - 1, path) : std::optional<Obstacle>{};
+        if (!stop) stop = trial.check(id, space);
+        if (stop) {
+            limit.reason = stop->reason;
+            limit.blocker = stop->owner;
+            break;
+        }
+        if (lane) continue;
+        if (visit.stop != StopReason::Candidate || conflict_zone(space)) {
+            limit.reason = visit.stop == StopReason::RequiredExit ? FlowReason::RequiredExit : FlowReason::NoStop;
+            continue;
+        }
+        limit.through = space.visit;
+        limit.reason = FlowReason::EndOfRoute;
+    }
+    // Пробный пакет только добавляет защиту. Ни один участник не освобождает путь по прогнозу.
+    for (const auto& [index, entry] : path) {
+        if (entry.visit > *limit.through) continue;
+        auto& report = traffic.review.sections[index];
+        report.forward = entry.forward;
+        if (std::ranges::find(report.holders, id) == report.holders.end()) report.entries.push_back(id);
+    }
+    trial.include(robot, *limit.through);
+    return limit;
+}
+
+using Order = std::tuple<bool, std::size_t, double, Milliseconds, int, std::string>;
+
+Order order(const Traffic& traffic, const Participant& robot) {
+    const auto& execution = robot.execution;
+    const auto& id = execution.id.robot_id;
+    const auto edge = execution.base_end ? execution.base_end - 1 : 0;
+    const auto index = execution.edges.empty() ? traffic.sections.size() : traffic.use(execution.edges[edge]).index;
+    double front = -std::numeric_limits<double>::infinity();
+    bool entering = true;
+    auto since = traffic.request.snapshot.now;
+    if (index < traffic.sections.size()) {
+        const auto& section = traffic.sections[index];
+        entering = !section.rights.contains(id);
+        const auto it = section.positions.find(id);
+        if (it != section.positions.end()) front = it->second.maximum;
+        for (const auto& demand : section.demands) {
+            if (demand.entry.robot_id == id) since = demand.since;
+        }
+    }
+    return {entering, index, -front, since, -static_cast<int>(robot.priority()), id};
+}
+
+} // namespace
+
+FlowReview review(const PlanningRequest& request, const PlanningResult& result) {
+    Traffic traffic(request, result);
+    Trial trial(traffic);
+    std::vector<std::pair<Order, const Participant*>> chain;
+    for (const auto& [id, robot] : traffic.robots) chain.emplace_back(order(traffic, robot), &robot);
+    std::ranges::sort(chain, {}, [](const auto& item) -> const auto& { return item.first; });
+    for (const auto& [key, robot] : chain) {
+        traffic.review.limits.emplace(robot->execution.id.robot_id, examine(traffic, trial, *robot));
+    }
+    return std::move(traffic.review);
+}
+
+} // namespace traffic_planning_core::flow

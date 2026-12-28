@@ -9,6 +9,7 @@ bool valid_station(const TransportNetwork& graph, const std::string& station, co
 class Resources {
 public:
     Resources(const TransportNetwork& graph, const PlanningSnapshot& snapshot);
+    SectionUse section(const NetworkEdge& edge) const;
     void refresh_zones(ReservationSpace& space) const;
     ReservationSpace node(const std::string& id, std::size_t visit, const OccupiedArea& area) const;
     ReservationSpace lane(const NetworkEdge& edge, std::size_t visit, const OccupiedArea& area) const;

@@ -49,12 +49,15 @@ void Resources::refresh_zones(ReservationSpace& space) const {
     std::ranges::rotate(space.resources, space.resources.begin() + previous);
 }
 
+SectionUse Resources::section(const NetworkEdge& edge) const {
+    auto use = sections_.at(edge.lane).value();
+    use.forward = use.forward == edge.along_lane;
+    return use;
+}
+
 void Resources::add_lane(ReservationSpace& space, const NetworkEdge& edge) const {
     space.resources.emplace_back(LaneUse{edge.lane});
-    if (auto section = sections_.at(edge.lane)) {
-        section->forward = section->forward == edge.along_lane;
-        space.resources.emplace_back(*section);
-    }
+    space.resources.emplace_back(section(edge));
 }
 
 void Resources::add_node(ReservationSpace& space, const ExecutionState& execution, std::size_t visit) const {

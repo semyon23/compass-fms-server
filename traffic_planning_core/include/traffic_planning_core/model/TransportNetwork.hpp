@@ -66,6 +66,8 @@ struct TrafficSection {
     std::optional<std::string> id;
     TrafficMode mode;
     std::vector<SectionLane> lanes;
+    double minimum_gap_m{};
+    std::optional<std::size_t> max_robots{};
 };
 
 struct Transition {

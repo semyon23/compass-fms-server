@@ -12,6 +12,11 @@ add_library(traffic_planning_core STATIC
     src/coordination/Pbs.cpp
     src/coordination/PriorityPolicy.cpp
     src/coordination/Selection.cpp
+    src/coordination/flow/Direction.cpp
+    src/coordination/flow/Review.cpp
+    src/coordination/flow/SectionGeometry.cpp
+    src/coordination/flow/Traffic.cpp
+    src/coordination/flow/Trial.cpp
     src/geometry/Footprint.cpp
     src/geometry/Polygon.cpp
     src/geometry/SweptArea.cpp

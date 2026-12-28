@@ -2,6 +2,7 @@
 
 #include "traffic_planning_core/model/PlanningIds.hpp"
 #include "traffic_planning_core/model/Priority.hpp"
+#include "traffic_planning_core/model/Flow.hpp"
 #include "traffic_planning_core/model/Geometry.hpp"
 #include "traffic_planning_core/model/Conflicts.hpp"
 
@@ -132,6 +133,7 @@ struct PlanningResult {
     ConflictGraph conflicts{};
     std::vector<GroupProposal> proposals{}; // Проверенные расписания, без команд и новых прав.
     Milliseconds now{};
+    FlowReview flow{};
 };
 
 } // namespace traffic_planning_core

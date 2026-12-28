@@ -75,11 +75,12 @@ void add_manual_sections(TransportNetwork& graph, const std::vector<SectionDefin
     for (const auto& input : definitions) {
         const bool known_mode = input.mode == TrafficMode::Automatic || input.mode == TrafficMode::Exclusive ||
                                 input.mode == TrafficMode::SameDirection;
-        if (input.id.empty() || !ids.insert(input.id).second || input.edges.empty() || !known_mode) {
+        if (input.id.empty() || !ids.insert(input.id).second || input.edges.empty() || !known_mode ||
+            !std::isfinite(input.minimum_gap_m) || input.minimum_gap_m < 0 || input.max_robots == 0) {
             issues.push_back({NetworkError::InvalidSection, input.id});
             continue;
         }
-        TrafficSection section{input.id, input.mode, {}};
+        TrafficSection section{input.id, input.mode, {}, input.minimum_gap_m, input.max_robots};
         std::string previous;
         for (const auto& id : input.edges) {
             const auto it = graph.edges.find(id);
