@@ -1,4 +1,5 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
+#include "network/NetworkBuilder.hpp"
 
 #include <utility>
 
@@ -28,6 +29,14 @@ std::expected<PlanningEnvironment, PlanningError>
 TrafficPlanner::prepare_environment(EnvironmentId id) const {
     if (id.map_id.empty()) return std::unexpected(PlanningError::MissingMapId);
     return PlanningEnvironment{std::move(id)};
+}
+
+std::expected<PlanningEnvironment, NetworkIssues>
+TrafficPlanner::prepare_environment(EnvironmentId id, NetworkDefinition definition) const {
+    if (id.map_id.empty()) return std::unexpected(NetworkIssues{{NetworkError::MissingMapId, {}}});
+    auto graph = network::build(std::move(definition));
+    if (!graph) return std::unexpected(std::move(graph.error()));
+    return PlanningEnvironment{std::move(id), std::move(*graph)};
 }
 
 std::expected<PlanningResult, PlanningError>

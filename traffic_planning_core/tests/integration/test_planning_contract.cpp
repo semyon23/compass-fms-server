@@ -48,9 +48,10 @@ TEST_CASE("The snapshot must belong to the prepared environment", "[planning]") 
 TEST_CASE("A previous state cannot migrate silently to a changed environment", "[planning]") {
     Fleet fleet;
     fleet.state.last_applied = fleet.snapshot.id;
-    ++fleet.environment.id.revision;
-    fleet.snapshot.id.environment = fleet.environment.id;
-    CHECK(fleet.planner.plan(fleet.request()) == std::unexpected(PlanningError::EnvironmentMismatch));
+    ++fleet.snapshot.id.environment.revision;
+    const auto revised = fleet.planner.prepare_environment(fleet.snapshot.id.environment).value();
+    CHECK(fleet.planner.plan({revised, fleet.snapshot, fleet.state}) ==
+          std::unexpected(PlanningError::EnvironmentMismatch));
 }
 
 TEST_CASE("Until routing is available neither evaluation nor planning grants movement", "[planning]") {

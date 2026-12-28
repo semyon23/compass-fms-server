@@ -13,6 +13,9 @@ public:
     [[nodiscard]] std::expected<PlanningEnvironment, PlanningError>
     prepare_environment(EnvironmentId id) const;
 
+    [[nodiscard]] std::expected<PlanningEnvironment, NetworkIssues>
+    prepare_environment(EnvironmentId id, NetworkDefinition definition) const;
+
     [[nodiscard]] std::expected<PlanningResult, PlanningError>
     plan(const PlanningRequest& request) const;
 
