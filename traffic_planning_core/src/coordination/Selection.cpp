@@ -50,23 +50,38 @@ bool keep_route(const GroupCost& retained, const GroupCost& best, Milliseconds m
     return retained.total_loss - best.total_loss <= margin;
 }
 
+bool Selection::Option::improves(const std::optional<Option>& previous) const {
+    if (!previous) return true;
+    if (priority != previous->priority) return priority < previous->priority;
+    return better(cost, previous->cost);
+}
+
 std::expected<void, PlanningError> Selection::consider(const Branch& solution) {
+    const auto transfers = policy_.clearance.evaluate(solution.paths);
+    if (!transfers) return std::unexpected(PlanningError::RouteBlocked);
     const auto cost = evaluate_cost(solution.paths, starts_);
     if (!cost) return std::unexpected(cost.error());
-    if (!best_ || better(*cost, best_->cost)) best_ = Option{solution, *cost};
+    for (const auto& order : solution.orders) {
+        if (active(solution.paths, order) && policy_.starts_now(order.before, solution.paths)) {
+            immediate_.insert(order);
+        }
+    }
+    Option candidate{solution, *cost, policy_.cost(solution, *transfers), *transfers};
+    if (candidate.improves(best_)) best_ = candidate;
     const bool preserves_routes = std::ranges::all_of(solution.paths, [&](const auto& pair) {
         const auto& prior = starts_.at(pair.first).retained;
         return !prior || pair.second->edges == prior->edges;
     });
-    if (preserves_routes && (!retained_ || better(*cost, retained_->cost))) {
-        retained_ = Option{solution, *cost};
-    }
+    if (preserves_routes && candidate.improves(retained_)) retained_ = std::move(candidate);
     return {};
 }
 
 bool Selection::write(GroupProposal& result, Milliseconds margin) const {
     if (!best_) return false;
-    const auto& chosen = retained_ && keep_route(retained_->cost, best_->cost, margin) ? *retained_ : *best_;
+    const bool keep = retained_ && retained_->priority == best_->priority &&
+                      keep_route(retained_->cost, best_->cost, margin);
+    const auto& chosen = keep ? *retained_ : *best_;
+    result.transfers = chosen.transfers;
     result.cost = chosen.cost;
     for (const auto& [id, route] : chosen.branch.paths) {
         const auto& start = starts_.at(id);
@@ -74,7 +89,12 @@ bool Selection::write(GroupProposal& result, Milliseconds margin) const {
                                                    *start.free->travel_time, loss(*route, *start.free)});
     }
     for (const auto& order : chosen.branch.orders) {
-        if (active(chosen.branch.paths, order)) result.order.push_back(order);
+        if (!active(chosen.branch.paths, order)) continue;
+        result.order.push_back(order);
+        auto decision = policy_.decision(order, chosen.transfers);
+        decision.countable = decision.ready && policy_.starts_now(order.before, chosen.branch.paths) &&
+                             immediate_.contains({order.after, order.before});
+        result.queue.push_back(std::move(decision));
     }
     return true;
 }

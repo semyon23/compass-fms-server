@@ -1,6 +1,7 @@
 #pragma once
 
 #include "traffic_planning_core/model/PlanningIds.hpp"
+#include "traffic_planning_core/model/Priority.hpp"
 #include "traffic_planning_core/model/Geometry.hpp"
 #include "traffic_planning_core/model/Conflicts.hpp"
 
@@ -83,14 +84,6 @@ struct RouteEstimate {
     bool operator==(const RouteEstimate&) const = default;
 };
 
-struct Passage {
-    std::string robot_id;
-    std::size_t visit{};
-    bool on_lane{};
-    std::string element_id; // ID направленного ребра или узла.
-    auto operator<=>(const Passage&) const = default;
-};
-
 struct PassageOrder {
     Passage before;
     Passage after;
@@ -123,6 +116,9 @@ struct GroupProposal {
     std::size_t branches{};
     bool limited{};
     std::optional<PlanningError> failure{};
+    std::vector<QueueDecision> queue{};
+    std::vector<ClearPath> clearances{};
+    std::vector<PriorityTransfer> transfers{};
     bool operator==(const GroupProposal&) const = default;
 };
 
@@ -135,6 +131,7 @@ struct PlanningResult {
     std::map<std::string, ReservationConflict, std::less<>> blockers{};
     ConflictGraph conflicts{};
     std::vector<GroupProposal> proposals{}; // Проверенные расписания, без команд и новых прав.
+    Milliseconds now{};
 };
 
 } // namespace traffic_planning_core

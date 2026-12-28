@@ -17,6 +17,8 @@ struct Branch {
 
 // Возвращает спорную пару, порядок ещё не выбран.
 std::optional<PassageOrder> first_conflict(const Paths& paths);
+Orders conflicts_on_paths(const Paths& paths);
+const PlannedReservation* reservation_at(const Paths& paths, const Passage& point);
 bool active(const Paths& paths, const PassageOrder& order);
 bool satisfied(const Paths& paths, const PassageOrder& order);
 bool cyclic(const Branch& branch);

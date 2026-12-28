@@ -22,6 +22,7 @@ struct MovementRequest {
     std::string robot_id;
     std::string goal_id;
     std::optional<RoutingWindow> timing{};
+    MissionPriority priority{MissionPriority::Normal};
 };
 
 struct RobotState {
@@ -48,6 +49,7 @@ struct PlanningSnapshot {
 struct GroupSearchOptions {
     std::size_t max_branches{}; // На компоненту, включая корень и неудачные попытки.
     Milliseconds switch_margin{1000};
+    std::optional<std::size_t> max_passes{}; // Предел подтверждённых пропусков готовой заявки.
 };
 
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.

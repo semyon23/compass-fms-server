@@ -1,6 +1,7 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 #include "conflicts/ConflictDetector.hpp"
 #include "coordination/GroupSearch.hpp"
+#include "state/PassageQueue.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
 #include "routing/Sipp.hpp"
@@ -135,6 +136,7 @@ std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest
     FleetAssessment fleet{{request.snapshot.id, {}}, {}};
     auto& [result, estimates] = fleet;
     result.based_on = request.state.last_applied;
+    result.now = request.snapshot.now;
     std::set<std::string> seen;
     for (const auto& execution : request.snapshot.executions) {
         if (!seen.insert(execution.id.robot_id).second) return std::unexpected(PlanningError::InvalidExecution);
@@ -213,6 +215,9 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
         return std::unexpected(PlanningError::FeedbackMismatch);
     }
     auto next = state;
+    if (auto updated = state::update_queue(next.queue, result, feedback); !updated) {
+        return std::unexpected(updated.error());
+    }
     for (const auto& report : result.motion) {
         if (!report.accepted) continue;
         if (report.execution != report.accepted->execution || report.execution.environment != result.source.environment ||

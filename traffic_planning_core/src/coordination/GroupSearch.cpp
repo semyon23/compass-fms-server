@@ -25,6 +25,13 @@ public:
     Groups(const PlanningSnapshot& snapshot, const ReservationTable& live, const Starts& starts)
         : snapshot_(snapshot), live_(live), starts_(starts) {
         for (const auto& [id, start] : starts) {
+            if (start.clearance) {
+                // Только участок препятствия связывает заявки. Диагностический путь после него не выбран.
+                const auto& schedule = *start.free->schedule;
+                const auto& point = start.clearance->waiting.passage;
+                const auto index = 2 * (point.visit - schedule.start_visit) - (point.on_lane ? 1 : 0);
+                initial_.push_back({id, {&schedule.reservations.at(index), 1}});
+            }
             if (start.initial) initial_.push_back({id, start.initial->schedule->reservations});
             if (start.retained && start.retained != start.initial) {
                 initial_.push_back({id, start.retained->schedule->reservations});
@@ -34,7 +41,8 @@ public:
         for (auto& members : graph.groups) groups_.push_back({std::move(members)});
     }
 
-    std::vector<GroupProposal> plan(const IndividualRoutes& routes, const GroupSearchOptions& options) {
+    std::vector<GroupProposal> plan(const IndividualRoutes& routes, const PlanningRequest& request) {
+        const auto& options = *request.group_search;
         for (;;) {
             auto current = std::ranges::find_if(groups_, [&](const auto& item) {
                 return !item.result && std::ranges::any_of(item.members, [&](const auto& id) { return starts_.contains(id); });
@@ -45,7 +53,8 @@ public:
             const auto outside = [&](const auto& id, const auto& route) {
                 return new_dependency(current->members, id, route);
             };
-            const auto other = solve(proposal, starts_, routes, options, outside);
+            const PriorityPolicy policy(request, live_, starts_, current->members);
+            const auto other = solve(proposal, starts_, routes, options, policy, outside);
             if (!other) {
                 current->result = std::move(proposal);
                 continue;
@@ -101,11 +110,21 @@ std::expected<std::vector<GroupProposal>, PlanningError> coordinate(
     const PlanningRequest& request, const ReservationTable& live,
     std::span<const reservations::Estimate> estimates, std::span<const Job> jobs) {
     const auto& options = *request.group_search;
-    if (options.switch_margin.count() < 0) return std::unexpected(PlanningError::InvalidGroupRequest);
+    if (options.switch_margin.count() < 0 || options.max_passes == 0) {
+        return std::unexpected(PlanningError::InvalidGroupRequest);
+    }
+    for (const auto& [key, entry] : request.state.queue) {
+        if (entry.since.count() < 0 || entry.since > request.snapshot.now) {
+            return std::unexpected(PlanningError::InvalidGroupRequest);
+        }
+    }
     std::set<std::string> requests;
     std::set<std::string> robots;
     for (const auto& job : jobs) {
         const auto& movement = job.movement;
+        if (movement.priority < MissionPriority::Low || movement.priority > MissionPriority::Critical) {
+            return std::unexpected(PlanningError::InvalidGroupRequest);
+        }
         if (!movement.timing || movement.request_id.empty() || !requests.insert(movement.request_id).second ||
             !robots.insert(movement.robot_id).second) return std::unexpected(PlanningError::InvalidGroupRequest);
     }
@@ -120,7 +139,7 @@ std::expected<std::vector<GroupProposal>, PlanningError> coordinate(
             starts.emplace(job.robot.robot_id, routes.prepare(job));
         }
     }
-    return Groups(request.snapshot, live, starts).plan(routes, options);
+    return Groups(request.snapshot, live, starts).plan(routes, request);
 }
 
 } // namespace traffic_planning_core::coordination

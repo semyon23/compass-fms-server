@@ -1,6 +1,7 @@
 #include "coordination/IndividualRoutes.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace traffic_planning_core::coordination {
 
@@ -31,6 +32,7 @@ StartRoutes IndividualRoutes::prepare(const Job& job) const {
     const auto initial = route(job, fixed_, fastest);
     if (!initial) {
         start.error = initial.error();
+        if (start.error == PlanningError::RouteBlocked) explain_obstruction(start);
         return start;
     }
     // Сравниваем от одной фактической границы, включая ограничения карты и груза.
@@ -56,6 +58,43 @@ StartRoutes IndividualRoutes::prepare(const Job& job) const {
         else if (retained.error() == PlanningError::SearchLimitReached) start.limited = true;
     }
     return start;
+}
+
+void IndividualRoutes::explain_obstruction(StartRoutes& start) const {
+    const auto& job = start.job;
+    const auto& id = job.robot.robot_id;
+    const routing::TimedOptions fastest{routing::Objective::EarliestArrival};
+    // Удаление стоящего робота допустимо только в диагностической пробе.
+    // Этот путь не попадает в предложение и не открывает проезд.
+    ReservationTable alone;
+    alone.robots.emplace(id, fixed_.robots.at(id));
+    const auto free = route(job, alone, fastest);
+    if (!free) return;
+    std::set<std::string> checked;
+    for (const auto& step : (*free)->schedule->reservations) {
+        const auto conflict = fixed_.blocker(id, step.space);
+        if (!conflict || conflict->protection != Protection::Occupied ||
+            !checked.insert(conflict->owner).second) continue;
+        const auto& owner = fixed_.robots.at(conflict->owner);
+        if (!owner.occupancy->confirmed || (owner.route && (owner.route->pending ||
+            owner.route->base_end != owner.occupancy->space.visit))) continue;
+        auto trial = fixed_;
+        trial.robots.erase(conflict->owner);
+        const auto probe = route(job, trial, fastest);
+        if (!probe) continue;
+        const auto& path = **probe;
+        const auto& spaces = path.schedule->reservations;
+        for (std::size_t i = 1; i < spaces.size(); ++i) {
+            const auto& space = spaces[i].space;
+            if (!reservations::intersects(space, owner.occupancy->space)) continue;
+            const bool lane = i % 2 == 1;
+            Passage passage{id, space.visit, lane, lane ? path.edges[i / 2] : path.nodes[i / 2]};
+            const auto status = owner.occupancy->stationary ? ClearanceStatus::NeedsGoal : ClearanceStatus::NoExit;
+            start.clearance = ClearPath{{job.movement.request_id, passage}, conflict->owner, space, status};
+            start.free = *probe;
+            return;
+        }
+    }
 }
 
 std::expected<Route, PlanningError> IndividualRoutes::replan(

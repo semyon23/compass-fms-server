@@ -13,8 +13,10 @@ Passage identify(const Paths& paths, const std::string& id, const ConflictVisit&
     return {id, point.visit, point.on_lane, point.on_lane ? route.edges.at(index - 1) : route.nodes.at(index)};
 }
 
+} // namespace
+
 // Одинаковый номер посещения после объезда может указывать на другое ребро.
-const PlannedReservation* find(const Paths& paths, const Passage& point) {
+const PlannedReservation* reservation_at(const Paths& paths, const Passage& point) {
     const auto& route = *paths.at(point.robot_id);
     const auto& schedule = *route.schedule;
     if (point.visit < schedule.start_visit) return nullptr;
@@ -24,15 +26,15 @@ const PlannedReservation* find(const Paths& paths, const Passage& point) {
     return &schedule.reservations.at(i * 2 - (point.on_lane ? 1 : 0));
 }
 
+namespace {
+
 bool reaches_on_path(const Passage& from, const Passage& to) {
     if (from.robot_id != to.robot_id) return false;
     if (from.visit != to.visit) return from.visit < to.visit;
     return from.on_lane || !to.on_lane;
 }
 
-} // namespace
-
-std::optional<PassageOrder> first_conflict(const Paths& paths) {
+void visit_conflicts(const Paths& paths, const auto& visit) {
     ReservationTable participants;
     std::vector<conflicts::Alternative> trials;
     for (const auto& [id, route] : paths) {
@@ -40,28 +42,44 @@ std::optional<PassageOrder> first_conflict(const Paths& paths) {
         trials.push_back({id, route->schedule->reservations});
     }
     const auto graph = conflicts::detect(participants, {}, {}, trials);
-    std::optional<PassageOrder> result;
-    auto earliest = Milliseconds::max();
     for (const auto& link : graph.links) {
         for (const auto& event : link.events) {
-            if (!event.overlap || event.kind == ConflictKind::Following || event.overlap->begin >= earliest) continue;
-            earliest = event.overlap->begin;
-            result = PassageOrder{identify(paths, link.first, *event.first), identify(paths, link.second, *event.second)};
+            if (!event.overlap || event.kind == ConflictKind::Following) continue;
+            visit(event.overlap->begin, PassageOrder{identify(paths, link.first, *event.first),
+                                                     identify(paths, link.second, *event.second)});
         }
     }
+}
+
+} // namespace
+
+Orders conflicts_on_paths(const Paths& paths) {
+    Orders result;
+    visit_conflicts(paths, [&](Milliseconds, PassageOrder pair) { result.push_back(std::move(pair)); });
+    return result;
+}
+
+std::optional<PassageOrder> first_conflict(const Paths& paths) {
+    std::optional<PassageOrder> result;
+    auto earliest = Milliseconds::max();
+    visit_conflicts(paths, [&](Milliseconds start, PassageOrder pair) {
+        if (start >= earliest) return;
+        earliest = start;
+        result = std::move(pair);
+    });
     return result;
 }
 
 bool active(const Paths& paths, const PassageOrder& order) {
-    const auto* first = find(paths, order.before);
-    const auto* second = find(paths, order.after);
+    const auto* first = reservation_at(paths, order.before);
+    const auto* second = reservation_at(paths, order.after);
     return first && second && reservations::intersects(first->space, second->space);
 }
 
 bool satisfied(const Paths& paths, const PassageOrder& order) {
     if (!active(paths, order)) return true;
-    const auto& first = find(paths, order.before)->interval;
-    const auto& second = find(paths, order.after)->interval;
+    const auto& first = reservation_at(paths, order.before)->interval;
+    const auto& second = reservation_at(paths, order.after)->interval;
     return first && second && first->end && *first->end <= second->begin;
 }
 
@@ -93,7 +111,7 @@ std::vector<reservations::PassageLimit> limits_for(const TransportNetwork& graph
     for (const auto& order : branch.orders) {
         const auto& point = order.after;
         if (point.robot_id != robot) continue;
-        const auto* leader = find(branch.paths, order.before);
+        const auto* leader = reservation_at(branch.paths, order.before);
         if (!leader) continue;
         const ResourceUse target = point.on_lane ? ResourceUse{LaneUse{graph.edges.at(point.element_id).lane}}
                                                  : ResourceUse{NodeUse{point.element_id}};

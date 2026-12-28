@@ -72,6 +72,34 @@ TEST_CASE("PBS matches all six orders for a three-way crossing with different re
     }
 }
 
+TEST_CASE("All 64 mission priority triples preserve crossing order and break equal ranks by group cost",
+          "[pbs][priority][reference]") {
+    const Times travel{12s, 6s, 5s};
+    for (int code = 0; code < 64; ++code) {
+        auto fleet = junction({}, travel);
+        std::array<int, 3> level{code / 16, (code / 4) % 4, code % 4};
+        CAPTURE(level);
+        for (std::size_t i = 0; i < level.size(); ++i) {
+            fleet.snapshot.movements[i].priority = static_cast<MissionPriority>(level[i]);
+        }
+        std::array order{0, 1, 2};
+        std::ranges::sort(order, [&](int a, int b) {
+            if (level[a] != level[b]) return level[a] > level[b];
+            return travel[a] < travel[b];
+        });
+        const auto group = proposal(fleet);
+        REQUIRE_FALSE(group.failure);
+        CHECK_FALSE(group.limited);
+        CHECK(disjoint(group));
+        Milliseconds available{};
+        for (const auto i : order) {
+            const auto& route = group.routes.at(fleet.snapshot.movements[i].robot_id);
+            CHECK(route.loss == available);
+            available += travel[i];
+        }
+    }
+}
+
 TEST_CASE("A later leader forces the dependent crossing to be scheduled again", "[pbs][chain]") {
     auto fleet = junction({}, {12s, 6s, 5s});
     fleet.snapshot.movements[2].timing->latest_arrival = 5s;

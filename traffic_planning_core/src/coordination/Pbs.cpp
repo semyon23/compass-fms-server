@@ -16,16 +16,18 @@ struct Task {
 class Search {
 public:
     Search(GroupProposal& group, const Starts& starts, const IndividualRoutes& routes,
-           const GroupSearchOptions& options, const NewDependency& outside)
-        : group_(group), starts_(starts), routes_(routes), options_(options), outside_(outside), selection_(starts) {}
+           const GroupSearchOptions& options, const PriorityPolicy& policy, const NewDependency& outside)
+        : group_(group), starts_(starts), routes_(routes), options_(options), policy_(policy),
+          outside_(outside), selection_(starts, policy) {}
 
     std::optional<std::string> run() {
         Branch initial;
         Branch retained;
+        group_.clearances = policy_.clearance.requests();
         bool different = false;
         for (const auto& id : group_.members) {
             const auto it = starts_.find(id);
-            if (it == starts_.end()) continue;
+            if (it == starts_.end() || policy_.clearance.deferred(id)) continue;
             const auto& start = it->second;
             if (start.error) {
                 group_.failure = start.error;
@@ -43,6 +45,9 @@ public:
         if (auto other = explore(queue)) return other;
         if (!selection_.write(group_, options_.switch_margin)) {
             group_.failure = group_.limited ? PlanningError::SearchLimitReached : failure_;
+            if (!group_.limited) {
+                for (auto& request : group_.clearances) request.status = ClearanceStatus::NoExit;
+            }
         }
         return {};
     }
@@ -98,6 +103,7 @@ private:
             if (auto accepted = selection_.consider(branch); !accepted) failure_ = accepted.error();
             return;
         }
+        if (policy_.reverse(*conflict, branch.paths)) std::swap(conflict->before, conflict->after);
         for (int direction = 0; direction < 2; ++direction) {
             auto child = branch;
             child.orders.push_back(*conflict);
@@ -110,6 +116,7 @@ private:
     const Starts& starts_;
     const IndividualRoutes& routes_;
     const GroupSearchOptions& options_;
+    const PriorityPolicy& policy_;
     const NewDependency& outside_;
     Selection selection_;
     PlanningError failure_{PlanningError::NoCompatibleSchedule};
@@ -118,8 +125,9 @@ private:
 } // namespace
 
 std::optional<std::string> solve(GroupProposal& group, const Starts& starts, const IndividualRoutes& routes,
-                                 const GroupSearchOptions& options, const NewDependency& outside) {
-    return Search(group, starts, routes, options, outside).run();
+                                 const GroupSearchOptions& options, const PriorityPolicy& policy,
+                                 const NewDependency& outside) {
+    return Search(group, starts, routes, options, policy, outside).run();
 }
 
 } // namespace traffic_planning_core::coordination

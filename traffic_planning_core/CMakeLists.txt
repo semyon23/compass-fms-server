@@ -5,10 +5,12 @@ option(TRAFFIC_PLANNING_CORE_BUILD_TESTS "Build the standalone Catch2 tests" OFF
 
 add_library(traffic_planning_core STATIC
     src/conflicts/ConflictDetector.cpp
+    src/coordination/Clearance.cpp
     src/coordination/GroupSearch.cpp
     src/coordination/IndividualRoutes.cpp
     src/coordination/Passages.cpp
     src/coordination/Pbs.cpp
+    src/coordination/PriorityPolicy.cpp
     src/coordination/Selection.cpp
     src/geometry/Footprint.cpp
     src/geometry/Polygon.cpp
@@ -31,6 +33,7 @@ add_library(traffic_planning_core STATIC
     src/routing/StaticRouting.cpp
     src/routing/TimedRouting.cpp
     src/routing/Trajectory.cpp
+    src/state/PassageQueue.cpp
 )
 add_library(traffic_planning_core::traffic_planning_core ALIAS traffic_planning_core)
 target_compile_features(traffic_planning_core PUBLIC cxx_std_23)

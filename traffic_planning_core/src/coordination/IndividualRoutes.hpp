@@ -13,6 +13,7 @@ struct StartRoutes {
     std::span<const std::string> previous{};
     std::optional<PlanningError> error{};
     bool limited{};
+    std::optional<ClearPath> clearance{};
 };
 
 using Starts = std::map<std::string, StartRoutes, std::less<>>;
@@ -33,6 +34,7 @@ private:
 
     std::expected<Route, PlanningError> route(const Job& job, const ReservationTable& table,
                                               routing::TimedOptions options) const;
+    void explain_obstruction(StartRoutes& start) const;
 };
 
 } // namespace traffic_planning_core::coordination
