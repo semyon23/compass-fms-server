@@ -1,6 +1,7 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
+#include "reservations/Protection.hpp"
 
 #include <set>
 #include <utility>
@@ -50,8 +51,8 @@ std::expected<RobotInput, PlanningError> resolve_robot(const PlanningRequest& re
     return RobotInput{*robot, profile};
 }
 
-std::expected<MotionAssessment, PlanningError> assess_execution(const PlanningRequest& request,
-                                                              const ExecutionState& execution) {
+std::expected<reservations::Estimate, PlanningError> estimate(const PlanningRequest& request,
+                                                             const ExecutionState& execution) {
     if (execution.id.environment != request.environment.id) return std::unexpected(PlanningError::EnvironmentMismatch);
     const auto robot = resolve_robot(request, execution.id.robot_id);
     if (!robot) return std::unexpected(robot.error());
@@ -63,16 +64,33 @@ std::expected<MotionAssessment, PlanningError> assess_execution(const PlanningRe
         unknown.execution = execution.id;
         unknown.issue = progress.error();
         unknown.review_at = request.snapshot.now;
-        return unknown;
+        return reservations::Estimate{std::move(unknown)};
     }
-    const auto path = routing::remaining_path(input, *progress, robot->profile);
+    auto path = routing::remaining_path(input, *progress, robot->profile);
     if (!path) return std::unexpected(path.error());
     auto report = motion::forecast(input, *progress, *path);
     if (!report) return std::unexpected(report.error());
-    if (auto checked = motion::assess_stops(input, *progress, *path, *report); !checked) {
-        return std::unexpected(checked.error());
+    return reservations::Estimate{std::move(*report), std::move(*path)};
+}
+
+std::expected<void, PlanningError> assess_execution(const PlanningRequest& request, const ExecutionState& execution,
+                                                   reservations::Estimate& estimate, PlanningResult& result) {
+    if (!estimate.report.accepted) return {};
+    const auto& id = execution.id.robot_id;
+    auto& records = result.reservations.robots.at(id);
+    motion::StopConstraints constraints;
+    constraints.pending_extension = records.route && records.route->pending.has_value();
+    if (auto conflict = reservations::first_blocker(result.reservations, id)) {
+        constraints.first_conflict = conflict->requested_visit;
+        result.blockers.emplace(id, *conflict);
     }
-    return report;
+    const auto robot = resolve_robot(request, id);
+    if (!robot) return std::unexpected(robot.error());
+    const motion::AssessmentInput input{request.environment.network(), execution, robot->robot, request.snapshot.now};
+    auto checked = motion::assess_stops(input, constraints, estimate.path, estimate.report);
+    if (!checked) return std::unexpected(checked.error());
+    reservations::update_intervals(records, estimate.report, request.snapshot.now);
+    return {};
 }
 
 } // namespace
@@ -109,12 +127,22 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
     if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     PlanningResult result{request.snapshot.id, {}};
     result.based_on = request.state.last_applied;
+    std::vector<reservations::Estimate> estimates;
     std::set<std::string> seen;
     for (const auto& execution : request.snapshot.executions) {
         if (!seen.insert(execution.id.robot_id).second) return std::unexpected(PlanningError::InvalidExecution);
-        auto report = assess_execution(request, execution);
-        if (!report) return std::unexpected(report.error());
-        result.motion.push_back(std::move(*report));
+        auto value = estimate(request, execution);
+        if (!value) return std::unexpected(value.error());
+        estimates.push_back(std::move(*value));
+    }
+    // Сначала собираем все действующие права. Порядок роботов в снимке не даёт приоритета.
+    auto table = reservations::collect(request, estimates);
+    if (!table) return std::unexpected(table.error());
+    result.reservations = std::move(*table);
+    for (std::size_t i = 0; i < estimates.size(); ++i) {
+        auto checked = assess_execution(request, request.snapshot.executions[i], estimates[i], result);
+        if (!checked) return std::unexpected(checked.error());
+        result.motion.push_back(std::move(estimates[i].report));
     }
     return result;
 }
@@ -137,7 +165,7 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
     if (!result.plans.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     if (feedback.status == ApplicationStatus::Discarded) return state;
     if (state.last_applied == result.source) return state;
-    if (!result.motion.empty() && result.based_on != state.last_applied) {
+    if (result.based_on != state.last_applied) {
         return std::unexpected(PlanningError::FeedbackMismatch);
     }
     auto next = state;
@@ -147,6 +175,7 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
             report.issue != MotionIssue::None) return std::unexpected(PlanningError::FeedbackMismatch);
         next.observations.insert_or_assign(report.execution.robot_id, *report.accepted);
     }
+    next.reservations = result.reservations;
     next.last_applied = result.source;
     return next;
 }

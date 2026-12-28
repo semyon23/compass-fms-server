@@ -22,10 +22,10 @@ long double stopping_distance(long double speed, Milliseconds age, const Braking
         + profile.reserve_m;
 }
 
-Milliseconds review_time(const AssessmentInput& input, const Progress& progress, double distance) {
+Milliseconds review_time(const AssessmentInput& input, const MotionObservation& sample, double distance) {
     const auto& profile = *input.execution.braking;
-    const long double bound = std::max(input.robot.max_speed_mps, *progress.sample.speed_mps);
-    const auto age = input.now - progress.sample.observed_at;
+    const long double bound = std::max(input.robot.max_speed_mps, *sample.speed_mps);
+    const auto age = input.now - sample.observed_at;
     // Для срока пересмотра берём верхнюю границу скорости, а не среднюю по маршруту.
     const auto braking = stopping_distance(bound, age, profile);
     const auto lead = seconds(profile.extension_lead);
@@ -61,10 +61,11 @@ StopReason position_check(const AssessmentInput& input, const VisitForecast& vis
 
 } // namespace
 
-std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const Progress& progress,
+std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const StopConstraints& constraints,
                                               const RemainingPath& path, MotionAssessment& report) {
     const auto& execution = input.execution;
-    const auto& sample = progress.sample;
+    const auto& sample = *report.accepted;
+    const bool pending = execution.command_pending || constraints.pending_extension;
     if (sample.speed_mps && execution.braking) {
         const auto distance = stopping_distance(*sample.speed_mps, input.now - sample.observed_at, *execution.braking);
         if (!std::isfinite(distance) || distance > std::numeric_limits<double>::max()) {
@@ -80,6 +81,7 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
     bool blocked = path.current && context && overlaps_any(*path.current, context->occupied);
     const bool interrupted = sample.status == MotionStatus::Interrupted || sample.status == MotionStatus::Waiting;
     for (auto& visit : report.visits) {
+        if (constraints.first_conflict && *constraints.first_conflict <= visit.visit) blocked = true;
         const auto index = visit.visit - sample.visit;
         const auto& area = index == 0 ? path.current : path.legs[index - 1].at_end;
         if (index && context) {
@@ -101,10 +103,10 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
         if (visit.visit == execution.base_end) {
             report.base_needs_review = reason != StopReason::Candidate;
             report.review_at = execution.braking && sample.speed_mps
-                ? review_time(input, progress, visit.distance_m) : input.now;
+                ? review_time(input, sample, visit.distance_m) : input.now;
         }
         if (visit.visit > execution.base_end) {
-            if (execution.command_pending) {
+            if (pending) {
                 reason = StopReason::PendingCommand;
                 visit.arrival_at.reset();
                 visit.departure_at.reset();
@@ -118,7 +120,7 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
         }
         visit.stop = reason;
     }
-    if (report.base_needs_review || execution.command_pending) report.review_at = input.now;
+    if (report.base_needs_review || pending) report.review_at = input.now;
     report.arrival_at = report.visits.back().arrival_at;
     report.completion_at = report.visits.back().departure_at;
     return {};

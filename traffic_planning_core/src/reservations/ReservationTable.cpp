@@ -1,0 +1,84 @@
+#include "traffic_planning_core/model/Reservations.hpp"
+
+namespace traffic_planning_core {
+namespace {
+
+bool incompatible(const ResourceUse& a, const ResourceUse& b) {
+    if (const auto* first = std::get_if<SectionUse>(&a)) {
+        const auto* second = std::get_if<SectionUse>(&b);
+        return second && first->index == second->index &&
+               (first->exclusive || second->exclusive || first->forward != second->forward);
+    }
+    return a == b;
+}
+
+bool intersects(const ReservationSpace& a, const ReservationSpace& b) {
+    for (const auto& first : a.resources) {
+        for (const auto& second : b.resources) {
+            if (incompatible(first, second)) return true;
+        }
+    }
+    return a.area.overlaps(b.area);
+}
+
+} // namespace
+
+bool TimeWindow::valid() const {
+    return begin.count() >= 0 && (!end || begin < *end);
+}
+
+bool TimeWindow::overlaps(const TimeWindow& other) const {
+    return valid() && other.valid() && (!end || other.begin < *end) && (!other.end || begin < *other.end);
+}
+
+std::optional<ReservationConflict> ReservationTable::blocker(const std::string& robot_id,
+                                                             const ReservationSpace& space) const {
+    if (robot_id.empty() || space.area.empty()) return ReservationConflict{robot_id, 0, space.visit, Protection::Unknown};
+    for (const auto& [owner, records] : robots) {
+        if (records.unbounded) return ReservationConflict{owner, 0, space.visit, Protection::Unknown};
+        if (owner == robot_id) continue;
+        if (records.occupancy && intersects(space, records.occupancy->space)) {
+            return ReservationConflict{owner, records.occupancy->space.visit, space.visit, Protection::Occupied};
+        }
+        for (const auto& claim : records.committed) {
+            if (intersects(space, claim.space)) {
+                const auto reason = claim.pending_command ? Protection::Pending : Protection::Committed;
+                return ReservationConflict{owner, claim.space.visit, space.visit, reason};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<ReservationConflict> ReservationTable::forecasts(const std::string& robot_id,
+    const ReservationSpace& space, const TimeWindow& window) const {
+    std::vector<ReservationConflict> conflicts;
+    if (!window.valid() || robot_id.empty() || space.area.empty()) {
+        return {{robot_id, 0, space.visit, Protection::Unknown}};
+    }
+    for (const auto& [owner, records] : robots) {
+        if (owner == robot_id) continue;
+        for (const auto& plan : records.planned) {
+            if (plan.interval && !window.overlaps(*plan.interval)) continue;
+            if (intersects(space, plan.space)) {
+                conflicts.push_back({owner, plan.space.visit, space.visit, Protection::Forecast});
+            }
+        }
+    }
+    return conflicts;
+}
+
+std::optional<ReservationConflict> ReservationTable::check_batch(std::span<const SpaceRequest> requests) const {
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        const auto& request = requests[i];
+        if (auto conflict = blocker(request.robot_id, request.space)) return conflict;
+        for (const auto& earlier : requests.first(i)) {
+            if (earlier.robot_id != request.robot_id && intersects(earlier.space, request.space)) {
+                return ReservationConflict{earlier.robot_id, earlier.space.visit, request.space.visit, Protection::Requested};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace traffic_planning_core

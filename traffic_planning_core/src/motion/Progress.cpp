@@ -123,11 +123,6 @@ bool valid_arrival(const AssessmentInput& input, const MotionObservation& sample
     return !next || input.execution.edges.empty() || *next == input.execution.edges.front();
 }
 
-bool same_step(const ExecutionId& a, const ExecutionId& b) {
-    return a.robot_id == b.robot_id && a.environment == b.environment &&
-           a.order_id == b.order_id && a.step_id == b.step_id;
-}
-
 } // namespace
 
 std::expected<void, PlanningError> validate_execution(const AssessmentInput& input) {
@@ -162,7 +157,7 @@ std::expected<Progress, MotionIssue> locate(const AssessmentInput& input, const 
     const auto offset = progress_on_route(input, sample);
     if (!offset || !valid_arrival(input, sample)) return std::unexpected(MotionIssue::UncertainPosition);
     const auto it = state.observations.find(execution.id.robot_id);
-    if (it != state.observations.end() && same_step(it->second.execution, execution.id)) {
+    if (it != state.observations.end() && it->second.execution.same_step(execution.id)) {
         const auto& prior = it->second;
         if (execution.id.revision < prior.execution.revision || sample.sequence < prior.sequence ||
             sample.observed_at < prior.observed_at || sample.visit < prior.visit) {

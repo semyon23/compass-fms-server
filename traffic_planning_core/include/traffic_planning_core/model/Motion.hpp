@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,6 +21,10 @@ struct ExecutionId {
     std::string order_id;
     std::string step_id;
     std::uint64_t revision{};
+    [[nodiscard]] bool same_step(const ExecutionId& other) const {
+        return environment == other.environment && robot_id == other.robot_id &&
+               order_id == other.order_id && step_id == other.step_id;
+    }
     bool operator==(const ExecutionId&) const = default;
 };
 
@@ -62,6 +67,12 @@ struct StopContext {
     std::optional<std::size_t> first_blocked_edge{}; // Индекс в полном маршруте, начиная с 0.
 };
 
+struct PendingExtension {
+    std::string command_id;
+    std::size_t end_visit{};
+    bool operator==(const PendingExtension&) const = default;
+};
+
 struct ExecutionState {
     ExecutionId id;
     std::string origin;
@@ -76,6 +87,9 @@ struct ExecutionState {
     bool command_pending{};
     // Дополнительные пределы фактически выданной base по индексам рёбер.
     std::vector<std::optional<double>> issued_speed_limits_mps{};
+    std::optional<PendingExtension> pending_extension{};
+    std::optional<std::string> rejected_extension_id{}; // Подтверждено, что команда не может исполниться.
+    std::map<std::size_t, std::string> station_visits{};
 };
 
 enum class MotionIssue {

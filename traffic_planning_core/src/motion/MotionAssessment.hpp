@@ -38,7 +38,12 @@ std::expected<Progress, MotionIssue> locate(const AssessmentInput& input, const 
 std::expected<MotionAssessment, PlanningError> forecast(const AssessmentInput& input,
                                                        const Progress& progress, const RemainingPath& path);
 
-std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const Progress& progress,
+struct StopConstraints {
+    std::optional<std::size_t> first_conflict{};
+    bool pending_extension{};
+};
+
+std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const StopConstraints& constraints,
                                               const RemainingPath& path, MotionAssessment& report);
 
 double effective_speed(double robot_limit, const NetworkEdge& record, double area_limit);

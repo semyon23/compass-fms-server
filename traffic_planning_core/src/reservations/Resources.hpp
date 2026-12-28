@@ -1,0 +1,29 @@
+#pragma once
+
+#include "traffic_planning_core/PlanningRequest.hpp"
+
+namespace traffic_planning_core::reservations {
+
+bool valid_station(const TransportNetwork& graph, const std::string& station, const std::string& node);
+
+class Resources {
+public:
+    Resources(const TransportNetwork& graph, const PlanningSnapshot& snapshot);
+    void refresh_zones(ReservationSpace& space) const;
+
+    ReservationSpace node(const ExecutionState& execution, std::size_t visit, const OccupiedArea& area) const;
+    ReservationSpace lane(const ExecutionState& execution, std::size_t edge, const OccupiedArea& area) const;
+    ReservationSpace current(const ExecutionState& execution, const MotionObservation& sample,
+                             const OccupiedArea& area) const;
+    ReservationSpace stationary(const RobotState& robot, const OccupiedArea& area) const;
+
+private:
+    ReservationSpace space(std::size_t visit, const OccupiedArea& area) const;
+    void add_lane(ReservationSpace& space, const NetworkEdge& edge) const;
+    void add_node(ReservationSpace& space, const ExecutionState& execution, std::size_t visit) const;
+    const TransportNetwork& graph_;
+    const PlanningSnapshot& snapshot_;
+    std::vector<std::optional<SectionUse>> sections_;
+};
+
+} // namespace traffic_planning_core::reservations

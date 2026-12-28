@@ -2,7 +2,7 @@
 
 #include "traffic_planning_core/model/PlanningIds.hpp"
 #include "traffic_planning_core/model/Geometry.hpp"
-#include "traffic_planning_core/model/Motion.hpp"
+#include "traffic_planning_core/model/Reservations.hpp"
 
 #include <chrono>
 #include <optional>
@@ -32,7 +32,9 @@ enum class PlanningError {
     InvalidGeometry,
     MissingHeight,
     InvalidExecution,
-    InvalidMotionLimits
+    InvalidMotionLimits,
+    InvalidReservation,
+    UnreconciledExecution
 };
 
 enum class Decision {
@@ -50,6 +52,8 @@ struct PlanningResult {
     std::vector<RobotPlan> plans;
     std::vector<MotionAssessment> motion{};
     std::optional<SnapshotId> based_on{};
+    ReservationTable reservations{};
+    std::map<std::string, ReservationConflict, std::less<>> blockers{};
 };
 
 struct RouteEstimate {

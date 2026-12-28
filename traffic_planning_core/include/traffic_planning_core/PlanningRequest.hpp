@@ -25,6 +25,7 @@ struct RobotState {
     std::optional<double> load_speed_limit_mps{};
     std::optional<std::string> incoming_edge_id{}; // Обязательно при старте внутри Transit.
     std::optional<GeometryState> geometry{};
+    std::optional<StationaryObservation> stationary{}; // Подтверждённая стоянка без исполняемого пути.
 };
 
 struct PlanningSnapshot {
@@ -33,6 +34,8 @@ struct PlanningSnapshot {
     std::vector<MovementRequest> movements;
     std::vector<RobotState> robots{};
     std::vector<ExecutionState> executions{};
+    std::map<std::string, Polygon, std::less<>> conflict_zones{};
+    std::vector<ExecutionId> retired{}; // Control подтвердил прекращение всех прав этого исполнения.
 };
 
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.

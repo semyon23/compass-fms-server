@@ -16,6 +16,9 @@ add_library(traffic_planning_core STATIC
     src/network/Topology.cpp
     src/network/TransportNetwork.cpp
     src/planning/TrafficPlanner.cpp
+    src/reservations/ReservationTable.cpp
+    src/reservations/Protection.cpp
+    src/reservations/Resources.cpp
     src/routing/RouteSearch.cpp
     src/routing/StaticRouting.cpp
     src/routing/Trajectory.cpp
