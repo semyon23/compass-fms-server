@@ -1,0 +1,59 @@
+#include "traffic_planning_core/TrafficPlanner.hpp"
+
+#include <utility>
+
+namespace traffic_planning_core {
+namespace {
+
+std::expected<void, PlanningError> check_snapshot(const SnapshotId& id, const PlanningState& state) {
+    if (id.environment.map_id.empty()) return std::unexpected(PlanningError::MissingMapId);
+    if (!state.last_applied) return {};
+    if (id.environment != state.last_applied->environment) {
+        return std::unexpected(PlanningError::EnvironmentMismatch);
+    }
+    if (id.sequence < state.last_applied->sequence) return std::unexpected(PlanningError::StaleSnapshot);
+    return {};
+}
+
+std::expected<void, PlanningError> check_request(const PlanningRequest& request) {
+    if (request.snapshot.id.environment != request.environment.id) {
+        return std::unexpected(PlanningError::EnvironmentMismatch);
+    }
+    return check_snapshot(request.snapshot.id, request.state);
+}
+
+} // namespace
+
+std::expected<PlanningEnvironment, PlanningError>
+TrafficPlanner::prepare_environment(EnvironmentId id) const {
+    if (id.map_id.empty()) return std::unexpected(PlanningError::MissingMapId);
+    return PlanningEnvironment{std::move(id)};
+}
+
+std::expected<PlanningResult, PlanningError>
+TrafficPlanner::plan(const PlanningRequest& request) const {
+    if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
+    // До появления маршрутизации поддерживается только цикл без заявок на движение.
+    if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
+    return PlanningResult{request.snapshot.id, {}};
+}
+
+std::expected<RouteEstimate, PlanningError>
+TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementRequest&) const {
+    if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
+    return std::unexpected(PlanningError::RoutingUnavailable);
+}
+
+std::expected<PlanningState, PlanningError>
+TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult& result,
+                               const ExecutionFeedback& feedback) const {
+    if (feedback.source != result.source) return std::unexpected(PlanningError::FeedbackMismatch);
+    if (const auto valid = check_snapshot(result.source, state); !valid) return std::unexpected(valid.error());
+    if (!result.plans.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
+    if (feedback.status == ApplicationStatus::Discarded) return state;
+    auto next = state;
+    next.last_applied = result.source;
+    return next;
+}
+
+} // namespace traffic_planning_core
