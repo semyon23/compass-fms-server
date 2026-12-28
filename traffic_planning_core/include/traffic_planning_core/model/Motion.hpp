@@ -1,0 +1,118 @@
+#pragma once
+
+#include "traffic_planning_core/model/Geometry.hpp"
+#include "traffic_planning_core/model/PlanningIds.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace traffic_planning_core {
+
+using Milliseconds = std::chrono::milliseconds;
+
+struct ExecutionId {
+    EnvironmentId environment;
+    std::string robot_id;
+    std::string order_id;
+    std::string step_id;
+    std::uint64_t revision{};
+    bool operator==(const ExecutionId&) const = default;
+};
+
+enum class MotionStatus { Moving, Ready, Operating, Waiting, Interrupted };
+
+struct MotionObservation {
+    ExecutionId execution;
+    std::uint64_t sequence{};
+    Milliseconds observed_at{};
+    std::size_t visit{}; // Индекс последнего подтверждённого узла, начальный узел имеет индекс 0.
+    std::string node_id;
+    std::optional<std::string> edge_id{}; // При движении по ребру нужна позиция на его ломаной.
+    std::optional<Point> position{};
+    std::optional<double> speed_mps{}; // Модуль скорости. Отсутствие не означает остановку.
+    MotionStatus status{MotionStatus::Interrupted};
+    bool connected{};
+    bool localized{};
+    bool operator==(const MotionObservation&) const = default;
+};
+
+struct Operation {
+    std::string id;
+    std::size_t visit{};
+    std::optional<Milliseconds> duration{};
+    std::optional<Milliseconds> started_at{};
+};
+
+struct BrakingProfile {
+    double guaranteed_deceleration_mps2{};
+    double possible_acceleration_mps2{};
+    Milliseconds reaction{};
+    Milliseconds extension_lead{}; // Расчёт, передача, принятие и запас на продление.
+    double reserve_m{};
+};
+
+struct StopContext {
+    std::vector<Polygon> no_stop_areas{};
+    std::vector<OccupiedArea> required_exits{};
+    std::vector<OccupiedArea> occupied{};
+    std::optional<std::size_t> first_blocked_edge{}; // Индекс в полном маршруте, начиная с 0.
+};
+
+struct ExecutionState {
+    ExecutionId id;
+    std::string origin;
+    std::vector<std::string> edges;
+    std::size_t base_end{}; // Индекс последнего выданного узла. После него идёт изменяемый путь.
+    std::optional<MotionObservation> observation{};
+    Milliseconds max_observation_age{};
+    double position_tolerance_m{};
+    std::optional<BrakingProfile> braking{};
+    std::optional<StopContext> surroundings{};
+    std::vector<Operation> operations{}; // Только незавершённые операции.
+    bool command_pending{};
+    // Дополнительные пределы фактически выданной base по индексам рёбер.
+    std::vector<std::optional<double>> issued_speed_limits_mps{};
+};
+
+enum class MotionIssue {
+    None, MissingObservation, Disconnected, Unlocalized, WrongExecution, StaleObservation,
+    InvalidObservation, UncertainPosition, RegressingProgress, OutsideBase
+};
+
+enum class StopReason {
+    Candidate, AlreadyIssued, Transit, StopForbidden, InsufficientData, InsufficientDistance,
+    ConflictArea, RequiredExit, BlockedPath, Operation, PendingCommand, Interrupted
+};
+
+struct VisitForecast {
+    std::size_t visit{};
+    std::string node_id;
+    double distance_m{};
+    std::optional<Milliseconds> arrival_at{};
+    std::optional<Milliseconds> departure_at{};
+    StopReason stop{StopReason::InsufficientData};
+    bool operator==(const VisitForecast&) const = default;
+};
+
+struct MotionAssessment {
+    ExecutionId execution;
+    MotionIssue issue{MotionIssue::None};
+    std::optional<MotionObservation> accepted{};
+    double edge_progress_m{};
+    std::optional<double> remaining_m{};
+    std::optional<Milliseconds> travel_time{}; // Только движение.
+    std::optional<Milliseconds> arrival_at{};
+    std::optional<Milliseconds> completion_at{}; // Включает операции в конечном узле.
+    std::optional<double> stopping_distance_m{};
+    std::optional<Milliseconds> review_at{};
+    std::vector<VisitForecast> visits{};
+    std::optional<std::size_t> furthest_stop{}; // Кандидат, не команда и не резерв.
+    bool base_needs_review{true};
+    bool operator==(const MotionAssessment&) const = default;
+};
+
+} // namespace traffic_planning_core

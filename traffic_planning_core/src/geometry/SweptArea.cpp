@@ -117,6 +117,17 @@ Projection OccupiedArea::project(double axis_rad) const {
     return result;
 }
 
+OccupiedArea OccupiedArea::with_position_error(double radius_m) const {
+    auto enlarged = *this;
+    if (radius_m > 0) {
+        for (auto& part : enlarged.parts_) {
+            part.radius += radius_m;
+            part.padding += radius_m;
+        }
+    }
+    return enlarged;
+}
+
 void OccupiedArea::append(OccupiedArea other) {
     parts_.insert(parts_.end(), std::make_move_iterator(other.parts_.begin()),
                   std::make_move_iterator(other.parts_.end()));

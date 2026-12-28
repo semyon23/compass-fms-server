@@ -2,6 +2,7 @@
 
 #include "traffic_planning_core/PlanningEnvironment.hpp"
 #include "traffic_planning_core/PlanningState.hpp"
+#include "traffic_planning_core/model/Motion.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -31,6 +32,7 @@ struct PlanningSnapshot {
     std::chrono::milliseconds now{};
     std::vector<MovementRequest> movements;
     std::vector<RobotState> robots{};
+    std::vector<ExecutionState> executions{};
 };
 
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.

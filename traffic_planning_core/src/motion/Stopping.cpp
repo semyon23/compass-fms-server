@@ -1,0 +1,127 @@
+#include "motion/MotionAssessment.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace traffic_planning_core::motion {
+namespace {
+
+long double seconds(Milliseconds duration) {
+    return static_cast<long double>(duration.count()) / 1000;
+}
+
+// Сначала возможное движение за время от наблюдения до начала торможения.
+// Будущий выезд другого робота не уменьшает требуемое расстояние.
+long double stopping_distance(long double speed, Milliseconds age, const BrakingProfile& profile) {
+    const auto reaction = seconds(age) + seconds(profile.reaction);
+    const auto gained = profile.possible_acceleration_mps2 * reaction;
+    const auto braking_speed = speed + gained;
+    return (speed + gained / 2) * reaction
+        + braking_speed * braking_speed / (2.L * profile.guaranteed_deceleration_mps2)
+        + profile.reserve_m;
+}
+
+Milliseconds review_time(const AssessmentInput& input, const Progress& progress, double distance) {
+    const auto& profile = *input.execution.braking;
+    const long double bound = std::max(input.robot.max_speed_mps, *progress.sample.speed_mps);
+    const auto age = input.now - progress.sample.observed_at;
+    // Для срока пересмотра берём верхнюю границу скорости, а не среднюю по маршруту.
+    const auto braking = stopping_distance(bound, age, profile);
+    const auto lead = seconds(profile.extension_lead);
+    const auto delay = std::floor(((distance - braking) / bound - lead) * 1000);
+    if (!std::isfinite(delay) || delay <= 0 ||
+        delay >= static_cast<long double>((Milliseconds::max() - input.now).count())) return input.now;
+    const auto until_stale = input.execution.max_observation_age - age;
+    return input.now + std::min(until_stale, Milliseconds{static_cast<Milliseconds::rep>(delay)});
+}
+
+bool overlaps_any(const OccupiedArea& area, const std::vector<OccupiedArea>& others) {
+    return std::ranges::any_of(others, [&](const auto& other) { return area.overlaps(other); });
+}
+
+StopReason position_check(const AssessmentInput& input, const VisitForecast& visit,
+                          const std::optional<OccupiedArea>& area, std::optional<double> braking) {
+    const auto& node = input.graph.nodes.at(visit.node_id);
+    if (node.point.rules.usage == NodeUsage::Transit) return StopReason::Transit;
+    if (!node.allows_stop()) return StopReason::StopForbidden;
+    const auto& context = input.execution.surroundings;
+    if (!area || !context || !braking) return StopReason::InsufficientData;
+    if (visit.distance_m < *braking) return StopReason::InsufficientDistance;
+    if (overlaps_any(*area, context->occupied)) return StopReason::BlockedPath;
+    if (overlaps_any(*area, context->required_exits)) return StopReason::RequiredExit;
+    for (const auto& [id, zone] : input.graph.zones) {
+        if (zone.kind == ZoneKind::Blocked && area->touches(zone.vertices)) return StopReason::ConflictArea;
+    }
+    for (const auto& zone : context->no_stop_areas) {
+        if (area->touches(zone)) return StopReason::ConflictArea;
+    }
+    return StopReason::Candidate;
+}
+
+} // namespace
+
+std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const Progress& progress,
+                                              const RemainingPath& path, MotionAssessment& report) {
+    const auto& execution = input.execution;
+    const auto& sample = progress.sample;
+    if (sample.speed_mps && execution.braking) {
+        const auto distance = stopping_distance(*sample.speed_mps, input.now - sample.observed_at, *execution.braking);
+        if (!std::isfinite(distance) || distance > std::numeric_limits<double>::max()) {
+            return std::unexpected(PlanningError::RouteOutOfRange);
+        }
+        report.stopping_distance_m = static_cast<double>(distance);
+    }
+
+    auto mandatory = execution.edges.size();
+    if (sample.status == MotionStatus::Operating) mandatory = sample.visit;
+    for (const auto& operation : execution.operations) mandatory = std::min(mandatory, operation.visit);
+    const auto& context = execution.surroundings;
+    bool blocked = path.current && context && overlaps_any(*path.current, context->occupied);
+    const bool interrupted = sample.status == MotionStatus::Interrupted || sample.status == MotionStatus::Waiting;
+    for (auto& visit : report.visits) {
+        const auto index = visit.visit - sample.visit;
+        const auto& area = index == 0 ? path.current : path.legs[index - 1].at_end;
+        if (index && context) {
+            const auto& leg = path.legs[index - 1];
+            if (context->first_blocked_edge == visit.visit - 1 ||
+                (leg.swept && overlaps_any(*leg.swept, context->occupied))) blocked = true;
+        }
+        const bool at_rest = index == 0 && sample.speed_mps == 0;
+        auto reason = position_check(input, visit, area, at_rest ? std::optional{0.} : report.stopping_distance_m);
+        if (blocked) {
+            reason = StopReason::BlockedPath;
+            visit.arrival_at.reset();
+            visit.departure_at.reset();
+        } else if (visit.visit > mandatory) {
+            reason = StopReason::Operation;
+        } else if (interrupted && index != 0) {
+            reason = StopReason::Interrupted;
+        }
+        if (visit.visit == execution.base_end) {
+            report.base_needs_review = reason != StopReason::Candidate;
+            report.review_at = execution.braking && sample.speed_mps
+                ? review_time(input, progress, visit.distance_m) : input.now;
+        }
+        if (visit.visit > execution.base_end) {
+            if (execution.command_pending) {
+                reason = StopReason::PendingCommand;
+                visit.arrival_at.reset();
+                visit.departure_at.reset();
+            } else if (report.base_needs_review && reason == StopReason::Candidate) {
+                reason = StopReason::InsufficientData;
+            }
+        }
+        if (reason == StopReason::Candidate) {
+            if (visit.visit < execution.base_end) reason = StopReason::AlreadyIssued;
+            else report.furthest_stop = visit.visit;
+        }
+        visit.stop = reason;
+    }
+    if (report.base_needs_review || execution.command_pending) report.review_at = input.now;
+    report.arrival_at = report.visits.back().arrival_at;
+    report.completion_at = report.visits.back().departure_at;
+    return {};
+}
+
+} // namespace traffic_planning_core::motion

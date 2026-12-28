@@ -81,9 +81,11 @@ struct Projection {
 
 class OccupiedArea {
 public:
+    [[nodiscard]] bool empty() const { return parts_.empty(); }
     [[nodiscard]] bool overlaps(const OccupiedArea& other) const;
     [[nodiscard]] bool touches(const Polygon& boundary) const;
     [[nodiscard]] Projection project(double axis_rad) const;
+    [[nodiscard]] OccupiedArea with_position_error(double radius_m) const;
     void append(OccupiedArea other);
     bool operator==(const OccupiedArea&) const = default;
 

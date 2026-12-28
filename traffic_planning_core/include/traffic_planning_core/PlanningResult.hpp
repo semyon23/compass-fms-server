@@ -2,6 +2,7 @@
 
 #include "traffic_planning_core/model/PlanningIds.hpp"
 #include "traffic_planning_core/model/Geometry.hpp"
+#include "traffic_planning_core/model/Motion.hpp"
 
 #include <chrono>
 #include <optional>
@@ -29,7 +30,9 @@ enum class PlanningError {
     UnknownProfile,
     UnknownLoad,
     InvalidGeometry,
-    MissingHeight
+    MissingHeight,
+    InvalidExecution,
+    InvalidMotionLimits
 };
 
 enum class Decision {
@@ -45,6 +48,8 @@ struct RobotPlan {
 struct PlanningResult {
     SnapshotId source;
     std::vector<RobotPlan> plans;
+    std::vector<MotionAssessment> motion{};
+    std::optional<SnapshotId> based_on{};
 };
 
 struct RouteEstimate {

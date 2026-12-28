@@ -2,6 +2,7 @@
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
 
+#include <set>
 #include <utility>
 
 namespace traffic_planning_core {
@@ -22,6 +23,56 @@ std::expected<void, PlanningError> check_request(const PlanningRequest& request)
         return std::unexpected(PlanningError::EnvironmentMismatch);
     }
     return check_snapshot(request.snapshot.id, request.state);
+}
+
+struct RobotInput {
+    const RobotState& robot;
+    const GeometryProfile* profile;
+};
+
+std::expected<RobotInput, PlanningError> resolve_robot(const PlanningRequest& request, const std::string& robot_id) {
+    const RobotState* robot = nullptr;
+    for (const auto& state : request.snapshot.robots) {
+        if (state.robot_id != robot_id || state.robot_id.empty()) continue;
+        if (robot) return std::unexpected(PlanningError::DuplicateRobot);
+        robot = &state;
+    }
+    if (!robot) return std::unexpected(PlanningError::UnknownRobot);
+    const auto& profiles = request.environment.profiles();
+    const GeometryProfile* profile = nullptr;
+    if (robot->geometry) {
+        const auto it = profiles.find(robot->geometry->profile_id);
+        if (it == profiles.end()) return std::unexpected(PlanningError::UnknownProfile);
+        profile = &it->second;
+    } else if (!profiles.empty()) {
+        return std::unexpected(PlanningError::UnknownProfile);
+    }
+    return RobotInput{*robot, profile};
+}
+
+std::expected<MotionAssessment, PlanningError> assess_execution(const PlanningRequest& request,
+                                                              const ExecutionState& execution) {
+    if (execution.id.environment != request.environment.id) return std::unexpected(PlanningError::EnvironmentMismatch);
+    const auto robot = resolve_robot(request, execution.id.robot_id);
+    if (!robot) return std::unexpected(robot.error());
+    const motion::AssessmentInput input{request.environment.network(), execution, robot->robot, request.snapshot.now};
+    if (auto valid = motion::validate_execution(input); !valid) return std::unexpected(valid.error());
+    const auto progress = motion::locate(input, request.state);
+    if (!progress) {
+        MotionAssessment unknown;
+        unknown.execution = execution.id;
+        unknown.issue = progress.error();
+        unknown.review_at = request.snapshot.now;
+        return unknown;
+    }
+    const auto path = routing::remaining_path(input, *progress, robot->profile);
+    if (!path) return std::unexpected(path.error());
+    auto report = motion::forecast(input, *progress, *path);
+    if (!report) return std::unexpected(report.error());
+    if (auto checked = motion::assess_stops(input, *progress, *path, *report); !checked) {
+        return std::unexpected(checked.error());
+    }
+    return report;
 }
 
 } // namespace
@@ -56,7 +107,16 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
     if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
     // Статическая оценка маршрута ещё не позволяет выдать разрешение на движение.
     if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
-    return PlanningResult{request.snapshot.id, {}};
+    PlanningResult result{request.snapshot.id, {}};
+    result.based_on = request.state.last_applied;
+    std::set<std::string> seen;
+    for (const auto& execution : request.snapshot.executions) {
+        if (!seen.insert(execution.id.robot_id).second) return std::unexpected(PlanningError::InvalidExecution);
+        auto report = assess_execution(request, execution);
+        if (!report) return std::unexpected(report.error());
+        result.motion.push_back(std::move(*report));
+    }
+    return result;
 }
 
 std::expected<RouteEstimate, PlanningError>
@@ -64,23 +124,9 @@ TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementReq
     if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
     const auto& graph = request.environment.network();
     if (graph.nodes.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
-    const RobotState* robot = nullptr;
-    for (const auto& state : request.snapshot.robots) {
-        if (state.robot_id != candidate.robot_id || state.robot_id.empty()) continue;
-        if (robot) return std::unexpected(PlanningError::DuplicateRobot);
-        robot = &state;
-    }
-    if (!robot) return std::unexpected(PlanningError::UnknownRobot);
-    const auto& profiles = request.environment.profiles();
-    const GeometryProfile* profile = nullptr;
-    if (robot->geometry) {
-        const auto it = profiles.find(robot->geometry->profile_id);
-        if (it == profiles.end()) return std::unexpected(PlanningError::UnknownProfile);
-        profile = &it->second;
-    } else if (!profiles.empty()) {
-        return std::unexpected(PlanningError::UnknownProfile);
-    }
-    return routing::evaluate(graph, *robot, candidate.goal_id, request.max_route_expansions, profile);
+    const auto input = resolve_robot(request, candidate.robot_id);
+    if (!input) return std::unexpected(input.error());
+    return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions, input->profile);
 }
 
 std::expected<PlanningState, PlanningError>
@@ -90,7 +136,17 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
     if (const auto valid = check_snapshot(result.source, state); !valid) return std::unexpected(valid.error());
     if (!result.plans.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     if (feedback.status == ApplicationStatus::Discarded) return state;
+    if (state.last_applied == result.source) return state;
+    if (!result.motion.empty() && result.based_on != state.last_applied) {
+        return std::unexpected(PlanningError::FeedbackMismatch);
+    }
     auto next = state;
+    for (const auto& report : result.motion) {
+        if (!report.accepted) continue;
+        if (report.execution != report.accepted->execution || report.execution.environment != result.source.environment ||
+            report.issue != MotionIssue::None) return std::unexpected(PlanningError::FeedbackMismatch);
+        next.observations.insert_or_assign(report.execution.robot_id, *report.accepted);
+    }
     next.last_applied = result.source;
     return next;
 }

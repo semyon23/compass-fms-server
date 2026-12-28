@@ -1,4 +1,5 @@
 #include "RouteSearch.hpp"
+#include "StaticRouting.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -87,7 +88,8 @@ class Trajectory {
 public:
     Trajectory(const SearchSpace& space, Pose start) : space_(space), pose_(start) {}
 
-    std::expected<OccupiedArea, PlanningError> follow(const NetworkEdge& record) {
+    std::expected<OccupiedArea, PlanningError> follow(const NetworkEdge& record,
+                                                     std::optional<double> progress_m = {}) {
         const auto& graph = space_.graph;
         const auto& edge = record.edge;
         if (const auto valid = check_height(space_, edge); !valid) return std::unexpected(valid.error());
@@ -95,10 +97,21 @@ public:
         const auto& to = graph.nodes.at(edge.to);
         const auto path = segments(graph, edge);
         OccupiedArea area;
-        if (from.point.rules.usage != NodeUsage::Transit) {
+        std::size_t first = 0;
+        if (progress_m) {
+            double covered = 0;
+            auto previous = from.point.position;
+            while (first + 1 < path.size()) {
+                const Point next = path[first].end;
+                covered += std::hypot(next.x - previous.x, next.y - previous.y);
+                if (covered > *progress_m) break;
+                previous = next;
+                ++first;
+            }
+        } else if (from.point.rules.usage != NodeUsage::Transit) {
             if (auto result = turn_at(from, path.front().heading, area); !result) return std::unexpected(result.error());
         }
-        for (std::size_t i = 0; i < path.size(); ++i) {
+        for (std::size_t i = first; i < path.size(); ++i) {
             const auto& segment = path[i];
             const auto next = i + 1 < path.size() ? std::optional{path[i + 1].heading} : continuation(graph, record);
             double end_heading = segment.heading;
@@ -142,7 +155,55 @@ private:
     Pose pose_;
 };
 
+std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node) {
+    auto area = occupy(*space.footprint, pose);
+    if (!area) return std::unexpected(area.error());
+    const auto& tolerance = node.position_tolerance;
+    const double position = tolerance ? std::max(tolerance->a, tolerance->b) : 0.;
+    const auto angle = std::min(node.heading_tolerance.value_or(0), std::numbers::pi);
+    const auto extra = position + space.footprint->radius_m() * (2 * std::sin(angle / 2));
+    if (!std::isfinite(extra)) return std::unexpected(GeometryError::InvalidPose);
+    return area->with_position_error(extra);
+}
+
 } // namespace
+
+std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion::AssessmentInput& input,
+    const motion::Progress& progress, const GeometryProfile* profile) {
+    const auto space = robot_space(input.graph, input.robot, profile);
+    if (!space) return std::unexpected(space.error());
+    const auto& sample = progress.sample;
+    const auto& node = input.graph.nodes.at(sample.node_id).point;
+    const Pose start{sample.position.value_or(node.position), space->initial_heading_rad};
+    Trajectory trajectory(*space, start);
+    motion::RemainingPath path;
+    if (space->footprint) {
+        const auto actual = sample.position ? occupy(*space->footprint, start) : stop_area(*space, start, node);
+        if (!actual) return std::unexpected(PlanningError::InvalidGeometry);
+        path.current = *actual;
+    }
+    for (auto i = sample.visit; i < input.execution.edges.size(); ++i) {
+        const auto& record = input.graph.edges.at(input.execution.edges[i]);
+        const bool ongoing = i == sample.visit && sample.edge_id.has_value();
+        const auto offset = ongoing ? std::optional{progress.offset_m} : std::nullopt;
+        motion::Leg leg{record.length_m - offset.value_or(0), space->speed_limit_mps};
+        if (space->footprint) {
+            auto swept = trajectory.follow(record, offset);
+            if (!swept) return std::unexpected(swept.error());
+            auto end = stop_area(*space, trajectory.pose(), input.graph.nodes.at(record.edge.to).point);
+            if (!end) return std::unexpected(PlanningError::InvalidGeometry);
+            leg.speed_mps = zone_limit(*space, *swept);
+            leg.swept = std::move(*swept);
+            leg.at_end = std::move(*end);
+        }
+        leg.speed_mps = motion::effective_speed(space->speed_limit_mps, record, leg.speed_mps);
+        const auto& issued = input.execution.issued_speed_limits_mps;
+        if (i < issued.size() && issued[i]) leg.speed_mps = std::min(leg.speed_mps, *issued[i]);
+        if (leg.speed_mps <= 0) return std::unexpected(PlanningError::NoRoute);
+        path.legs.push_back(std::move(leg));
+    }
+    return path;
+}
 
 std::expected<Traversal, PlanningError> SearchSpace::traverse(const std::string& start,
     std::span<const std::string> edges, double heading_rad) const {

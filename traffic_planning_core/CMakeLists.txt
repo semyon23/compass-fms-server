@@ -7,6 +7,9 @@ add_library(traffic_planning_core STATIC
     src/geometry/Footprint.cpp
     src/geometry/Polygon.cpp
     src/geometry/SweptArea.cpp
+    src/motion/Forecast.cpp
+    src/motion/Progress.cpp
+    src/motion/Stopping.cpp
     src/network/MapGeometry.cpp
     src/network/NetworkBuilder.cpp
     src/network/Passages.cpp

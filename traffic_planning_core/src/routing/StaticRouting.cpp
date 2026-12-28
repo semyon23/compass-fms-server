@@ -13,19 +13,16 @@ bool valid_speed(double speed) {
     return std::isfinite(speed) && speed > 0;
 }
 
-std::expected<SearchSpace, PlanningError> search_space(const TransportNetwork& graph,
-    const RobotState& robot, const std::string& goal, const GeometryProfile* profile) {
+} // namespace
+
+std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& graph,
+    const RobotState& robot, const GeometryProfile* profile) {
     if (!graph.nodes.contains(robot.node_id)) return std::unexpected(PlanningError::UnknownStart);
-    if (!graph.nodes.contains(goal) && !graph.stations.contains(goal)) {
-        return std::unexpected(PlanningError::UnknownGoal);
-    }
-    const auto destinations = graph.destinations(goal);
-    if (destinations.empty()) return std::unexpected(PlanningError::DestinationForbidden);
     const auto load_limit = robot.load_speed_limit_mps.value_or(robot.max_speed_mps);
     if (!valid_speed(robot.max_speed_mps) || !valid_speed(load_limit)) {
         return std::unexpected(PlanningError::InvalidSpeedLimit);
     }
-    SearchSpace space{graph, std::min(robot.max_speed_mps, load_limit), {destinations.begin(), destinations.end()}};
+    SearchSpace space{graph, std::min(robot.max_speed_mps, load_limit), {}};
     if (profile) {
         const auto& state = *robot.geometry;
         auto shape = make_footprint(*profile, state);
@@ -39,6 +36,8 @@ std::expected<SearchSpace, PlanningError> search_space(const TransportNetwork& g
     }
     return space;
 }
+
+namespace {
 
 // После вынужденной остановки внутри Transit разрешено только продолжение
 // предыдущего направления. Уже пройденное ребро в оценку не входит.
@@ -65,16 +64,15 @@ std::expected<RouteEstimate, PlanningError> describe(const SearchSpace& space, c
     auto traversal = space.traverse(start, edges, space.initial_heading_rad);
     if (!traversal) return std::unexpected(traversal.error());
     const auto& metrics = traversal->metrics;
-    using Milliseconds = std::chrono::milliseconds;
-    const auto ms = std::round(metrics.seconds * 1000);
-    if (!std::isfinite(ms) || ms >= static_cast<long double>(Milliseconds::max().count()) ||
+    const auto duration = motion::travel_duration(metrics.seconds);
+    if (!duration ||
         metrics.length_m > std::numeric_limits<double>::max() ||
         !std::isfinite(metrics.cost()) || metrics.cost() > std::numeric_limits<double>::max()) {
         return std::unexpected(PlanningError::RouteOutOfRange);
     }
     RouteEstimate result;
     result.geometry = std::move(traversal->geometry);
-    result.travel_time = Milliseconds{static_cast<Milliseconds::rep>(edges.empty() ? 0 : std::max(1.L, ms))};
+    result.travel_time = duration;
     result.length_m = static_cast<double>(metrics.length_m);
     result.penalty_seconds = static_cast<double>(metrics.penalty);
     result.cost_seconds = static_cast<double>(metrics.cost());
@@ -93,9 +91,7 @@ std::optional<PathMetrics> SearchSpace::measure(std::span<const std::string> edg
     if (!limits.empty() && limits.size() != edges.size()) return std::nullopt;
     for (std::size_t i = 0; i < edges.size(); ++i) {
         const auto& record = graph.edges.at(edges[i]);
-        const auto speed = std::min({speed_limit_mps, record.edge.max_speed.value_or(speed_limit_mps),
-                                     record.zone_speed_limit.value_or(speed_limit_mps),
-                                     limits.empty() ? speed_limit_mps : limits[i]});
+        const auto speed = motion::effective_speed(speed_limit_mps, record, limits.empty() ? speed_limit_mps : limits[i]);
         if (speed <= 0) return std::nullopt;
         metrics.length_m += record.length_m;
         metrics.seconds += static_cast<long double>(record.length_m) / speed;
@@ -114,8 +110,14 @@ std::expected<RouteEstimate, PlanningError> evaluate(const TransportNetwork& gra
                                                      const std::string& goal,
                                                      std::optional<std::size_t> max_expansions,
                                                      const GeometryProfile* profile) {
-    const auto space = search_space(graph, robot, goal, profile);
+    auto space = robot_space(graph, robot, profile);
     if (!space) return std::unexpected(space.error());
+    if (!graph.nodes.contains(goal) && !graph.stations.contains(goal)) {
+        return std::unexpected(PlanningError::UnknownGoal);
+    }
+    const auto destinations = graph.destinations(goal);
+    if (destinations.empty()) return std::unexpected(PlanningError::DestinationForbidden);
+    space->goals.insert(destinations.begin(), destinations.end());
     auto prefix = forced_exit(graph, robot);
     if (!prefix) return std::unexpected(prefix.error());
     const auto& start = prefix->empty() ? robot.node_id : graph.edges.at(prefix->back()).edge.to;

@@ -1,0 +1,47 @@
+#pragma once
+
+#include "traffic_planning_core/PlanningRequest.hpp"
+#include "traffic_planning_core/PlanningResult.hpp"
+
+#include <expected>
+
+namespace traffic_planning_core::motion {
+
+struct Progress {
+    MotionObservation sample;
+    double offset_m{};
+};
+
+struct Leg {
+    double length_m{};
+    double speed_mps{};
+    std::optional<OccupiedArea> swept{};
+    std::optional<OccupiedArea> at_end{};
+};
+
+struct RemainingPath {
+    std::optional<OccupiedArea> current{};
+    std::vector<Leg> legs;
+};
+
+struct AssessmentInput {
+    const TransportNetwork& graph;
+    const ExecutionState& execution;
+    const RobotState& robot;
+    Milliseconds now;
+};
+
+std::expected<void, PlanningError> validate_execution(const AssessmentInput& input);
+
+std::expected<Progress, MotionIssue> locate(const AssessmentInput& input, const PlanningState& state);
+
+std::expected<MotionAssessment, PlanningError> forecast(const AssessmentInput& input,
+                                                       const Progress& progress, const RemainingPath& path);
+
+std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const Progress& progress,
+                                              const RemainingPath& path, MotionAssessment& report);
+
+double effective_speed(double robot_limit, const NetworkEdge& record, double area_limit);
+std::optional<Milliseconds> travel_duration(long double seconds);
+
+} // namespace traffic_planning_core::motion

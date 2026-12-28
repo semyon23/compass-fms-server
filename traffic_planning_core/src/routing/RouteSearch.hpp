@@ -2,6 +2,7 @@
 
 #include "traffic_planning_core/PlanningResult.hpp"
 #include "traffic_planning_core/model/TransportNetwork.hpp"
+#include "traffic_planning_core/PlanningRequest.hpp"
 
 #include <expected>
 #include <span>
@@ -39,6 +40,9 @@ struct SearchSpace {
     [[nodiscard]] std::expected<Traversal, PlanningError> traverse(const std::string& start,
         std::span<const std::string> edges, double heading_rad) const;
 };
+
+std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& graph,
+    const RobotState& robot, const GeometryProfile* profile);
 
 class SearchBudget {
 public:
