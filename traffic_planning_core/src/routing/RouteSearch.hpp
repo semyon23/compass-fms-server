@@ -1,0 +1,50 @@
+#pragma once
+
+#include "traffic_planning_core/PlanningResult.hpp"
+#include "traffic_planning_core/model/TransportNetwork.hpp"
+
+#include <expected>
+#include <span>
+
+namespace traffic_planning_core::routing {
+
+using Distances = std::map<std::string, long double, std::less<>>;
+using EdgeIds = std::vector<std::string>;
+
+struct PathMetrics {
+    long double length_m{};
+    long double seconds{};
+    long double penalty{};
+
+    [[nodiscard]] long double cost() const { return seconds + penalty; }
+};
+
+struct SearchSpace {
+    const TransportNetwork& graph;
+    double speed_limit_mps;
+    std::set<std::string> goals;
+
+    [[nodiscard]] std::optional<PathMetrics> measure(std::span<const std::string> edges) const;
+    [[nodiscard]] std::optional<long double> cost(std::size_t transition) const;
+};
+
+class SearchBudget {
+public:
+    explicit SearchBudget(std::optional<std::size_t> limit) : remaining_(limit) {}
+    [[nodiscard]] bool consume() {
+        if (!remaining_) return true;
+        if (*remaining_ == 0) return false;
+        --*remaining_;
+        return true;
+    }
+
+private:
+    std::optional<std::size_t> remaining_;
+};
+
+std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& space, SearchBudget& budget);
+
+std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std::string& start,
+                                            const Distances& lower_bounds, SearchBudget& budget);
+
+} // namespace traffic_planning_core::routing

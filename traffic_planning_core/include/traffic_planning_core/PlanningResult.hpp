@@ -14,7 +14,17 @@ enum class PlanningError {
     EnvironmentMismatch,
     StaleSnapshot,
     FeedbackMismatch,
-    RoutingUnavailable
+    RoutingUnavailable,
+    UnknownRobot,
+    DuplicateRobot,
+    UnknownStart,
+    InvalidArrival,
+    InvalidSpeedLimit,
+    UnknownGoal,
+    DestinationForbidden,
+    NoRoute,
+    SearchLimitReached,
+    RouteOutOfRange
 };
 
 enum class Decision {
@@ -34,6 +44,13 @@ struct PlanningResult {
 
 struct RouteEstimate {
     std::optional<std::chrono::milliseconds> travel_time;
+    std::vector<std::string> nodes;
+    std::vector<std::string> edges;
+    double length_m{};
+    double penalty_seconds{};
+    double cost_seconds{}; // Время до округления плюс штрафы.
+
+    bool operator==(const RouteEstimate&) const = default;
 };
 
 } // namespace traffic_planning_core

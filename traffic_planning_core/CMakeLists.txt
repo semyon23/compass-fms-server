@@ -10,6 +10,8 @@ add_library(traffic_planning_core STATIC
     src/network/Topology.cpp
     src/network/TransportNetwork.cpp
     src/planning/TrafficPlanner.cpp
+    src/routing/RouteSearch.cpp
+    src/routing/StaticRouting.cpp
 )
 add_library(traffic_planning_core::traffic_planning_core ALIAS traffic_planning_core)
 target_compile_features(traffic_planning_core PUBLIC cxx_std_23)

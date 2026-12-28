@@ -29,7 +29,7 @@ void mark_components(TransportNetwork& graph) {
 
 void build_transitions(TransportNetwork& graph, NetworkIssues& issues) {
     std::set<std::string> reached;
-    for (const auto& [id, node] : graph.nodes) {
+    for (auto& [id, node] : graph.nodes) {
         if (node.point.rules.usage == NodeUsage::Transit) continue;
         for (const auto& first : node.outgoing) {
             Transition transition{id, {}, {}};
@@ -41,24 +41,26 @@ void build_transitions(TransportNetwork& graph, NetworkIssues& issues) {
                     issues.push_back({NetworkError::InvalidShape, current->edge.id, first});
                     return;
                 }
-                const auto& to = graph.nodes.at(current->edge.to);
+                auto& to = graph.nodes.at(current->edge.to);
                 if (to.point.rules.usage != NodeUsage::Transit) {
                     transition.to = to.point.id;
+                    node.outgoing_transitions.push_back(graph.transitions.size());
+                    to.incoming_transitions.push_back(graph.transitions.size());
                     graph.transitions.push_back(std::move(transition));
                     break;
                 }
                 reached.insert(to.point.id);
-                // Проверка Transit уже исключила ветвление и вынужденный разворот.
-                const auto next = std::ranges::find_if(to.outgoing, [&](const auto& candidate) {
-                    return graph.edges.at(candidate).edge.to != current->edge.from;
-                });
-                if (next == to.outgoing.end() || transition.edges.size() > graph.nodes.size()) {
+                if (transition.edges.size() > graph.nodes.size()) {
                     issues.push_back({NetworkError::TransitCycle, to.point.id});
                     return;
                 }
-                current = &graph.edges.at(*next);
+                current = &graph.edges.at(*current->next_in_transit);
             }
         }
+        // При равной стоимости параллельных рёбер выбор не зависит от порядка импорта.
+        std::ranges::sort(node.outgoing_transitions, {}, [&](std::size_t index) -> const std::string& {
+            return graph.transitions[index].edges.front();
+        });
     }
     for (const auto& [id, node] : graph.nodes) {
         if (node.point.rules.usage == NodeUsage::Transit && !reached.contains(id)) {

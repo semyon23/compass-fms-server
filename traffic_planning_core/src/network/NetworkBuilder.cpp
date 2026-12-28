@@ -154,20 +154,22 @@ void add_edges(TransportNetwork& graph, std::vector<Edge>& edges, NetworkIssues&
     }
 }
 
-void validate_transit(const TransportNetwork& graph, NetworkIssues& issues) {
+void link_transit_edges(TransportNetwork& graph, NetworkIssues& issues) {
     for (const auto& [id, node] : graph.nodes) {
         if (node.point.rules.usage != NodeUsage::Transit) continue;
         if (node.neighbours.size() > 2) issues.push_back({NetworkError::TransitBranch, id});
         if (node.incoming.empty()) issues.push_back({NetworkError::TransitDeadEnd, id});
         for (const auto& entry : node.incoming) {
-            const auto& from = graph.edges.at(entry).edge.from;
-            const auto count = std::ranges::count_if(node.outgoing, [&](const auto& exit) {
-                return graph.edges.at(exit).edge.to != from;
-            });
-            if (!count) issues.push_back({NetworkError::TransitDeadEnd, id, entry});
-            if (count > 1 && node.neighbours.size() <= 2) {
-                issues.push_back({NetworkError::TransitBranch, id, entry});
+            auto& incoming = graph.edges.at(entry);
+            for (const auto& exit : node.outgoing) {
+                if (graph.edges.at(exit).edge.to == incoming.edge.from) continue;
+                if (incoming.next_in_transit) {
+                    if (node.neighbours.size() <= 2) issues.push_back({NetworkError::TransitBranch, id, entry});
+                    break;
+                }
+                incoming.next_in_transit = exit;
             }
+            if (!incoming.next_in_transit) issues.push_back({NetworkError::TransitDeadEnd, id, entry});
         }
     }
 }
@@ -186,7 +188,7 @@ std::expected<TransportNetwork, NetworkIssues> build(NetworkDefinition input) {
     add_stations(graph, input, issues);
     if (graph.nodes.empty()) issues.push_back({NetworkError::EmptyNetwork, {}});
     add_edges(graph, input.edges, issues);
-    validate_transit(graph, issues);
+    link_transit_edges(graph, issues);
     for (auto& zone : input.zones) {
         const auto id = zone.id;
         if (!valid_id(id, graph.zones.contains(id), issues)) continue;
@@ -194,6 +196,7 @@ std::expected<TransportNetwork, NetworkIssues> build(NetworkDefinition input) {
         graph.zones.emplace(id, std::move(zone));
     }
     if (!issues.empty()) return std::unexpected(std::move(issues));
+    apply_static_zones(graph);
     build_topology(graph, input.sections, issues);
     if (!issues.empty()) return std::unexpected(std::move(issues));
     return graph;

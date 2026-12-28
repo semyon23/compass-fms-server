@@ -54,7 +54,7 @@ TEST_CASE("A previous state cannot migrate silently to a changed environment", "
           std::unexpected(PlanningError::EnvironmentMismatch));
 }
 
-TEST_CASE("Until routing is available neither evaluation nor planning grants movement", "[planning]") {
+TEST_CASE("An environment without a network cannot evaluate or grant movement", "[planning]") {
     Fleet fleet;
     const MovementRequest move{"request", "R1", "A"};
     const auto unavailable = std::unexpected(PlanningError::RoutingUnavailable);

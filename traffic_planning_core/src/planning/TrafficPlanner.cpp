@@ -1,5 +1,6 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 #include "network/NetworkBuilder.hpp"
+#include "routing/StaticRouting.hpp"
 
 #include <utility>
 
@@ -42,15 +43,24 @@ TrafficPlanner::prepare_environment(EnvironmentId id, NetworkDefinition definiti
 std::expected<PlanningResult, PlanningError>
 TrafficPlanner::plan(const PlanningRequest& request) const {
     if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
-    // До появления маршрутизации поддерживается только цикл без заявок на движение.
+    // Статическая оценка маршрута ещё не позволяет выдать разрешение на движение.
     if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     return PlanningResult{request.snapshot.id, {}};
 }
 
 std::expected<RouteEstimate, PlanningError>
-TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementRequest&) const {
+TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementRequest& candidate) const {
     if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
-    return std::unexpected(PlanningError::RoutingUnavailable);
+    const auto& graph = request.environment.network();
+    if (graph.nodes.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
+    const RobotState* robot = nullptr;
+    for (const auto& state : request.snapshot.robots) {
+        if (state.robot_id != candidate.robot_id || state.robot_id.empty()) continue;
+        if (robot) return std::unexpected(PlanningError::DuplicateRobot);
+        robot = &state;
+    }
+    if (!robot) return std::unexpected(PlanningError::UnknownRobot);
+    return routing::evaluate(graph, *robot, candidate.goal_id, request.max_route_expansions);
 }
 
 std::expected<PlanningState, PlanningError>

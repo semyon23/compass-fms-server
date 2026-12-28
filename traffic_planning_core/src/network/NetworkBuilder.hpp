@@ -10,6 +10,8 @@ std::expected<TransportNetwork, NetworkIssues> build(NetworkDefinition definitio
 
 bool valid_zone(const Zone& zone);
 
+void apply_static_zones(TransportNetwork& graph);
+
 std::vector<Point> canonical_shape(const TransportNetwork& graph, const Edge& edge);
 
 void build_passages(TransportNetwork& graph, NetworkIssues& issues);

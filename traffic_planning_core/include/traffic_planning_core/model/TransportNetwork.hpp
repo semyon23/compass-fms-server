@@ -31,6 +31,8 @@ struct NetworkNode {
     std::vector<std::string> outgoing{};
     std::set<std::string> neighbours{};  // Все физические связи, включая закрытые.
     std::size_t component{}; // Слабая связность по открытым направлениям.
+    std::vector<std::size_t> incoming_transitions{};
+    std::vector<std::size_t> outgoing_transitions{};
 
     [[nodiscard]] bool allows_stop() const;
     [[nodiscard]] bool allows_destination() const;
@@ -42,6 +44,9 @@ struct NetworkEdge {
     double length_m{};
     std::size_t lane{};
     bool along_lane{};
+    std::optional<std::string> next_in_transit{};
+    // Предварительное ограничение всей ломаной по зонам карты. Ноль означает запрет.
+    std::optional<double> zone_speed_limit{};
 };
 
 // Индексы проездов и участков действуют только внутри подготовленной версии.

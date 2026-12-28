@@ -3,11 +3,15 @@ include(Catch)
 
 add_executable(traffic_planning_core_tests
     unit/test_node_rules.cpp
+    unit/test_route_search.cpp
     integration/test_planning_contract.cpp
+    integration/test_route_evaluation.cpp
     integration/test_transport_network.cpp
     scenarios/test_network_maps.cpp
+    scenarios/test_static_routes.cpp
 )
 set_target_properties(traffic_planning_core_tests PROPERTIES CXX_EXTENSIONS OFF)
+target_include_directories(traffic_planning_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(traffic_planning_core_tests PRIVATE
     traffic_planning_core::traffic_planning_core
     Catch2::Catch2WithMain

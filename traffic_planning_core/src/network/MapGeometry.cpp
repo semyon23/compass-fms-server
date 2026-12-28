@@ -26,6 +26,30 @@ bool intersects(Point a, Point b, Point c, Point d) {
     return abc * abd < 0 && cda * cdb < 0;
 }
 
+bool touches_polygon(Point a, Point b, const std::vector<Point>& polygon) {
+    bool inside = false;
+    Point previous = polygon.back();
+    for (Point next : polygon) {
+        if (intersects(a, b, previous, next)) return true;
+        // Если граница не пересечена, достаточно проверить один конец отрезка.
+        if ((previous.y > a.y) != (next.y > a.y) &&
+            (turn(previous, next, a) > 0) == (next.y > previous.y)) {
+            inside = !inside;
+        }
+        previous = next;
+    }
+    return inside;
+}
+
+bool touches_zone(const TransportNetwork& graph, const Edge& edge, const Zone& zone) {
+    Point previous = graph.nodes.at(edge.from).point.position;
+    for (const Point next : edge.shape) {
+        if (touches_polygon(previous, next, zone.vertices)) return true;
+        previous = next;
+    }
+    return touches_polygon(previous, graph.nodes.at(edge.to).point.position, zone.vertices);
+}
+
 bool simple_polygon(const std::vector<Point>& points) {
     const auto n = points.size();
     if (n < 3) return false;
@@ -54,6 +78,16 @@ bool valid_zone(const Zone& zone) {
         return zone.max_speed && std::isfinite(*zone.max_speed) && *zone.max_speed > 0;
     }
     return false;
+}
+
+void apply_static_zones(TransportNetwork& graph) {
+    for (const auto& [id, zone] : graph.zones) {
+        const double limit = zone.max_speed.value_or(0);
+        for (auto& [edge_id, record] : graph.edges) {
+            if (record.zone_speed_limit && *record.zone_speed_limit <= limit) continue;
+            if (touches_zone(graph, record.edge, zone)) record.zone_speed_limit = limit;
+        }
+    }
 }
 
 // Сопоставляем только одинаковые ломаные. Дополнительные точки на прямом

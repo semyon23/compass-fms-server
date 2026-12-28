@@ -4,6 +4,8 @@
 #include "traffic_planning_core/PlanningState.hpp"
 
 #include <chrono>
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,10 +17,19 @@ struct MovementRequest {
     std::string goal_id;
 };
 
+struct RobotState {
+    std::string robot_id;
+    std::string node_id;
+    double max_speed_mps{};
+    std::optional<double> load_speed_limit_mps{};
+    std::optional<std::string> incoming_edge_id{}; // Обязательно при старте внутри Transit.
+};
+
 struct PlanningSnapshot {
     SnapshotId id;
     std::chrono::milliseconds now{};
     std::vector<MovementRequest> movements;
+    std::vector<RobotState> robots{};
 };
 
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.
@@ -26,6 +37,8 @@ struct PlanningRequest {
     const PlanningEnvironment& environment;
     const PlanningSnapshot& snapshot;
     const PlanningState& state;
+    // Общий предел извлечённых для обработки узлов Дейкстры и A*.
+    std::optional<std::size_t> max_route_expansions{};
 };
 
 } // namespace traffic_planning_core
