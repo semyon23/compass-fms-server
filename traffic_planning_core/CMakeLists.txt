@@ -19,8 +19,11 @@ add_library(traffic_planning_core STATIC
     src/reservations/ReservationTable.cpp
     src/reservations/Protection.cpp
     src/reservations/Resources.cpp
+    src/reservations/SafeIntervals.cpp
     src/routing/RouteSearch.cpp
+    src/routing/Sipp.cpp
     src/routing/StaticRouting.cpp
+    src/routing/TimedRouting.cpp
     src/routing/Trajectory.cpp
 )
 add_library(traffic_planning_core::traffic_planning_core ALIAS traffic_planning_core)

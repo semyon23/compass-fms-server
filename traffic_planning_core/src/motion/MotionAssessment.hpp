@@ -17,6 +17,7 @@ struct Leg {
     double speed_mps{};
     std::optional<OccupiedArea> swept{};
     std::optional<OccupiedArea> at_end{};
+    double heading_rad{};
 };
 
 struct RemainingPath {
@@ -42,6 +43,9 @@ struct StopConstraints {
     std::optional<std::size_t> first_conflict{};
     bool pending_extension{};
 };
+
+StopReason holding_position(const TransportNetwork& graph, const std::string& id,
+                            const OccupiedArea& area, const StopContext& context);
 
 std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const StopConstraints& constraints,
                                               const RemainingPath& path, MotionAssessment& report);

@@ -5,6 +5,7 @@ add_executable(traffic_planning_core_tests
     unit/test_geometry.cpp
     unit/test_node_rules.cpp
     unit/test_reservation_table.cpp
+    unit/test_safe_intervals.cpp
     unit/test_route_search.cpp
     integration/test_planning_contract.cpp
     integration/test_geometry_contract.cpp
@@ -12,11 +13,14 @@ add_executable(traffic_planning_core_tests
     integration/test_motion_time.cpp
     integration/test_reservation_lifecycle.cpp
     integration/test_route_evaluation.cpp
+    integration/test_timed_evaluation.cpp
     integration/test_transport_network.cpp
     scenarios/test_network_maps.cpp
     scenarios/test_geometry_routes.cpp
     scenarios/test_motion_stops.cpp
     scenarios/test_reserved_routes.cpp
+    scenarios/test_sipp_routes.cpp
+    scenarios/test_sipp_reference.cpp
     scenarios/test_static_routes.cpp
 )
 set_target_properties(traffic_planning_core_tests PROPERTIES CXX_EXTENSIONS OFF)

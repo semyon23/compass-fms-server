@@ -1,0 +1,35 @@
+#pragma once
+
+#include "routing/RouteSearch.hpp"
+#include "reservations/Protection.hpp"
+#include "reservations/Resources.hpp"
+#include "reservations/SafeIntervals.hpp"
+
+namespace traffic_planning_core::routing {
+
+struct TimedStart {
+    std::string node;
+    Pose pose;
+    std::optional<std::string> incoming;
+    std::size_t visit{};
+    Milliseconds time{};
+    const StopContext& context;
+    std::optional<std::string> closed_edge{};
+};
+
+struct TimedSearch {
+    const SearchSpace& space;
+    const reservations::Resources& resources;
+    const reservations::Calendar& calendar;
+    const TimedStart& start;
+    const std::string& goal;
+    Milliseconds deadline;
+};
+
+std::expected<RouteEstimate, PlanningError> sipp(const TimedSearch& search, SearchBudget& budget);
+
+std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest& request,
+    const MovementRequest& candidate, const RobotState& robot, const GeometryProfile* profile,
+    const ReservationTable& table, std::span<const reservations::Estimate> estimates);
+
+} // namespace traffic_planning_core::routing

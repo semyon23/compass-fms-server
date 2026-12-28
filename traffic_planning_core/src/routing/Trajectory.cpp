@@ -155,6 +155,8 @@ private:
     Pose pose_;
 };
 
+} // namespace
+
 std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node) {
     auto area = occupy(*space.footprint, pose);
     if (!area) return std::unexpected(area.error());
@@ -166,7 +168,24 @@ std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, P
     return area->with_position_error(extra);
 }
 
-} // namespace
+std::expected<motion::Leg, PlanningError> SearchSpace::leg(const NetworkEdge& record, Pose start,
+                                                          std::optional<double> offset) const {
+    motion::Leg result{record.length_m - offset.value_or(0), speed_limit_mps};
+    if (footprint) {
+        Trajectory trajectory(*this, start);
+        auto swept = trajectory.follow(record, offset);
+        if (!swept) return std::unexpected(swept.error());
+        auto end = stop_area(*this, trajectory.pose(), graph.nodes.at(record.edge.to).point);
+        if (!end) return std::unexpected(PlanningError::InvalidGeometry);
+        result.speed_mps = zone_limit(*this, *swept);
+        result.swept = std::move(*swept);
+        result.at_end = std::move(*end);
+        result.heading_rad = trajectory.pose().heading_rad;
+    }
+    result.speed_mps = motion::effective_speed(speed_limit_mps, record, result.speed_mps);
+    if (result.speed_mps <= 0) return std::unexpected(PlanningError::NoRoute);
+    return result;
+}
 
 std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion::AssessmentInput& input,
     const motion::Progress& progress, const GeometryProfile* profile) {
@@ -174,8 +193,7 @@ std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion:
     if (!space) return std::unexpected(space.error());
     const auto& sample = progress.sample;
     const auto& node = input.graph.nodes.at(sample.node_id).point;
-    const Pose start{sample.position.value_or(node.position), space->initial_heading_rad};
-    Trajectory trajectory(*space, start);
+    Pose start{sample.position.value_or(node.position), space->initial_heading_rad};
     motion::RemainingPath path;
     if (space->footprint) {
         const auto actual = sample.position ? occupy(*space->footprint, start) : stop_area(*space, start, node);
@@ -186,21 +204,12 @@ std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion:
         const auto& record = input.graph.edges.at(input.execution.edges[i]);
         const bool ongoing = i == sample.visit && sample.edge_id.has_value();
         const auto offset = ongoing ? std::optional{progress.offset_m} : std::nullopt;
-        motion::Leg leg{record.length_m - offset.value_or(0), space->speed_limit_mps};
-        if (space->footprint) {
-            auto swept = trajectory.follow(record, offset);
-            if (!swept) return std::unexpected(swept.error());
-            auto end = stop_area(*space, trajectory.pose(), input.graph.nodes.at(record.edge.to).point);
-            if (!end) return std::unexpected(PlanningError::InvalidGeometry);
-            leg.speed_mps = zone_limit(*space, *swept);
-            leg.swept = std::move(*swept);
-            leg.at_end = std::move(*end);
-        }
-        leg.speed_mps = motion::effective_speed(space->speed_limit_mps, record, leg.speed_mps);
+        auto leg = space->leg(record, start, offset);
+        if (!leg) return std::unexpected(leg.error());
         const auto& issued = input.execution.issued_speed_limits_mps;
-        if (i < issued.size() && issued[i]) leg.speed_mps = std::min(leg.speed_mps, *issued[i]);
-        if (leg.speed_mps <= 0) return std::unexpected(PlanningError::NoRoute);
-        path.legs.push_back(std::move(leg));
+        if (i < issued.size() && issued[i]) leg->speed_mps = std::min(leg->speed_mps, *issued[i]);
+        start = {input.graph.nodes.at(record.edge.to).point.position, leg->heading_rad};
+        path.legs.push_back(std::move(*leg));
     }
     return path;
 }

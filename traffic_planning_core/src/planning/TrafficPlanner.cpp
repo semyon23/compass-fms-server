@@ -1,6 +1,7 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
+#include "routing/Sipp.hpp"
 #include "reservations/Protection.hpp"
 
 #include <set>
@@ -120,14 +121,17 @@ TrafficPlanner::prepare_environment(EnvironmentId id, NetworkDefinition definiti
     return PlanningEnvironment{std::move(id), std::move(*graph), std::move(registry)};
 }
 
-std::expected<PlanningResult, PlanningError>
-TrafficPlanner::plan(const PlanningRequest& request) const {
-    if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
-    // Статическая оценка маршрута ещё не позволяет выдать разрешение на движение.
-    if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
-    PlanningResult result{request.snapshot.id, {}};
-    result.based_on = request.state.last_applied;
+namespace {
+
+struct FleetAssessment {
+    PlanningResult result;
     std::vector<reservations::Estimate> estimates;
+};
+
+std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest& request) {
+    FleetAssessment fleet{{request.snapshot.id, {}}, {}};
+    auto& [result, estimates] = fleet;
+    result.based_on = request.state.last_applied;
     std::set<std::string> seen;
     for (const auto& execution : request.snapshot.executions) {
         if (!seen.insert(execution.id.robot_id).second) return std::unexpected(PlanningError::InvalidExecution);
@@ -142,9 +146,21 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
     for (std::size_t i = 0; i < estimates.size(); ++i) {
         auto checked = assess_execution(request, request.snapshot.executions[i], estimates[i], result);
         if (!checked) return std::unexpected(checked.error());
-        result.motion.push_back(std::move(estimates[i].report));
     }
-    return result;
+    return fleet;
+}
+
+} // namespace
+
+std::expected<PlanningResult, PlanningError>
+TrafficPlanner::plan(const PlanningRequest& request) const {
+    if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
+    // Проба маршрута ещё не позволяет выдать разрешение на движение.
+    if (!request.snapshot.movements.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
+    auto fleet = assess_fleet(request);
+    if (!fleet) return std::unexpected(fleet.error());
+    for (auto& estimate : fleet->estimates) fleet->result.motion.push_back(std::move(estimate.report));
+    return std::move(fleet->result);
 }
 
 std::expected<RouteEstimate, PlanningError>
@@ -154,6 +170,12 @@ TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementReq
     if (graph.nodes.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     const auto input = resolve_robot(request, candidate.robot_id);
     if (!input) return std::unexpected(input.error());
+    if (candidate.timing) {
+        const auto fleet = assess_fleet(request);
+        if (!fleet) return std::unexpected(fleet.error());
+        return routing::evaluate_timed(request, candidate, input->robot, input->profile,
+                                       fleet->result.reservations, fleet->estimates);
+    }
     return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions, input->profile);
 }
 

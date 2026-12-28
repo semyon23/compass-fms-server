@@ -10,6 +10,8 @@ class Resources {
 public:
     Resources(const TransportNetwork& graph, const PlanningSnapshot& snapshot);
     void refresh_zones(ReservationSpace& space) const;
+    ReservationSpace node(const std::string& id, std::size_t visit, const OccupiedArea& area) const;
+    ReservationSpace lane(const NetworkEdge& edge, std::size_t visit, const OccupiedArea& area) const;
 
     ReservationSpace node(const ExecutionState& execution, std::size_t visit, const OccupiedArea& area) const;
     ReservationSpace lane(const ExecutionState& execution, std::size_t edge, const OccupiedArea& area) const;
@@ -25,5 +27,7 @@ private:
     const PlanningSnapshot& snapshot_;
     std::vector<std::optional<SectionUse>> sections_;
 };
+
+bool intersects(const ReservationSpace& a, const ReservationSpace& b);
 
 } // namespace traffic_planning_core::reservations

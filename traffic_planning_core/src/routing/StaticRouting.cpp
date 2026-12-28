@@ -37,8 +37,6 @@ std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& gr
     return space;
 }
 
-namespace {
-
 // После вынужденной остановки внутри Transit разрешено только продолжение
 // предыдущего направления. Уже пройденное ребро в оценку не входит.
 std::expected<EdgeIds, PlanningError> forced_exit(const TransportNetwork& graph, const RobotState& robot) {
@@ -58,6 +56,8 @@ std::expected<EdgeIds, PlanningError> forced_exit(const TransportNetwork& graph,
     }
     return prefix;
 }
+
+namespace {
 
 std::expected<RouteEstimate, PlanningError> describe(const SearchSpace& space, const std::string& start,
                                                     EdgeIds edges) {
@@ -106,18 +106,24 @@ std::optional<long double> SearchSpace::cost(std::size_t transition) const {
     return metrics->cost();
 }
 
+std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal) {
+    const auto& graph = space.graph;
+    if (!graph.nodes.contains(goal) && !graph.stations.contains(goal)) {
+        return std::unexpected(PlanningError::UnknownGoal);
+    }
+    const auto destinations = graph.destinations(goal);
+    if (destinations.empty()) return std::unexpected(PlanningError::DestinationForbidden);
+    space.goals.insert(destinations.begin(), destinations.end());
+    return {};
+}
+
 std::expected<RouteEstimate, PlanningError> evaluate(const TransportNetwork& graph, const RobotState& robot,
                                                      const std::string& goal,
                                                      std::optional<std::size_t> max_expansions,
                                                      const GeometryProfile* profile) {
     auto space = robot_space(graph, robot, profile);
     if (!space) return std::unexpected(space.error());
-    if (!graph.nodes.contains(goal) && !graph.stations.contains(goal)) {
-        return std::unexpected(PlanningError::UnknownGoal);
-    }
-    const auto destinations = graph.destinations(goal);
-    if (destinations.empty()) return std::unexpected(PlanningError::DestinationForbidden);
-    space->goals.insert(destinations.begin(), destinations.end());
+    if (auto result = set_goals(*space, goal); !result) return std::unexpected(result.error());
     auto prefix = forced_exit(graph, robot);
     if (!prefix) return std::unexpected(prefix.error());
     const auto& start = prefix->empty() ? robot.node_id : graph.edges.at(prefix->back()).edge.to;

@@ -48,18 +48,26 @@ StopReason position_check(const AssessmentInput& input, const VisitForecast& vis
     const auto& context = input.execution.surroundings;
     if (!area || !context || !braking) return StopReason::InsufficientData;
     if (visit.distance_m < *braking) return StopReason::InsufficientDistance;
-    if (overlaps_any(*area, context->occupied)) return StopReason::BlockedPath;
-    if (overlaps_any(*area, context->required_exits)) return StopReason::RequiredExit;
-    for (const auto& [id, zone] : input.graph.zones) {
-        if (zone.kind == ZoneKind::Blocked && area->touches(zone.vertices)) return StopReason::ConflictArea;
-    }
-    for (const auto& zone : context->no_stop_areas) {
-        if (area->touches(zone)) return StopReason::ConflictArea;
-    }
-    return StopReason::Candidate;
+    return holding_position(input.graph, visit.node_id, *area, *context);
 }
 
 } // namespace
+
+StopReason holding_position(const TransportNetwork& graph, const std::string& id,
+                            const OccupiedArea& area, const StopContext& context) {
+    const auto& node = graph.nodes.at(id);
+    if (node.point.rules.usage == NodeUsage::Transit) return StopReason::Transit;
+    if (!node.allows_stop()) return StopReason::StopForbidden;
+    if (overlaps_any(area, context.occupied)) return StopReason::BlockedPath;
+    if (overlaps_any(area, context.required_exits)) return StopReason::RequiredExit;
+    for (const auto& [zone_id, zone] : graph.zones) {
+        if (zone.kind == ZoneKind::Blocked && area.touches(zone.vertices)) return StopReason::ConflictArea;
+    }
+    for (const auto& zone : context.no_stop_areas) {
+        if (area.touches(zone)) return StopReason::ConflictArea;
+    }
+    return StopReason::Candidate;
+}
 
 std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const StopConstraints& constraints,
                                               const RemainingPath& path, MotionAssessment& report) {

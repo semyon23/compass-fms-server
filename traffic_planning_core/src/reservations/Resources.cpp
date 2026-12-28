@@ -70,9 +70,19 @@ ReservationSpace Resources::node(const ExecutionState& execution, std::size_t vi
     return result;
 }
 
+ReservationSpace Resources::node(const std::string& id, std::size_t visit, const OccupiedArea& area) const {
+    auto result = space(visit, area);
+    result.resources.emplace_back(NodeUse{id});
+    return result;
+}
+
 ReservationSpace Resources::lane(const ExecutionState& execution, std::size_t edge, const OccupiedArea& area) const {
-    auto result = space(edge + 1, area);
-    add_lane(result, graph_.edges.at(execution.edges[edge]));
+    return lane(graph_.edges.at(execution.edges[edge]), edge + 1, area);
+}
+
+ReservationSpace Resources::lane(const NetworkEdge& edge, std::size_t visit, const OccupiedArea& area) const {
+    auto result = space(visit, area);
+    add_lane(result, edge);
     return result;
 }
 

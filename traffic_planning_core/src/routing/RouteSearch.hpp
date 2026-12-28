@@ -3,6 +3,7 @@
 #include "traffic_planning_core/PlanningResult.hpp"
 #include "traffic_planning_core/model/TransportNetwork.hpp"
 #include "traffic_planning_core/PlanningRequest.hpp"
+#include "motion/MotionAssessment.hpp"
 
 #include <expected>
 #include <span>
@@ -34,6 +35,9 @@ struct SearchSpace {
     std::optional<double> device_height_m{};
     double initial_heading_rad{};
 
+    [[nodiscard]] std::expected<motion::Leg, PlanningError> leg(const NetworkEdge& edge, Pose start,
+        std::optional<double> offset = {}) const;
+
     [[nodiscard]] std::optional<PathMetrics> measure(std::span<const std::string> edges,
                                                      std::span<const double> limits = {}) const;
     [[nodiscard]] std::optional<long double> cost(std::size_t transition) const;
@@ -43,6 +47,9 @@ struct SearchSpace {
 
 std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& graph,
     const RobotState& robot, const GeometryProfile* profile);
+std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal);
+std::expected<EdgeIds, PlanningError> forced_exit(const TransportNetwork& graph, const RobotState& robot);
+std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node);
 
 class SearchBudget {
 public:

@@ -34,7 +34,12 @@ enum class PlanningError {
     InvalidExecution,
     InvalidMotionLimits,
     InvalidReservation,
-    UnreconciledExecution
+    UnreconciledExecution,
+    InvalidTimeWindow,
+    InsufficientData,
+    StartBlocked,
+    RouteBlocked,
+    NoRouteWithinWindow
 };
 
 enum class Decision {
@@ -56,14 +61,30 @@ struct PlanningResult {
     std::map<std::string, ReservationConflict, std::less<>> blockers{};
 };
 
+struct TimedVisit {
+    Milliseconds arrival{};
+    std::optional<Milliseconds> departure{};
+    bool operator==(const TimedVisit&) const = default;
+};
+
+struct RouteSchedule {
+    std::size_t start_visit{}; // Граница неизменяемой части пути.
+    Milliseconds waiting{};
+    std::vector<TimedVisit> visits{};
+    std::vector<PlannedReservation> reservations{};
+    std::vector<ReservationConflict> dependencies{}; // Требуют подтверждённого освобождения.
+    bool operator==(const RouteSchedule&) const = default;
+};
+
 struct RouteEstimate {
     std::optional<std::chrono::milliseconds> travel_time;
     std::vector<std::string> nodes;
     std::vector<std::string> edges;
     double length_m{};
     double penalty_seconds{};
-    double cost_seconds{}; // Время до округления плюс штрафы.
+    double cost_seconds{}; // Движение до округления, ожидание и штрафы.
     std::optional<RouteGeometry> geometry{};
+    std::optional<RouteSchedule> schedule{};
 
     bool operator==(const RouteEstimate&) const = default;
 };

@@ -12,10 +12,16 @@
 
 namespace traffic_planning_core {
 
+struct RoutingWindow {
+    Milliseconds latest_arrival{}; // Включительно, по монотонной шкале снимка.
+    std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
+};
+
 struct MovementRequest {
     std::string request_id;
     std::string robot_id;
     std::string goal_id;
+    std::optional<RoutingWindow> timing{};
 };
 
 struct RobotState {

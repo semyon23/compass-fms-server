@@ -1,4 +1,4 @@
-#include "traffic_planning_core/model/Reservations.hpp"
+#include "reservations/Resources.hpp"
 
 namespace traffic_planning_core {
 namespace {
@@ -12,7 +12,9 @@ bool incompatible(const ResourceUse& a, const ResourceUse& b) {
     return a == b;
 }
 
-bool intersects(const ReservationSpace& a, const ReservationSpace& b) {
+} // namespace
+
+bool reservations::intersects(const ReservationSpace& a, const ReservationSpace& b) {
     for (const auto& first : a.resources) {
         for (const auto& second : b.resources) {
             if (incompatible(first, second)) return true;
@@ -21,7 +23,7 @@ bool intersects(const ReservationSpace& a, const ReservationSpace& b) {
     return a.area.overlaps(b.area);
 }
 
-} // namespace
+using reservations::intersects;
 
 bool TimeWindow::valid() const {
     return begin.count() >= 0 && (!end || begin < *end);
