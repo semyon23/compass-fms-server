@@ -19,13 +19,25 @@ struct PathMetrics {
     [[nodiscard]] long double cost() const { return seconds + penalty; }
 };
 
+struct Traversal {
+    PathMetrics metrics;
+    std::optional<RouteGeometry> geometry{};
+    double heading_rad{};
+};
+
 struct SearchSpace {
     const TransportNetwork& graph;
     double speed_limit_mps;
     std::set<std::string> goals;
+    std::optional<Footprint> footprint{};
+    std::optional<double> device_height_m{};
+    double initial_heading_rad{};
 
-    [[nodiscard]] std::optional<PathMetrics> measure(std::span<const std::string> edges) const;
+    [[nodiscard]] std::optional<PathMetrics> measure(std::span<const std::string> edges,
+                                                     std::span<const double> limits = {}) const;
     [[nodiscard]] std::optional<long double> cost(std::size_t transition) const;
+    [[nodiscard]] std::expected<Traversal, PlanningError> traverse(const std::string& start,
+        std::span<const std::string> edges, double heading_rad) const;
 };
 
 class SearchBudget {
@@ -45,6 +57,7 @@ private:
 std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& space, SearchBudget& budget);
 
 std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std::string& start,
-                                            const Distances& lower_bounds, SearchBudget& budget);
+                                            const Distances& lower_bounds, SearchBudget& budget,
+                                            double start_heading_rad = 0);
 
 } // namespace traffic_planning_core::routing

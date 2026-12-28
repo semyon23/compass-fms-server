@@ -33,11 +33,22 @@ TrafficPlanner::prepare_environment(EnvironmentId id) const {
 }
 
 std::expected<PlanningEnvironment, NetworkIssues>
-TrafficPlanner::prepare_environment(EnvironmentId id, NetworkDefinition definition) const {
+TrafficPlanner::prepare_environment(EnvironmentId id, NetworkDefinition definition,
+                                    std::vector<GeometryProfile> profiles) const {
     if (id.map_id.empty()) return std::unexpected(NetworkIssues{{NetworkError::MissingMapId, {}}});
     auto graph = network::build(std::move(definition));
     if (!graph) return std::unexpected(std::move(graph.error()));
-    return PlanningEnvironment{std::move(id), std::move(*graph)};
+    GeometryProfiles registry;
+    NetworkIssues issues;
+    for (auto& profile : profiles) {
+        const auto key = profile.id;
+        if (!valid_profile(profile)) issues.push_back({NetworkError::InvalidProfile, key});
+        else if (!registry.emplace(key, std::move(profile)).second) {
+            issues.push_back({NetworkError::DuplicateId, key});
+        }
+    }
+    if (!issues.empty()) return std::unexpected(std::move(issues));
+    return PlanningEnvironment{std::move(id), std::move(*graph), std::move(registry)};
 }
 
 std::expected<PlanningResult, PlanningError>
@@ -60,7 +71,16 @@ TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementReq
         robot = &state;
     }
     if (!robot) return std::unexpected(PlanningError::UnknownRobot);
-    return routing::evaluate(graph, *robot, candidate.goal_id, request.max_route_expansions);
+    const auto& profiles = request.environment.profiles();
+    const GeometryProfile* profile = nullptr;
+    if (robot->geometry) {
+        const auto it = profiles.find(robot->geometry->profile_id);
+        if (it == profiles.end()) return std::unexpected(PlanningError::UnknownProfile);
+        profile = &it->second;
+    } else if (!profiles.empty()) {
+        return std::unexpected(PlanningError::UnknownProfile);
+    }
+    return routing::evaluate(graph, *robot, candidate.goal_id, request.max_route_expansions, profile);
 }
 
 std::expected<PlanningState, PlanningError>

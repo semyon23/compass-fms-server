@@ -1,6 +1,7 @@
 #pragma once
 
 #include "traffic_planning_core/model/PlanningIds.hpp"
+#include "traffic_planning_core/model/Geometry.hpp"
 
 #include <chrono>
 #include <optional>
@@ -24,7 +25,11 @@ enum class PlanningError {
     DestinationForbidden,
     NoRoute,
     SearchLimitReached,
-    RouteOutOfRange
+    RouteOutOfRange,
+    UnknownProfile,
+    UnknownLoad,
+    InvalidGeometry,
+    MissingHeight
 };
 
 enum class Decision {
@@ -49,6 +54,7 @@ struct RouteEstimate {
     double length_m{};
     double penalty_seconds{};
     double cost_seconds{}; // Время до округления плюс штрафы.
+    std::optional<RouteGeometry> geometry{};
 
     bool operator==(const RouteEstimate&) const = default;
 };

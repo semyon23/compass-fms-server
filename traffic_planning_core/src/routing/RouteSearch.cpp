@@ -7,10 +7,11 @@
 namespace traffic_planning_core::routing {
 namespace {
 
+template<class Key>
 struct Visit {
     long double priority;
     long double remaining;
-    std::string node;
+    Key node;
     long double distance;
 
     bool operator>(const Visit& rhs) const {
@@ -19,9 +20,10 @@ struct Visit {
 };
 
 // Обновлённая запись оставляет в очереди устаревшие варианты того же узла.
+template<class Key>
 class Frontier {
 public:
-    bool relax(const std::string& node, long double distance, long double remaining = 0) {
+    bool relax(const Key& node, long double distance, long double remaining = 0) {
         auto [it, inserted] = best.try_emplace(node, distance);
         if (!inserted && distance >= it->second) return false;
         it->second = distance;
@@ -29,7 +31,7 @@ public:
         return true;
     }
 
-    std::optional<Visit> next() {
+    std::optional<Visit<Key>> next() {
         while (!queue_.empty()) {
             auto visit = queue_.top();
             queue_.pop();
@@ -38,21 +40,35 @@ public:
         return std::nullopt;
     }
 
-    Distances best;
+    std::map<Key, long double, std::less<>> best;
 
 private:
-    std::priority_queue<Visit, std::vector<Visit>, std::greater<>> queue_;
+    std::priority_queue<Visit<Key>, std::vector<Visit<Key>>, std::greater<>> queue_;
 };
 
-using Predecessors = std::map<std::string, std::size_t>;
+// Два входа в один узел могут требовать разных поворотов перед выездом.
+// При расчёте без профиля сохраняем прежний ключ только по ID узла.
+struct Arrival {
+    std::string node;
+    std::optional<std::size_t> transition{};
+    auto operator<=>(const Arrival&) const = default;
+};
 
-EdgeIds reconstruct(const TransportNetwork& graph, const Predecessors& path,
-                    const std::string& start, std::string node) {
+struct Step {
+    Arrival previous;
+    std::size_t transition;
+    double heading_rad;
+};
+
+using Predecessors = std::map<Arrival, Step>;
+
+EdgeIds reconstruct(const TransportNetwork& graph, const Predecessors& path, Arrival current) {
     EdgeIds edges;
-    while (node != start) {
-        const auto& transition = graph.transitions[path.at(node)];
+    while (path.contains(current)) {
+        const auto& step = path.at(current);
+        const auto& transition = graph.transitions[step.transition];
         edges.insert(edges.end(), transition.edges.rbegin(), transition.edges.rend());
-        node = transition.from;
+        current = step.previous;
     }
     std::ranges::reverse(edges);
     return edges;
@@ -61,7 +77,7 @@ EdgeIds reconstruct(const TransportNetwork& graph, const Predecessors& path,
 } // namespace
 
 std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& space, SearchBudget& budget) {
-    Frontier frontier;
+    Frontier<std::string> frontier;
     for (const auto& goal : space.goals) frontier.relax(goal, 0);
     while (const auto visit = frontier.next()) {
         if (!budget.consume()) return std::unexpected(PlanningError::SearchLimitReached);
@@ -79,27 +95,38 @@ std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& spac
 }
 
 std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std::string& start,
-                                            const Distances& lower_bounds, SearchBudget& budget) {
+                                            const Distances& lower_bounds, SearchBudget& budget,
+                                            double start_heading_rad) {
     if (!lower_bounds.contains(start)) return std::unexpected(PlanningError::NoRoute);
-    Frontier frontier;
-    frontier.relax(start, 0, lower_bounds.at(start));
+    Frontier<Arrival> frontier;
+    const Arrival origin{start};
+    frontier.relax(origin, 0, lower_bounds.at(start));
     Predecessors path;
+    auto failure = PlanningError::NoRoute;
     while (const auto visit = frontier.next()) {
-        if (space.goals.contains(visit->node)) return reconstruct(space.graph, path, start, visit->node);
+        const auto& arrival = visit->node;
+        if (space.goals.contains(arrival.node)) return reconstruct(space.graph, path, arrival);
         if (!budget.consume()) return std::unexpected(PlanningError::SearchLimitReached);
-        const auto& node = space.graph.nodes.at(visit->node);
-        if (visit->node != start && !node.point.rules.through) continue;
+        const auto& node = space.graph.nodes.at(arrival.node);
+        if (arrival != origin && !node.point.rules.through) continue;
+        const double heading = arrival == origin ? start_heading_rad : path.at(arrival).heading_rad;
         for (const auto index : node.outgoing_transitions) {
             const auto& transition = space.graph.transitions[index];
             const auto estimate = lower_bounds.find(transition.to);
             if (estimate == lower_bounds.end()) continue;
-            const auto cost = space.cost(index);
-            if (cost && frontier.relax(transition.to, visit->distance + *cost, estimate->second)) {
-                path[transition.to] = index;
+            const auto step = space.traverse(arrival.node, transition.edges, heading);
+            if (!step) {
+                if (step.error() != PlanningError::NoRoute) failure = step.error();
+                continue;
+            }
+            Arrival next{transition.to};
+            if (space.footprint) next.transition = index;
+            if (frontier.relax(next, visit->distance + step->metrics.cost(), estimate->second)) {
+                path.insert_or_assign(next, Step{arrival, index, step->heading_rad});
             }
         }
     }
-    return std::unexpected(PlanningError::NoRoute);
+    return std::unexpected(failure);
 }
 
 } // namespace traffic_planning_core::routing

@@ -1,0 +1,174 @@
+#include "RouteSearch.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace traffic_planning_core::routing {
+namespace {
+
+double change(double from, double to) {
+    constexpr double circle = 2 * std::numbers::pi;
+    return std::remainder(std::remainder(to, circle) - std::remainder(from, circle), circle);
+}
+
+double tangent(Point a, Point b) {
+    return std::atan2(b.y - a.y, b.x - a.x);
+}
+
+double orientation(const Edge& edge, double direction) {
+    if (!edge.heading) return direction;
+    if (edge.heading_reference == HeadingReference::Global) return *edge.heading;
+    return direction + *edge.heading;
+}
+
+std::expected<void, PlanningError> check_height(const SearchSpace& space, const Edge& edge) {
+    if (edge.max_height) {
+        const auto top = space.footprint->height_m();
+        if (!top) return std::unexpected(PlanningError::MissingHeight);
+        if (*top > *edge.max_height) return std::unexpected(PlanningError::NoRoute);
+    }
+    if (edge.min_device_height) {
+        if (!space.device_height_m) return std::unexpected(PlanningError::MissingHeight);
+        if (*space.device_height_m < *edge.min_device_height) return std::unexpected(PlanningError::NoRoute);
+    }
+    return {};
+}
+
+double zone_limit(const SearchSpace& space, const OccupiedArea& area) {
+    auto speed = space.speed_limit_mps;
+    for (const auto& [id, zone] : space.graph.zones) {
+        if (!area.touches(zone.vertices)) continue;
+        if (zone.kind == ZoneKind::Blocked) return 0;
+        speed = std::min(speed, *zone.max_speed);
+    }
+    return speed;
+}
+
+bool fits_corridor(const OccupiedArea& area, Point origin, double direction, const EdgeCorridor& corridor,
+                   double deviation) {
+    if (corridor.reference == CorridorReference::Center) return deviation <= std::min(corridor.left, corridor.right);
+    const auto normal = direction + std::numbers::pi / 2;
+    const auto bounds = area.project(normal);
+    const auto center = origin.x * std::cos(normal) + origin.y * std::sin(normal);
+    return bounds.maximum - center <= corridor.left && center - bounds.minimum <= corridor.right;
+}
+
+struct Segment {
+    Point end;
+    double direction;
+    double heading;
+};
+
+std::vector<Segment> segments(const TransportNetwork& graph, const Edge& edge) {
+    auto previous = graph.nodes.at(edge.from).point.position;
+    std::vector<Segment> path;
+    const auto append = [&](Point next) {
+        const double direction = tangent(previous, next);
+        path.push_back({next, direction, orientation(edge, direction)});
+        previous = next;
+    };
+    for (Point point : edge.shape) append(point);
+    append(graph.nodes.at(edge.to).point.position);
+    return path;
+}
+
+// На стыке двух звеньев кривой делим изменение курса между звеньями.
+// В узле принятия решений отдельно проверяем вращение перед выездом.
+std::optional<double> continuation(const TransportNetwork& graph, const NetworkEdge& record) {
+    if (!record.next_in_transit) return std::nullopt;
+    const auto& edge = graph.edges.at(*record.next_in_transit).edge;
+    const auto from = graph.nodes.at(edge.from).point.position;
+    const auto next = edge.shape.empty() ? graph.nodes.at(edge.to).point.position : edge.shape.front();
+    return orientation(edge, tangent(from, next));
+}
+
+class Trajectory {
+public:
+    Trajectory(const SearchSpace& space, Pose start) : space_(space), pose_(start) {}
+
+    std::expected<OccupiedArea, PlanningError> follow(const NetworkEdge& record) {
+        const auto& graph = space_.graph;
+        const auto& edge = record.edge;
+        if (const auto valid = check_height(space_, edge); !valid) return std::unexpected(valid.error());
+        const auto& from = graph.nodes.at(edge.from);
+        const auto& to = graph.nodes.at(edge.to);
+        const auto path = segments(graph, edge);
+        OccupiedArea area;
+        if (from.point.rules.usage != NodeUsage::Transit) {
+            if (auto result = turn_at(from, path.front().heading, area); !result) return std::unexpected(result.error());
+        }
+        for (std::size_t i = 0; i < path.size(); ++i) {
+            const auto& segment = path[i];
+            const auto next = i + 1 < path.size() ? std::optional{path[i + 1].heading} : continuation(graph, record);
+            double end_heading = segment.heading;
+            if (next) end_heading += change(segment.heading, *next) / 2;
+            const auto rotation = change(pose_.heading_rad, end_heading);
+            if (edge.max_rotation_speed == 0 && std::abs(rotation) > 1e-12) {
+                return std::unexpected(PlanningError::NoRoute);
+            }
+            auto part = sweep(*space_.footprint, {pose_, segment.end, rotation});
+            if (!part) return std::unexpected(PlanningError::InvalidGeometry);
+            if (edge.corridor && !fits_corridor(*part, pose_.position, segment.direction,
+                                                *edge.corridor, space_.footprint->deviation_m())) {
+                return std::unexpected(PlanningError::NoRoute);
+            }
+            area.append(std::move(*part));
+            pose_ = {segment.end, end_heading};
+        }
+        if (to.point.heading) {
+            if (auto result = turn_at(to, *to.point.heading, area); !result) return std::unexpected(result.error());
+        }
+        return area;
+    }
+
+    Pose pose() const { return pose_; }
+
+private:
+    std::expected<void, PlanningError> turn_at(const NetworkNode& node, double heading, OccupiedArea& area) {
+        const auto angle = change(pose_.heading_rad, heading);
+        if (std::abs(angle) < 1e-12) return {};
+        if (!node.allows_rotation() || !space_.footprint->can_rotate_in_place()) {
+            return std::unexpected(PlanningError::NoRoute);
+        }
+        auto turn = sweep(*space_.footprint, {pose_, pose_.position, angle});
+        if (!turn) return std::unexpected(PlanningError::InvalidGeometry);
+        area.append(std::move(*turn));
+        pose_.heading_rad = heading;
+        return {};
+    }
+
+    const SearchSpace& space_;
+    Pose pose_;
+};
+
+} // namespace
+
+std::expected<Traversal, PlanningError> SearchSpace::traverse(const std::string& start,
+    std::span<const std::string> edges, double heading_rad) const {
+    Traversal result;
+    std::vector<double> limits;
+    if (footprint) {
+        Trajectory motion(*this, {graph.nodes.at(start).point.position, heading_rad});
+        auto& geometry = result.geometry.emplace();
+        for (const auto& id : edges) {
+            auto area = motion.follow(graph.edges.at(id));
+            if (!area) return std::unexpected(area.error());
+            const double speed = zone_limit(*this, *area);
+            if (speed == 0) return std::unexpected(PlanningError::NoRoute);
+            limits.push_back(speed);
+            geometry.edges.push_back(std::move(*area));
+        }
+        auto end = occupy(*footprint, motion.pose());
+        if (!end) return std::unexpected(PlanningError::InvalidGeometry);
+        if (zone_limit(*this, *end) == 0) return std::unexpected(PlanningError::NoRoute);
+        geometry.at_goal = std::move(*end);
+        result.heading_rad = motion.pose().heading_rad;
+    }
+    auto metrics = measure(edges, limits);
+    if (!metrics) return std::unexpected(PlanningError::NoRoute);
+    result.metrics = *metrics;
+    return result;
+}
+
+} // namespace traffic_planning_core::routing

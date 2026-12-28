@@ -14,7 +14,7 @@ enum class NetworkError {
     MissingMapId, EmptyNetwork, MissingId, DuplicateId, InvalidNode, ConflictingRules,
     UnknownEndpoint, SelfLoop, InvalidEdge, InvalidShape, IncompatiblePassage,
     TransitAction, TransitBranch, TransitDeadEnd, TransitCycle,
-    UnknownApproach, ForbiddenApproach, InvalidStation, InvalidZone, InvalidSection
+    UnknownApproach, ForbiddenApproach, InvalidStation, InvalidZone, InvalidSection, InvalidProfile
 };
 
 struct NetworkIssue {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "traffic_planning_core/model/Point.hpp"
+
 #include <optional>
 #include <string>
 #include <vector>
@@ -7,12 +9,6 @@
 namespace traffic_planning_core {
 
 // Единицы входной модели — метры, радианы, секунды и м/с.
-struct Point {
-    double x{};
-    double y{};
-    bool operator==(const Point&) const = default;
-};
-
 struct PositionTolerance {
     double a{};
     double b{};

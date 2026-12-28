@@ -4,6 +4,9 @@ project(traffic_planning_core LANGUAGES CXX)
 option(TRAFFIC_PLANNING_CORE_BUILD_TESTS "Build the standalone Catch2 tests" OFF)
 
 add_library(traffic_planning_core STATIC
+    src/geometry/Footprint.cpp
+    src/geometry/Polygon.cpp
+    src/geometry/SweptArea.cpp
     src/network/MapGeometry.cpp
     src/network/NetworkBuilder.cpp
     src/network/Passages.cpp
@@ -12,6 +15,7 @@ add_library(traffic_planning_core STATIC
     src/planning/TrafficPlanner.cpp
     src/routing/RouteSearch.cpp
     src/routing/StaticRouting.cpp
+    src/routing/Trajectory.cpp
 )
 add_library(traffic_planning_core::traffic_planning_core ALIAS traffic_planning_core)
 target_compile_features(traffic_planning_core PUBLIC cxx_std_23)

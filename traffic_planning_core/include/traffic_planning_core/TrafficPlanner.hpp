@@ -14,7 +14,8 @@ public:
     prepare_environment(EnvironmentId id) const;
 
     [[nodiscard]] std::expected<PlanningEnvironment, NetworkIssues>
-    prepare_environment(EnvironmentId id, NetworkDefinition definition) const;
+    prepare_environment(EnvironmentId id, NetworkDefinition definition,
+                        std::vector<GeometryProfile> profiles = {}) const;
 
     [[nodiscard]] std::expected<PlanningResult, PlanningError>
     plan(const PlanningRequest& request) const;

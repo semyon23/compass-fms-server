@@ -23,6 +23,7 @@ struct RobotState {
     double max_speed_mps{};
     std::optional<double> load_speed_limit_mps{};
     std::optional<std::string> incoming_edge_id{}; // Обязательно при старте внутри Transit.
+    std::optional<GeometryState> geometry{};
 };
 
 struct PlanningSnapshot {
