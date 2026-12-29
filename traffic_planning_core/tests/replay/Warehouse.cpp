@@ -66,7 +66,9 @@ PlanningSnapshot restore(const Frame& frame, Milliseconds max_age) {
 std::expected<PlanningResult, PlanningError> calculate(const PlanningEnvironment& environment,
                                                        const PlanningSnapshot& snapshot, std::size_t branches) {
     const PlanningState independent;
-    return TrafficPlanner{}.plan({environment, snapshot, independent, {}, GroupSearchOptions{branches}, AdmissionOptions{}});
+    // В архиве нет гарантии периодических State на ребре.
+    const AdmissionOptions admission{.horizon = BaseHorizon{8.}};
+    return TrafficPlanner{}.plan({environment, snapshot, independent, {}, GroupSearchOptions{branches}, admission});
 }
 
 std::string_view decision_name(Decision decision) {
@@ -104,6 +106,9 @@ std::string_view reason_name(FlowReason reason) {
     case FlowReason::CommandLimit: return "CommandLimit";
     case FlowReason::PassageOrder: return "PassageOrder";
     case FlowReason::NoSchedule: return "NoSchedule";
+    case FlowReason::BaseSufficient: return "BaseSufficient";
+    case FlowReason::TargetDistance: return "TargetDistance";
+    case FlowReason::BeforeCrossing: return "BeforeCrossing";
     }
     throw std::logic_error("Unknown flow reason");
 }

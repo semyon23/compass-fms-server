@@ -22,19 +22,45 @@ long double stopping_distance(long double speed, Milliseconds age, const Braking
         + profile.reserve_m;
 }
 
-} // namespace
+struct ExtensionMargin {
+    long double speed;
+    long double braking;
+    long double lead;
+};
 
-Milliseconds review_time(const AssessmentInput& input, const MotionObservation& sample, double distance) {
+ExtensionMargin extension_margin(const AssessmentInput& input, const MotionObservation& sample) {
     const auto& profile = *input.execution.braking;
     const long double bound = std::max(input.robot.max_speed_mps, *sample.speed_mps);
     const auto age = input.now - sample.observed_at;
     // Для срока пересмотра берём верхнюю границу скорости, а не среднюю по маршруту.
-    const auto braking = stopping_distance(bound, age, profile);
-    const auto lead = seconds(profile.extension_lead);
+    return {bound, stopping_distance(bound, age, profile), seconds(profile.extension_lead)};
+}
+
+long double extension_distance(const AssessmentInput& input, const MotionObservation& sample,
+                               const BaseHorizon& horizon, const RemainingPath& path) {
+    const auto [speed, braking, lead] = extension_margin(input, sample);
+    // Если нет гарантии State на ребре, следующая возможность продления — в узле.
+    const auto until_state = horizon.next_state ? speed * seconds(*horizon.next_state)
+        : (path.legs.empty() ? 0.L : path.legs.front().length_m);
+    return braking + speed * lead + until_state;
+}
+
+} // namespace
+
+bool extension_due(const MotionAssessment& report, std::size_t base_end) {
+    if (!report.extension_distance_m) return true;
+    const auto& visits = report.visits;
+    if (visits.empty() || base_end < visits.front().visit || base_end > visits.back().visit) return false;
+    const auto& end = visits.at(base_end - visits.front().visit);
+    return end.stop == StopReason::Junction || end.distance_m <= *report.extension_distance_m;
+}
+
+Milliseconds review_time(const AssessmentInput& input, const MotionObservation& sample, double distance) {
+    const auto [bound, braking, lead] = extension_margin(input, sample);
     const auto delay = std::floor(((distance - braking) / bound - lead) * 1000);
     if (!std::isfinite(delay) || delay <= 0 ||
         delay >= static_cast<long double>((Milliseconds::max() - input.now).count())) return input.now;
-    const auto until_stale = input.execution.max_observation_age - age;
+    const auto until_stale = input.execution.max_observation_age - (input.now - sample.observed_at);
     return input.now + std::min(until_stale, Milliseconds{static_cast<Milliseconds::rep>(delay)});
 }
 
@@ -89,6 +115,13 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
             return std::unexpected(PlanningError::RouteOutOfRange);
         }
         report.stopping_distance_m = static_cast<double>(distance);
+        if (constraints.horizon) {
+            const auto threshold = extension_distance(input, sample, *constraints.horizon, path);
+            if (!std::isfinite(threshold) || threshold > std::numeric_limits<double>::max()) {
+                return std::unexpected(PlanningError::RouteOutOfRange);
+            }
+            report.extension_distance_m = static_cast<double>(threshold);
+        }
     }
 
     auto mandatory = execution.edges.size();

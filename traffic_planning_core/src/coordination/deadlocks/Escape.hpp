@@ -1,6 +1,7 @@
 #pragma once
 
 #include "coordination/deadlocks/Resolution.hpp"
+#include "coordination/flow/Review.hpp"
 #include "coordination/flow/Traffic.hpp"
 
 namespace traffic_planning_core::deadlocks {
@@ -8,6 +9,7 @@ namespace traffic_planning_core::deadlocks {
 class EscapeSearch {
 public:
     EscapeSearch(const flow::Traffic& traffic, const PlanningResult& result, const CheckMoves& check);
+    void require_clear_exit(const std::vector<std::string>& members, flow::Manoeuvres& exits) const;
     WaitCycle resolve(const std::vector<std::string>& members);
 
 private:

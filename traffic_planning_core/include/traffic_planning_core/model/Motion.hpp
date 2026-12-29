@@ -133,6 +133,7 @@ struct MotionAssessment {
     std::vector<VisitForecast> visits{};
     std::optional<std::size_t> furthest_stop{}; // Кандидат, не команда и не резерв.
     bool base_needs_review{true};
+    std::optional<double> extension_distance_m{}; // Порог продления от наблюдаемой позиции.
     bool operator==(const MotionAssessment&) const = default;
 };
 

@@ -1,5 +1,5 @@
+#include "../support/CycleFixture.hpp"
 #include "../support/FlowFixture.hpp"
-#include "../support/PbsFixture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
@@ -48,6 +48,46 @@ TEST_CASE("A ready opposing request closes new entries while incumbents can stil
     CHECK(flow.limits.at("Rear").through == 0);
     CHECK(flow.limits.at("Rear").reason == FlowReason::Draining);
     CHECK(flow.limits.at("West").reason == FlowReason::Opposing);
+}
+
+TEST_CASE("An opposing approach starts waiting only when its base needs extending", "[flow][horizon]") {
+    auto map = corridor();
+    map.nodes.back().position = {60, 0}; // L to K is a 30 m approach outside the main corridor.
+    FlowFixture fleet(map);
+    fleet.route("R1", 4, 8);
+    fleet.route("Rear", 0, 3, 0);
+    fleet.route("West", 11, 7, 1);
+    fleet.moving(2, 59., 1.);
+    const AdmissionOptions policy{.horizon = BaseHorizon{8., 200ms}};
+    const CorridorEntry entry{"West", "order", "step", 2, "KJ"};
+    const auto far = select_base(fleet, policy);
+    CHECK(far.flow.sections[0].phase == FlowPhase::Forward);
+    CHECK_FALSE(far.flow.memory.waiting_since.contains(entry));
+    CHECK_FALSE(far.flow.memory.next_direction.contains(0));
+    CHECK(choice(fleet, "Rear", policy).base_end == 3);
+    complete(fleet, far, CommandOutcome::NotIssued);
+
+    SECTION("a verified approach closes the gate and keeps its original turn") {
+        fleet.tick(32s);
+        fleet.moving(2, 31., 1.);
+        const auto near = select_base(fleet, policy);
+        CHECK(near.flow.sections[0].phase == FlowPhase::Draining);
+        CHECK(near.flow.memory.next_direction.at(0) == false);
+        CHECK(near.flow.memory.waiting_since.at(entry) == 32s);
+        CHECK(choice(fleet, "Rear", policy).base_end == 0);
+        complete(fleet, near, CommandOutcome::NotIssued);
+        fleet.tick(32200ms);
+        fleet.moving(2, 30.9, .5);
+        CHECK(select_base(fleet, policy).flow.memory.waiting_since.at(entry) == 32s);
+    }
+
+    SECTION("a pending entrance is protected even on a distant approach") {
+        fleet.tick(4200ms);
+        fleet.snapshot.executions.back().pending_extension = PendingExtension{"may-enter", 2};
+        const auto pending = select_base(fleet, policy);
+        CHECK(pending.flow.sections[0].phase == FlowPhase::Blocked);
+        CHECK(choice(fleet, "Rear", policy).base_end == 0);
+    }
 }
 
 TEST_CASE("An unavailable opponent cannot close the gate for a ready follower", "[flow]") {

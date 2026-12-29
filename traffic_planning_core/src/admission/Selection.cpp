@@ -19,7 +19,7 @@ Decision held(const RobotPlan& plan) {
         return Decision::NoRoute;
     }
     if (plan.problem) return Decision::Blocked;
-    if (plan.reason == FlowReason::EndOfRoute) return Decision::Keep;
+    if (plan.reason == FlowReason::EndOfRoute || plan.reason == FlowReason::BaseSufficient) return Decision::Keep;
     return Decision::Wait;
 }
 

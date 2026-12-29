@@ -14,6 +14,7 @@
 #include "reservations/Resources.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <utility>
 
@@ -31,6 +32,13 @@ std::expected<void, PlanningError> check_snapshot(const SnapshotId& id, const Pl
 }
 
 std::expected<void, PlanningError> check_request(const PlanningRequest& request) {
+    if (request.admission && request.admission->horizon) {
+        const auto& horizon = *request.admission->horizon;
+        if (!std::isfinite(horizon.target_m) || horizon.target_m <= 0 ||
+            (horizon.next_state && horizon.next_state->count() <= 0)) {
+            return std::unexpected(PlanningError::InvalidMotionLimits);
+        }
+    }
     if (request.snapshot.id.environment != request.environment.id) {
         return std::unexpected(PlanningError::EnvironmentMismatch);
     }
@@ -94,6 +102,7 @@ std::expected<void, PlanningError> assess_execution(const PlanningRequest& reque
     const auto& id = execution.id.robot_id;
     auto& records = result.reservations.robots.at(id);
     motion::StopConstraints constraints;
+    if (request.admission) constraints.horizon = request.admission->horizon;
     constraints.exits = {id, request.snapshot.required_exits};
     constraints.pending_extension = records.route && records.route->pending.has_value();
     if (auto conflict = reservations::first_blocker(result.reservations, id)) {
@@ -196,7 +205,8 @@ std::optional<deadlocks::CheckedStop> check_moves(const PlanningRequest& request
         *found = move;
         std::erase_if(snapshot.movements, [&](const auto& goal) { return goal.robot_id == id; });
     }
-    const PlanningRequest trial{request.environment, snapshot, request.state, request.max_route_expansions};
+    const PlanningRequest trial{request.environment, snapshot, request.state, request.max_route_expansions,
+                                request.group_search, request.admission};
     auto fleet = assess_fleet(trial);
     if (!fleet) return {};
     fleet->publish_motion();
@@ -204,7 +214,9 @@ std::optional<deadlocks::CheckedStop> check_moves(const PlanningRequest& request
     for (auto& group : fleet->result.proposals) {
         for (const auto& move : moves) group.routes.erase(move.id.robot_id);
     }
-    const auto flow = flow::review(fleet->input(trial), fleet->result);
+    flow::Manoeuvres manoeuvres;
+    for (const auto& move : moves) manoeuvres.emplace(move.id.robot_id, move.edges.size());
+    const auto flow = flow::review(fleet->input(trial), fleet->result, {}, manoeuvres);
     for (const auto& move : moves) {
         const auto& id = move.id.robot_id;
         if (flow.limits.at(id).through != move.edges.size()) return {};
@@ -233,7 +245,8 @@ std::optional<deadlocks::CheckedStop> check_moves(const PlanningRequest& request
 std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const PlanningRequest& request,
                                                                   const PlanningResult& assessment) {
     auto batch = admission::prepare(request, assessment);
-    const PlanningRequest trial{request.environment, batch.snapshot, request.state, request.max_route_expansions};
+    const PlanningRequest trial{request.environment, batch.snapshot, request.state, request.max_route_expansions,
+                                request.group_search, request.admission};
     auto fleet = assess_fleet(trial);
     if (!fleet) return std::unexpected(fleet.error());
     fleet->publish_motion();
@@ -241,7 +254,7 @@ std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const Planning
     const auto input = fleet->input(trial);
     // Каждый отказ убирает как минимум одну границу. Пересматриваем освободившийся допуск для остальных.
     do {
-        fleet->result.flow = flow::review(input, fleet->result, batch.ceilings);
+        fleet->result.flow = flow::review(input, fleet->result, batch.ceilings, batch.manoeuvres);
     } while (!admission::verify({input, fleet->result, fleet->estimates, assessment.reservations}, batch));
     return admission::decisions(std::move(batch), request.snapshot.now);
 }

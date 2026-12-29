@@ -57,8 +57,15 @@ struct GroupSearchOptions {
     bool record_alternatives{}; // Диагностика расписаний. Не влияет на выбор и допуск.
 };
 
+struct BaseHorizon {
+    double target_m{}; // От подтверждённого положения, включая оставшуюся часть base.
+    // Время до следующего пригодного наблюдения. Без гарантии на ребре ждём узловой State.
+    std::optional<Milliseconds> next_state{};
+};
+
 struct AdmissionOptions {
     std::optional<std::size_t> max_new_edges{}; // Только реальный лимит передачи, без искусственного горизонта.
+    std::optional<BaseHorizon> horizon{}; // Без настроек оборудования оставляем прежний выбор границы.
 };
 
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.

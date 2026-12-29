@@ -1,5 +1,6 @@
 #include "coordination/flow/Traffic.hpp"
 #include "motion/Continuation.hpp"
+#include "motion/MotionAssessment.hpp"
 
 #include <algorithm>
 
@@ -47,6 +48,9 @@ Traffic::Traffic(const PlanningRequest& input, const PlanningResult& result)
         const auto& path = robot.execution;
         if (!robot.ready() || path.base_end >= path.edges.size()) continue;
         if (robot.proposal && !robot.follows_route(path.base_end)) continue;
+        // Пока продление не требуется, дальний вход не закрывает поток и не набирает возраст.
+        // Уже занятые, выданные и неподтверждённые участки учтены выше независимо от этого порога.
+        if (!motion::extension_due(robot.report, path.base_end)) continue;
         collect_demand(robot, path.base_end);
 
         // Боковая заявка касается и подхода, и общего участка сразу за слиянием.

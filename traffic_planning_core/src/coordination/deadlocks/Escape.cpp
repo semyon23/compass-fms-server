@@ -67,6 +67,26 @@ bool EscapeSearch::clears_at(const WaitCycle& cycle, const flow::Participant& ro
     return false;
 }
 
+void EscapeSearch::require_clear_exit(const std::vector<std::string>& members, flow::Manoeuvres& exits) const {
+    const WaitCycle cycle{members};
+    for (const auto& id : members) {
+        const auto it = result_.flow.limits.find(id);
+        if (it == result_.flow.limits.end() || !it->second.through) continue;
+        const auto through = *it->second.through;
+        const auto reason = it->second.reason;
+        if (reason != FlowReason::TargetDistance && reason != FlowReason::BeforeCrossing &&
+            reason != FlowReason::BaseSufficient) continue;
+        const auto& robot = traffic_.robots.at(id);
+        if (clears_at(cycle, robot, through)) continue;
+        for (const auto& visit : robot.report.visits) {
+            if (visit.visit <= through || visit.stop != StopReason::Candidate) continue;
+            if (!clears_at(cycle, robot, visit.visit)) continue;
+            exits.emplace(id, visit.visit);
+            break;
+        }
+    }
+}
+
 bool EscapeSearch::can_continue(WaitCycle& cycle) const {
     for (const auto& id : cycle.members) {
         const auto& robot = traffic_.robots.at(id);

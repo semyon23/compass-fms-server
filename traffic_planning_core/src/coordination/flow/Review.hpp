@@ -5,6 +5,9 @@
 
 namespace traffic_planning_core::flow {
 
-FlowReview review(const PlanningRequest& request, const PlanningResult& result, const FlowLimits& ceilings = {});
+using Manoeuvres = std::map<std::string, std::size_t>;
+
+FlowReview review(const PlanningRequest& request, const PlanningResult& result,
+                  const FlowLimits& ceilings = {}, const Manoeuvres& manoeuvres = {});
 
 } // namespace traffic_planning_core::flow

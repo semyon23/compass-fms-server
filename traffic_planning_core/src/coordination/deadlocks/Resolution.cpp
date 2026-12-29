@@ -15,6 +15,13 @@ void resolve(const PlanningRequest& request, PlanningResult& result, const Check
 
     const flow::Traffic traffic(request, result);
     EscapeSearch search(traffic, result, check);
+    // Участнику цикла может потребоваться больше пути, чтобы освободить проезд.
+    // Повторяем совместную проверку до первого такого места на его текущем маршруте.
+    if (request.admission && request.admission->horizon) {
+        flow::Manoeuvres exits;
+        for (const auto& members : components) search.require_clear_exit(members, exits);
+        if (!exits.empty()) result.flow = flow::review(request, result, {}, exits);
+    }
     std::set<std::string> hold;
     for (const auto& members : components) {
         const auto& cycle = report.cycles.emplace_back(search.resolve(members));

@@ -1,5 +1,6 @@
 #include "coordination/flow/Review.hpp"
 #include "coordination/flow/Trial.hpp"
+#include "motion/MotionAssessment.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -63,6 +64,22 @@ bool conflict_zone(const ReservationSpace& space) {
     });
 }
 
+bool approaches_crossing(const TransportNetwork& graph, const ExecutionState& path,
+                         const ReservationSpace& lane) {
+    if (conflict_zone(lane)) return true;
+    const auto& edge = graph.edges.at(path.edges.at(lane.visit - 1)).edge;
+    if (graph.nodes.at(edge.to).junction) return true;
+    // У пересекающихся траекторий может не быть общей вершины. Проверяем весь
+    // переход до въезда, в том числе если внутри несколько точек Transit.
+    if (graph.crossing_paths.empty()) return false;
+    for (const auto index : graph.nodes.at(edge.from).outgoing_transitions) {
+        if (graph.transitions[index].edges.front() == edge.id) {
+            return !graph.crossing_paths[index].conflicts.empty();
+        }
+    }
+    return false;
+}
+
 std::optional<Obstacle> check_current(const Traffic& traffic, const Trial& trial, const Participant& robot) {
     const auto& id = robot.execution.id.robot_id;
     if (!robot.report.accepted || !robot.report.stopping_distance_m || robot.records.unbounded ||
@@ -88,7 +105,17 @@ std::optional<Obstacle> check_current(const Traffic& traffic, const Trial& trial
     return {};
 }
 
-FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, const FlowLimits& ceilings) {
+void register_entries(Traffic& traffic, const Entries& path, const std::string& id, std::size_t through) {
+    for (const auto& [index, entry] : path) {
+        if (entry.visit > through) continue;
+        auto& report = traffic.review.sections[index];
+        report.forward = entry.forward;
+        if (std::ranges::find(report.holders, id) == report.holders.end()) report.entries.push_back(id);
+    }
+}
+
+FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, const FlowLimits& ceilings,
+                  const Manoeuvres& manoeuvres) {
     const auto& execution = robot.execution;
     const auto& id = execution.id.robot_id;
     const auto base = execution.base_end;
@@ -98,10 +125,17 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, cons
     if (ceiling != ceilings.end() && ceiling->second.through == base) return ceiling->second;
     if (base == execution.edges.size()) return {base, base};
     if (!robot.ready()) return {base, base, FlowReason::NoStop};
+    const auto& policy = traffic.request.admission;
+    const auto manoeuvre = manoeuvres.find(id);
+    const auto horizon = policy && manoeuvre == manoeuvres.end() ? policy->horizon : std::nullopt;
+    if (horizon && !robot.report.extension_distance_m) return {base, {}, FlowReason::InsufficientData};
+    if (horizon && !motion::extension_due(robot.report, base)) return {base, base, FlowReason::BaseSufficient};
 
     Entries path;
     FlowLimit limit{base, base, FlowReason::NoStop};
     const auto& visits = robot.report.visits;
+    bool can_renew_before_stop = false;
+    const auto& graph = traffic.request.environment.network();
     for (const auto& plan : robot.records.planned) {
         const auto& space = plan.space;
         if (space.visit <= base) continue;
@@ -114,6 +148,10 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, cons
         const bool lane = std::ranges::any_of(space.resources, [](const auto& r) {
             return std::holds_alternative<LaneUse>(r);
         });
+        if (lane && can_renew_before_stop && approaches_crossing(graph, execution, space)) {
+            limit.reason = FlowReason::BeforeCrossing;
+            break;
+        }
         auto stop = lane ? check_edge(traffic, robot, space.visit - 1, path) : std::optional<Obstacle>{};
         if (!stop) stop = trial.check(id, space);
         if (stop) {
@@ -128,14 +166,20 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, cons
         }
         limit.through = space.visit;
         limit.reason = FlowReason::EndOfRoute;
+        if (space.visit == execution.edges.size()) break;
+        if (manoeuvre != manoeuvres.end() && space.visit >= manoeuvre->second) {
+            limit.reason = FlowReason::WaitCycle;
+            break;
+        }
+        if (!horizon) continue;
+        can_renew_before_stop = visit.distance_m > *robot.report.extension_distance_m;
+        if (can_renew_before_stop && visit.distance_m >= horizon->target_m) {
+            limit.reason = FlowReason::TargetDistance;
+            break;
+        }
     }
     // Пробный пакет только добавляет защиту. Ни один участник не освобождает путь по прогнозу.
-    for (const auto& [index, entry] : path) {
-        if (entry.visit > *limit.through) continue;
-        auto& report = traffic.review.sections[index];
-        report.forward = entry.forward;
-        if (std::ranges::find(report.holders, id) == report.holders.end()) report.entries.push_back(id);
-    }
+    register_entries(traffic, path, id, *limit.through);
     trial.include(robot, *limit.through);
     return limit;
 }
@@ -164,14 +208,15 @@ Order order(const Traffic& traffic, const Participant& robot) {
 
 } // namespace
 
-FlowReview review(const PlanningRequest& request, const PlanningResult& result, const FlowLimits& ceilings) {
+FlowReview review(const PlanningRequest& request, const PlanningResult& result, const FlowLimits& ceilings,
+                  const Manoeuvres& manoeuvres) {
     Traffic traffic(request, result);
     Trial trial(traffic);
     std::vector<std::pair<Order, const Participant*>> chain;
     for (const auto& [id, robot] : traffic.robots) chain.emplace_back(order(traffic, robot), &robot);
     std::ranges::sort(chain, {}, [](const auto& item) -> const auto& { return item.first; });
     for (const auto& [key, robot] : chain) {
-        traffic.review.limits.emplace(robot->execution.id.robot_id, examine(traffic, trial, *robot, ceilings));
+        traffic.review.limits.emplace(robot->execution.id.robot_id, examine(traffic, trial, *robot, ceilings, manoeuvres));
     }
     return std::move(traffic.review);
 }
