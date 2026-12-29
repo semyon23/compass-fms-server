@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <deque>
 #include <set>
+#include <string_view>
 
 namespace traffic_planning_core::coordination {
 namespace {
@@ -14,6 +15,12 @@ struct Task {
     std::optional<std::string> replan{};
     Route alternative{};
     std::optional<std::size_t> next_approach{};
+};
+
+struct PendingDeparture {
+    Departure exit;
+    Route leader;
+    Route follower;
 };
 
 // На общем направленном отрезке порядок уже задан положением ведущего.
@@ -64,6 +71,7 @@ public:
         }
         std::deque<Task> queue;
         order_approaches();
+        single_chain_ = !different && is_single_chain(initial.paths);
         queue.push_front({std::move(initial), {}, {}, 0});
         if (different) queue.push_front({std::move(retained)});
         if (auto other = explore(queue)) return other;
@@ -77,6 +85,18 @@ public:
     }
 
 private:
+    bool is_single_chain(const Paths& initial) const {
+        if (approaches_.size() < 2 || initial.size() != 1 || approaches_.size() + 1 != participants_) return false;
+        if (!starts_.at(initial.begin()->first).leaders.empty()) return false;
+        std::string_view leader = initial.begin()->first;
+        for (const auto& id : approaches_) {
+            const auto& leaders = starts_.at(id).leaders;
+            if (leaders.size() != 1 || leaders.front() != leader) return false;
+            leader = id;
+        }
+        return true;
+    }
+
     void order_approaches() {
         std::set<std::string> pending;
         for (const auto& id : group_.members) {
@@ -150,8 +170,10 @@ private:
             ++group_.branches;
             auto task = std::move(queue.front());
             queue.pop_front();
+            if (!task.next_approach) check_prefixes();
             const auto clearances = schedule(task, queue);
             if (!clearances) {
+                check_prefixes();
                 if (clearances.error() == PlanningError::SearchLimitReached) group_.limited = true;
                 if (clearances.error() == PlanningError::RouteOutOfRange) failure_ = clearances.error();
                 continue;
@@ -161,17 +183,56 @@ private:
                 if (auto other = checks_.outside(*task.replan, route)) return other;
                 if (clearances->size() > 1 && cyclic(task.branch.paths, *clearances)) continue;
             }
-            expand(task.branch, *clearances, queue);
+            expand(task, *clearances, queue);
             if (task.next_approach) {
-                if (task.replan && selection_.at_lower_bound(participants_)) break;
+                // Только проверенное решение без потерь для всех вытесняет каждый неполный состав.
+                if (task.replan && selection_.at_lower_bound(participants_)) return {};
                 // Подходы наследуют проверенные пары. Как и прежде, они идут в начало очереди.
                 add_approaches(task.branch, queue, *task.next_approach);
             }
         }
+        check_prefixes();
         return {};
     }
 
-    void expand(Branch& branch, const Orders& clearances, std::deque<Task>& queue) {
+    void consider(const Branch& branch, std::span<const Departure> required) {
+        if (!required.empty()) {
+            GroupProposal trial{group_.members};
+            trial.clearances = group_.clearances;
+            selection_.write_routes(trial, branch.paths);
+            if (!checks_.departures(trial, required)) return;
+        }
+        if (auto accepted = selection_.consider(branch); !accepted) failure_ = accepted.error();
+    }
+
+    // В простой цепочке каждое добавление сохраняет прежние пути и добавляет одну зависимость.
+    // Храним только новый шаг, иначе копии всех промежуточных составов потребуют квадратичной памяти.
+    bool defer_prefix(const Task& task, std::span<const Departure> required) {
+        const auto& paths = task.branch.paths;
+        if (!single_chain_ || !task.next_approach || !task.replan || paths.size() == participants_) return false;
+        if (required.size() != prefixes_.size() + 1 || required.size() + 1 != paths.size()) return false;
+        const auto exit = std::ranges::find(required, *task.replan, &Departure::follower);
+        if (exit == required.end()) return false;
+        prefixes_.push_back({*exit, paths.at(exit->leader), paths.at(exit->follower)});
+        return true;
+    }
+
+    void check_prefixes() {
+        if (prefixes_.empty()) return;
+        Branch branch;
+        std::vector<Departure> required;
+        for (const auto& [exit, leader, follower] : prefixes_) {
+            branch.paths.emplace(exit.leader, leader);
+            branch.paths.emplace(exit.follower, follower);
+            const auto position = std::ranges::lower_bound(required, exit.follower, {}, &Departure::follower);
+            required.insert(position, exit);
+            consider(branch, required);
+        }
+        prefixes_.clear();
+    }
+
+    void expand(Task& task, const Orders& clearances, std::deque<Task>& queue) {
+        auto& branch = task.branch;
         const auto required = routes_.dependencies(starts_, branch.paths);
         if (!required) {
             queue.push_back({branch, required.error()});
@@ -186,13 +247,7 @@ private:
         }
         auto conflict = first_conflict(branch);
         if (!conflict) {
-            if (!required->empty()) {
-                GroupProposal trial{group_.members};
-                trial.clearances = group_.clearances;
-                selection_.write_routes(trial, branch.paths);
-                if (!checks_.departures(trial, *required)) return;
-            }
-            if (auto accepted = selection_.consider(branch); !accepted) failure_ = accepted.error();
+            if (!defer_prefix(task, *required)) consider(branch, *required);
             return;
         }
         if (policy_.reverse(*conflict, branch.paths)) std::swap(conflict->before, conflict->after);
@@ -214,6 +269,8 @@ private:
     const BranchChecks& checks_;
     Selection selection_;
     Members approaches_;
+    bool single_chain_{};
+    std::vector<PendingDeparture> prefixes_;
     std::size_t participants_{};
     PlanningError failure_{PlanningError::NoCompatibleSchedule};
 };

@@ -1,4 +1,5 @@
-#include "../support/PbsFixture.hpp"
+#include "../support/AdmissionFixture.hpp"
+#include "coordination/GroupSearch.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -6,6 +7,146 @@ namespace traffic_planning_core::test {
 namespace {
 
 using namespace std::chrono_literals;
+
+SippFixture departure_chain(double penalty = 0.) {
+    NetworkDefinition road;
+    for (int i = 0; i <= 16; ++i) {
+        const auto node = std::to_string(i);
+        road.nodes.push_back({node, {2.4 * i, 0}});
+        if (i) road.edges.push_back({"e" + node, std::to_string(i - 1), node});
+    }
+    road.edges.front().cost = penalty;
+    SippFixture fleet(road);
+    const auto braking = fleet.execution().braking;
+    fleet.snapshot.executions.clear();
+    fleet.snapshot.robots.clear();
+    for (int i = 0; i < 5; ++i) {
+        const auto id = "R" + std::to_string(i + 1);
+        const auto& start = road.nodes.at(3 * i);
+        fleet.add_idle(id, start.id, start.position);
+        request_move(fleet, id, std::to_string(3 * i + 4));
+        fleet.snapshot.movements.back().timing->idle_braking = braking;
+    }
+    return fleet;
+}
+
+struct DepartureChecks {
+    std::vector<std::size_t> sizes;
+
+    GroupProposal run(const SippFixture& fleet, std::size_t budget, std::size_t allowed) {
+        auto parked = fleet.snapshot;
+        parked.movements.clear();
+        const auto live = fleet.planner.plan({fleet.environment, parked, fleet.state}).value().reservations;
+        const PlanningRequest request{fleet.environment, fleet.snapshot, fleet.state, {},
+                                      GroupSearchOptions{budget, 1s, {}, true}, AdmissionOptions{}};
+        std::vector<coordination::Job> jobs;
+        for (const auto& movement : fleet.snapshot.movements) {
+            const auto& robots = fleet.snapshot.robots;
+            const auto robot = std::ranges::find(robots, movement.robot_id, &RobotState::robot_id);
+            REQUIRE(robot != robots.end());
+            jobs.push_back({movement, *robot, &fleet.environment.profiles().at("fork")});
+        }
+        const auto check = [&](const GroupProposal& trial, std::span<const coordination::Departure> exits) {
+            sizes.push_back(trial.routes.size());
+            CHECK(exits.size() + 1 == trial.routes.size());
+            CHECK(std::ranges::is_sorted(exits, {}, &coordination::Departure::follower));
+            for (const auto& exit : exits) {
+                CHECK(trial.routes.contains(exit.leader));
+                CHECK(trial.routes.contains(exit.follower));
+                CHECK(exit.through == 1);
+            }
+            return trial.routes.size() <= allowed;
+        };
+        const auto groups = coordination::coordinate(request, live, {}, jobs, check).value();
+        REQUIRE(groups.size() == 1);
+        return groups.front();
+    }
+};
+
+TEST_CASE("A lossless departure chain needs only one joint departure check", "[pbs][departures]") {
+    const auto fleet = departure_chain();
+    DepartureChecks checks;
+    const auto group = checks.run(fleet, 5, 5);
+    CHECK(checks.sizes == std::vector<std::size_t>{5});
+    CHECK(group.branches == 5);
+    CHECK_FALSE(group.limited);
+    CHECK(group.routes.size() == 5);
+    CHECK(group.cost == GroupCost{});
+    CHECK(group.alternatives.empty());
+    CHECK(disjoint(group));
+}
+
+TEST_CASE("An allowed chain with a route penalty still compares the shorter options", "[pbs][departures]") {
+    const auto fleet = departure_chain(2.);
+    DepartureChecks checks;
+    const auto group = checks.run(fleet, 5, 5);
+    CHECK(checks.sizes == std::vector<std::size_t>{5, 2, 3, 4});
+    CHECK(group.cost.penalty_seconds == 2.);
+    CHECK(group.routes.size() == 5);
+    CHECK(group.alternatives.empty());
+}
+
+TEST_CASE("A rejected departure restores the same leader and routes regardless of input order", "[pbs][departures]") {
+    auto fleet = departure_chain();
+    DepartureChecks first;
+    const auto expected = first.run(fleet, 5, 3);
+    std::ranges::reverse(fleet.snapshot.movements);
+    std::ranges::rotate(fleet.snapshot.robots, fleet.snapshot.robots.begin() + 2);
+    DepartureChecks reordered;
+    CHECK(reordered.run(fleet, 5, 3) == expected);
+    CHECK(reordered.sizes == first.sizes);
+}
+
+TEST_CASE("A rejected chain falls back to checked prefixes in their original order", "[pbs][departures]") {
+    const auto fleet = departure_chain();
+    for (std::size_t allowed = 1; allowed < 5; ++allowed) {
+        CAPTURE(allowed);
+        DepartureChecks checks;
+        const auto group = checks.run(fleet, 5, allowed);
+        CHECK(checks.sizes == std::vector<std::size_t>{5, 2, 3, 4});
+        CHECK_FALSE(group.limited);
+        CHECK(group.branches == 5);
+        CHECK(group.routes.size() == allowed);
+        CHECK(group.routes.contains("R5"));
+        CHECK_FALSE(group.routes.contains("R1"));
+        CHECK(disjoint(group));
+    }
+}
+
+TEST_CASE("Stopping at the branch limit still checks the partial chain", "[pbs][departures]") {
+    const auto fleet = departure_chain();
+    DepartureChecks checks;
+    const auto group = checks.run(fleet, 4, 3);
+    CHECK(checks.sizes == std::vector<std::size_t>{2, 3, 4});
+    CHECK(group.limited);
+    CHECK(group.branches == 4);
+    CHECK(group.routes.size() == 3);
+    CHECK(group.routes.contains("R3"));
+    CHECK_FALSE(group.routes.contains("R2"));
+}
+
+TEST_CASE("A chain cannot use an unconfirmed departure to extend another base", "[pbs][departures][admission]") {
+    auto fleet = departure_chain();
+    SECTION("only the front robot receives the full path") {
+        const auto result = select_base(fleet);
+        REQUIRE(result.plans.size() == 5);
+        for (const auto& plan : result.plans) {
+            CHECK(plan.decision == Decision::Start);
+            CHECK(plan.base_end == (plan.robot_id == "R5" ? 4 : 2));
+        }
+    }
+    SECTION("no braking data for the middle robot") {
+        fleet.snapshot.movements[2].timing->idle_braking.reset();
+        const auto result = select_base(fleet);
+        REQUIRE(result.proposals.size() == 1);
+        CHECK(result.proposals.front().routes.size() == 2);
+        REQUIRE(result.plans.size() == 5);
+        for (const auto& plan : result.plans) {
+            if (plan.robot_id == "R4" || plan.robot_id == "R5") CHECK(plan.decision == Decision::Start);
+            else CHECK(plan.required.empty());
+        }
+    }
+}
 
 TEST_CASE("PBS is an explicit proposal without a grant or an installed order", "[pbs][contract]") {
     auto fleet = cross_traffic();
