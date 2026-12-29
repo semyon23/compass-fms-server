@@ -14,12 +14,14 @@ using Polygon = std::vector<Point>;
 struct Pose {
     Point position;
     double heading_rad{};
+    bool operator==(const Pose&) const = default;
 };
 
 struct LoadFootprint {
     Polygon contour;        // В локальной системе груза.
     Pose placement{};       // Положение начала этой системы относительно робота.
     std::optional<double> top_height_m{}; // Высота верхней точки над полом.
+    bool operator==(const LoadFootprint&) const = default;
 };
 
 struct SafetyMargins {

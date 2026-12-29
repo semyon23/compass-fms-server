@@ -105,7 +105,10 @@ TEST_CASE("A safe gap after a future obstruction may require leaving and returni
     fleet.block_lane("bd", {0ms, 5s});
     const auto route = fleet.search().value();
     CHECK(route.nodes == std::vector<std::string>{"A", "B", "P", "B", "D"});
-    CHECK(route.schedule->visits[3].arrival == 4s);
+    // B is a junction. Wait in the pocket until bd is free, then pass B without stopping.
+    CHECK(route.schedule->visits[2].departure == 4s);
+    CHECK(route.schedule->visits[3].arrival == 5s);
+    CHECK(route.schedule->visits[3].departure == 5s);
     CHECK(route.schedule->visits.back().arrival == 6s);
     CHECK(route.schedule->reservations[2].space.visit == 1);
     CHECK(route.schedule->reservations[6].space.visit == 3);

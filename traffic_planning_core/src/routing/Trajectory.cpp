@@ -79,9 +79,7 @@ std::vector<Segment> segments(const TransportNetwork& graph, const Edge& edge) {
 std::optional<double> continuation(const TransportNetwork& graph, const NetworkEdge& record) {
     if (!record.next_in_transit) return std::nullopt;
     const auto& edge = graph.edges.at(*record.next_in_transit).edge;
-    const auto from = graph.nodes.at(edge.from).point.position;
-    const auto next = edge.shape.empty() ? graph.nodes.at(edge.to).point.position : edge.shape.front();
-    return orientation(edge, tangent(from, next));
+    return entry_heading(graph, edge);
 }
 
 class Trajectory {
@@ -156,6 +154,12 @@ private:
 };
 
 } // namespace
+
+double entry_heading(const TransportNetwork& graph, const Edge& edge) {
+    const auto from = graph.nodes.at(edge.from).point.position;
+    const auto to = edge.shape.empty() ? graph.nodes.at(edge.to).point.position : edge.shape.front();
+    return orientation(edge, tangent(from, to));
+}
 
 std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node,
                                                     double position_tolerance_m) {

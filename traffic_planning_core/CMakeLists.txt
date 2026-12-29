@@ -43,6 +43,7 @@ add_library(traffic_planning_core STATIC
     src/reservations/Protection.cpp
     src/reservations/Resources.cpp
     src/reservations/SafeIntervals.cpp
+    src/routing/Junctions.cpp
     src/routing/RouteSearch.cpp
     src/routing/Sipp.cpp
     src/routing/StaticRouting.cpp

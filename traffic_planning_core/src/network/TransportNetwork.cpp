@@ -2,12 +2,20 @@
 
 namespace traffic_planning_core {
 
+bool TransportNetwork::obstructs_crossing(const NetworkNode& node, const OccupiedArea& stop) const {
+    if (node.junction) return true;
+    for (const auto index : node.crossing_paths) {
+        if (stop.overlaps(crossing_paths.at(index).swept)) return true;
+    }
+    return false;
+}
+
 bool NetworkNode::allows_stop() const {
     return point.rules.usage != NodeUsage::Transit && point.rules.stop != Permission::Forbidden;
 }
 
 bool NetworkNode::allows_destination() const {
-    return allows_stop() && point.rules.destination != Permission::Forbidden;
+    return allows_stop() && !junction && point.rules.destination != Permission::Forbidden;
 }
 
 bool NetworkNode::allows_rotation() const {

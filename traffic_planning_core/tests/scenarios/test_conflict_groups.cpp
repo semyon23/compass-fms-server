@@ -160,9 +160,10 @@ TEST_CASE("Opposing flow and exclusive capacity remain distinct corridor conflic
 }
 
 SippFixture dead_end() {
+    // Isolate the explicit required exit from the automatic merge restriction.
     SippFixture fleet({.nodes = {{"n021", {0, 0}}, {"n053", {4, 0}}, {"n079", {8, 0}}, {"n067", {4, 3}}},
                        .edges = {{"in", "n021", "n053"}, {"through", "n053", "n079"},
-                                 {"out", "n067", "n053"}}});
+                                 {"out", "n067", "n053", {}, 0.}}});
     fleet.set_path("R1", "n021", {"in", "through"}, 0);
     fleet.add_idle("R2", "n067", {4, 3});
     fleet.snapshot.required_exits = {{"R2", 7, location(4).area}};

@@ -234,8 +234,9 @@ std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& re
     return table;
 }
 
-std::optional<RequiredExit> return_after(const TransportNetwork& graph, const ExecutionState& path,
+std::optional<RequiredExit> return_after(const PlanningRequest& request, const ExecutionState& path,
                                          const motion::RemainingPath& geometry, std::size_t start, std::size_t end) {
+    const auto& graph = request.environment.network();
     if (!motion::returns_from_tip(graph, path, end)) return {};
 
     // Учитываем только известный возврат до первой разрешённой остановки за тупиком.
@@ -245,8 +246,13 @@ std::optional<RequiredExit> return_after(const TransportNetwork& graph, const Ex
         if (!leg.swept || !leg.at_end) break;
         passage.append(*leg.swept);
         passage.append(*leg.at_end);
-        const auto& target = graph.nodes.at(graph.edges.at(path.edges[edge]).edge.to);
-        if (target.allows_stop()) break;
+        const auto& target = graph.edges.at(path.edges[edge]).edge.to;
+        if (!path.surroundings) continue;
+        const auto reason = motion::holding_position(graph, target, *leg.at_end, *path.surroundings,
+                                                    {path.id.robot_id, request.snapshot.required_exits});
+        if (reason != StopReason::Candidate) continue;
+        const auto& zones = request.snapshot.conflict_zones;
+        if (std::ranges::none_of(zones, [&](const auto& zone) { return leg.at_end->touches(zone.second); })) break;
     }
     if (passage.empty()) return {};
     return RequiredExit{path.id.robot_id, end + 1, std::move(passage)};

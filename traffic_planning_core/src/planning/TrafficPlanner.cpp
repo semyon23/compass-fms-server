@@ -8,6 +8,7 @@
 #include "state/PlanningCycle.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
+#include "routing/Junctions.hpp"
 #include "routing/Sipp.hpp"
 #include "reservations/Protection.hpp"
 #include "reservations/Resources.hpp"
@@ -132,6 +133,7 @@ TrafficPlanner::prepare_environment(EnvironmentId id, NetworkDefinition definiti
         }
     }
     if (!issues.empty()) return std::unexpected(std::move(issues));
+    routing::prepare_junctions(*graph, registry);
     return PlanningEnvironment{std::move(id), std::move(*graph), std::move(registry)};
 }
 
@@ -270,9 +272,27 @@ bool can_depart(const PlanningRequest& request, const ReservationTable& live, co
 
 } // namespace
 
+std::optional<PlanningEnvironment> TrafficPlanner::with_observed_loads(const PlanningRequest& request) {
+    const auto extra = routing::additional_configurations(request);
+    if (extra.empty()) return {};
+    auto local = request.environment;
+    routing::prepare_junctions(local.network_, local.profiles(), extra);
+    return local;
+}
+
+namespace {
+
+PlanningRequest for_environment(const PlanningRequest& input, const PlanningEnvironment& environment) {
+    return {environment, input.snapshot, input.state, input.max_route_expansions, input.group_search, input.admission};
+}
+
+} // namespace
+
 std::expected<PlanningResult, PlanningError>
-TrafficPlanner::plan(const PlanningRequest& request) const {
-    if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
+TrafficPlanner::plan(const PlanningRequest& original) const {
+    if (const auto valid = check_request(original); !valid) return std::unexpected(valid.error());
+    const auto local = with_observed_loads(original);
+    const auto request = for_environment(original, local ? *local : original.environment);
     if (request.admission && request.state.last_applied == request.snapshot.id) {
         return std::unexpected(PlanningError::StaleSnapshot);
     }
@@ -311,8 +331,10 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
 }
 
 std::expected<RouteEstimate, PlanningError>
-TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementRequest& candidate) const {
-    if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
+TrafficPlanner::evaluate_route(const PlanningRequest& original, const MovementRequest& candidate) const {
+    if (const auto valid = check_request(original); !valid) return std::unexpected(valid.error());
+    const auto local = with_observed_loads(original);
+    const auto request = for_environment(original, local ? *local : original.environment);
     const auto& graph = request.environment.network();
     if (graph.nodes.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     const auto input = resolve_robot(request, candidate.robot_id);

@@ -28,14 +28,13 @@ std::vector<RequiredExit> known_returns(const PlanningRequest& request,
                                         std::span<const reservations::Estimate> estimates,
                                         const ReservationTable& live) {
     std::vector<RequiredExit> result;
-    const auto& graph = request.environment.network();
     for (std::size_t i = 0; i < estimates.size(); ++i) {
         const auto& execution = request.snapshot.executions[i];
         const auto& estimate = estimates[i];
         if (!estimate.report.accepted) continue;
         const auto& route = live.robots.at(execution.id.robot_id).route;
         const auto end = route && route->pending ? route->pending->end_visit : execution.base_end;
-        auto exit = reservations::return_after(graph, execution, estimate.path, estimate.report.accepted->visit, end);
+        auto exit = reservations::return_after(request, execution, estimate.path, estimate.report.accepted->visit, end);
         if (exit) result.push_back(std::move(*exit));
     }
     for (const auto& previous : request.state.returns) {

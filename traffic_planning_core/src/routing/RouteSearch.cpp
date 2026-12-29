@@ -94,6 +94,14 @@ std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& spac
     return std::move(frontier.best);
 }
 
+std::expected<bool, PlanningError> SearchSpace::can_finish(const NetworkNode& node, double heading_rad) const {
+    if (!goals.contains(node.point.id)) return false;
+    if (!footprint || node.crossing_paths.empty()) return true;
+    const auto stop = stop_area(*this, {node.point.position, heading_rad}, node.point);
+    if (!stop) return std::unexpected(PlanningError::InvalidGeometry);
+    return !graph.obstructs_crossing(node, *stop);
+}
+
 std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std::string& start,
                                             const Distances& lower_bounds, SearchBudget& budget,
                                             double start_heading_rad) {
@@ -105,11 +113,13 @@ std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std
     auto failure = PlanningError::NoRoute;
     while (const auto visit = frontier.next()) {
         const auto& arrival = visit->node;
-        if (space.goals.contains(arrival.node)) return reconstruct(space.graph, path, arrival);
-        if (!budget.consume()) return std::unexpected(PlanningError::SearchLimitReached);
         const auto& node = space.graph.nodes.at(arrival.node);
-        if (arrival != origin && !node.point.rules.through) continue;
         const double heading = arrival == origin ? start_heading_rad : path.at(arrival).heading_rad;
+        const auto finish = space.can_finish(node, heading);
+        if (!finish) return std::unexpected(finish.error());
+        if (*finish) return reconstruct(space.graph, path, arrival);
+        if (!budget.consume()) return std::unexpected(PlanningError::SearchLimitReached);
+        if (arrival != origin && !node.point.rules.through) continue;
         for (const auto index : node.outgoing_transitions) {
             const auto& transition = space.graph.transitions[index];
             const auto estimate = lower_bounds.find(transition.to);

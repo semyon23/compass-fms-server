@@ -15,7 +15,7 @@ bool between(Point a, Point b, Point c) {
            std::min(a.y, c.y) <= b.y && b.y <= std::max(a.y, c.y);
 }
 
-static bool intersects(Point a, Point b, Point c, Point d) {
+bool intersects(Point a, Point b, Point c, Point d) {
     const auto abc = turn(a, b, c), abd = turn(a, b, d);
     const auto cda = turn(c, d, a), cdb = turn(c, d, b);
     if (abc == 0 && between(a, c, b)) return true;

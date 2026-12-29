@@ -9,6 +9,8 @@
 namespace traffic_planning_core {
 
 class TrafficPlanner {
+    static std::optional<PlanningEnvironment> with_observed_loads(const PlanningRequest& request);
+
 public:
     [[nodiscard]] std::expected<PlanningEnvironment, PlanningError>
     prepare_environment(EnvironmentId id) const;

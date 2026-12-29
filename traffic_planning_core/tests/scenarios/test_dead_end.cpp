@@ -10,7 +10,7 @@ using namespace std::chrono_literals;
 SippFixture dead_end() {
     SippFixture fleet({.nodes = {{"H", {-5, 0}}, {"J", {0, 0}}, {"T", {0, 5}}, {"E", {5, 0}}},
                        .edges = {{"hj", "H", "J"}, {"jt", "J", "T"}, {"tj", "T", "J"}, {"je", "J", "E"}}});
-    fleet.set_path("R1", "J", {"jt", "tj"}, 1);
+    fleet.set_path("R1", "J", {"jt", "tj", "je"}, 1);
     fleet.set_path("R2", "H", {"hj"}, 0);
     fleet.at_node(1);
     return fleet;
@@ -25,6 +25,7 @@ TEST_CASE("A known return protects the mouth of a dead end before a delayed oper
     CHECK(plan.waiting.returns[0].robot_id == "R1");
     CHECK(plan.waiting.returns[0].visit == 2);
     CHECK(plan.waiting.returns[0].area.overlaps(location(0).area));
+    CHECK(plan.waiting.returns[0].area.overlaps(location(5).area));
     CHECK(plan.flow.limits.at("R2").through == 0);
     CHECK(plan.flow.limits.at("R2").reason == FlowReason::RequiredExit);
     REQUIRE(plan.waiting.dependencies.size() == 1);
@@ -37,7 +38,7 @@ TEST_CASE("A known return protects the mouth of a dead end before a delayed oper
 TEST_CASE("The only holder can reverse out of a dead end after a confirmed stop", "[deadlock]") {
     const auto fleet = dead_end();
     const auto plan = fleet.plan().value();
-    CHECK(plan.flow.limits.at("R1").through == 2);
+    CHECK(plan.flow.limits.at("R1").through == 3);
     CHECK(plan.flow.limits.at("R2").through == 0);
     CHECK(plan.reservations.robots.at("R1").route->base_end == 1);
 }
@@ -46,7 +47,7 @@ TEST_CASE("A confirmed outbound base does not conflict with its own inbound tail
     auto fleet = dead_end();
     fleet.execution().base_end = 2;
     const auto plan = fleet.plan().value();
-    CHECK(plan.flow.limits.at("R1").through == 2);
+    CHECK(plan.flow.limits.at("R1").through == 3);
     CHECK(plan.flow.limits.at("R2").through == 0);
 }
 
@@ -60,9 +61,10 @@ TEST_CASE("An unconfirmed arrival cannot reverse a corridor under an inbound bas
 TEST_CASE("The planner does not invent a return after an unspecified future mission", "[deadlock]") {
     auto fleet = dead_end();
     fleet.execution().edges.resize(1);
+    fleet.snapshot.executions[1].edges.push_back("je");
     const auto plan = fleet.plan().value();
     CHECK(plan.waiting.returns.empty());
-    CHECK(plan.flow.limits.at("R2").through == 1);
+    CHECK(plan.flow.limits.at("R2").through == 2);
 }
 
 TEST_CASE("A known return survives a missing observation and cannot be consumed by a duplicate", "[deadlock]") {
@@ -136,6 +138,21 @@ TEST_CASE("An explicit required exit also protects a stop without any inferred r
     CHECK(plan.flow.limits.at("R2").through == 0);
     REQUIRE(plan.waiting.dependencies.size() == 1);
     CHECK(plan.waiting.dependencies[0].owner_visit == 8);
+}
+
+TEST_CASE("A protected return honours manual restrictions at the first possible stop", "[deadlock]") {
+    SippFixture fleet({.nodes = {{"J", {0, 0}}, {"T", {0, 5}}, {"E", {5, 0}}},
+                       .edges = {{"jt", "J", "T"}, {"tj", "T", "J"}, {"je", "J", "E"}}});
+    fleet.set_path("R1", "J", {"jt", "tj", "je"}, 1);
+    fleet.at_node(1);
+    const auto zone = rectangle(-.5, -.5, .5, .5);
+    const auto protects_exit = [&] {
+        return fleet.plan().value().waiting.returns.at(0).area.overlaps(location(5).area);
+    };
+    CHECK_FALSE(protects_exit());
+    SECTION("no stopping") { fleet.context().no_stop_areas.push_back(zone); }
+    SECTION("exclusive crossing") { fleet.snapshot.conflict_zones.emplace("mouth", zone); }
+    CHECK(protects_exit());
 }
 
 TEST_CASE("A return through a transit point protects the first holding node beyond it", "[deadlock]") {

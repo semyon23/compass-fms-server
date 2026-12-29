@@ -106,7 +106,7 @@ enum class MotionIssue {
 
 enum class StopReason {
     Candidate, AlreadyIssued, Transit, StopForbidden, InsufficientData, InsufficientDistance,
-    ConflictArea, RequiredExit, BlockedPath, Operation, PendingCommand, Interrupted
+    ConflictArea, RequiredExit, BlockedPath, Operation, PendingCommand, Interrupted, Junction
 };
 
 struct VisitForecast {

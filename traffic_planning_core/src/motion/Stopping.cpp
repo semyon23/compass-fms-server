@@ -74,6 +74,7 @@ StopReason holding_position(const TransportNetwork& graph, const std::string& id
     for (const auto& zone : context.no_stop_areas) {
         if (area.touches(zone)) return StopReason::ConflictArea;
     }
+    if (graph.obstructs_crossing(node, area)) return StopReason::Junction;
     return StopReason::Candidate;
 }
 
@@ -118,8 +119,10 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
             reason = StopReason::Interrupted;
         }
         if (visit.visit == execution.base_end) {
-            report.base_needs_review = reason != StopReason::Candidate;
-            report.review_at = execution.braking && sample.speed_mps
+            // Старую границу внутри перекрёстка можно продлить до выхода. Повторно её не назначаем.
+            const bool leaving = reason == StopReason::Junction;
+            report.base_needs_review = reason != StopReason::Candidate && !leaving;
+            report.review_at = !leaving && execution.braking && sample.speed_mps
                 ? review_time(input, sample, visit.distance_m) : input.now;
         }
         if (visit.visit > execution.base_end) {

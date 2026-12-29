@@ -1,6 +1,7 @@
 #pragma once
 
 #include "traffic_planning_core/model/NetworkDefinition.hpp"
+#include "traffic_planning_core/model/Geometry.hpp"
 
 #include <cstddef>
 #include <functional>
@@ -33,6 +34,8 @@ struct NetworkNode {
     std::size_t component{}; // Слабая связность по открытым направлениям.
     std::vector<std::size_t> incoming_transitions{};
     std::vector<std::size_t> outgoing_transitions{};
+    bool junction{}; // Узел слияния или пересечения разрешённых манёвров.
+    std::vector<std::size_t> crossing_paths{}; // Потенциальные помехи для остановки.
 
     [[nodiscard]] bool allows_stop() const;
     [[nodiscard]] bool allows_destination() const;
@@ -77,6 +80,11 @@ struct Transition {
     double length_m{};
 };
 
+struct CrossingPath {
+    OccupiedArea swept;
+    std::vector<std::size_t> conflicts{}; // Индексы потенциально несовместимых переходов.
+};
+
 struct TransportNetwork {
     std::map<std::string, NetworkNode, std::less<>> nodes;
     std::map<std::string, NetworkEdge, std::less<>> edges;
@@ -86,6 +94,9 @@ struct TransportNetwork {
     std::vector<TrafficSection> sections;
     std::vector<Transition> transitions;
     std::size_t component_count{};
+    std::vector<CrossingPath> crossing_paths{}; // В порядке transitions, пусто без профилей.
+
+    [[nodiscard]] bool obstructs_crossing(const NetworkNode& node, const OccupiedArea& stop) const;
 
     // Статические кандидаты. Достижимость и безопасную остановку проверяет планировщик.
     [[nodiscard]] std::vector<std::string> destinations(std::string_view id) const;

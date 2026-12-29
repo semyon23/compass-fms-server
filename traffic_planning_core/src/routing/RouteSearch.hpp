@@ -44,6 +44,7 @@ struct SearchSpace {
     [[nodiscard]] std::optional<PathMetrics> measure(std::span<const std::string> edges,
                                                      std::span<const double> limits = {}) const;
     [[nodiscard]] std::optional<long double> cost(std::size_t transition) const;
+    [[nodiscard]] std::expected<bool, PlanningError> can_finish(const NetworkNode& node, double heading_rad) const;
     [[nodiscard]] std::expected<Traversal, PlanningError> traverse(const std::string& start,
         std::span<const std::string> edges, double heading_rad) const;
 };
@@ -52,6 +53,7 @@ std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& gr
     const RobotState& robot, const GeometryProfile* profile);
 std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal);
 std::expected<EdgeIds, PlanningError> forced_exit(const TransportNetwork& graph, const RobotState& robot);
+double entry_heading(const TransportNetwork& graph, const Edge& edge);
 std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node,
                                                     double position_tolerance_m = 0.);
 

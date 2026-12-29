@@ -132,7 +132,7 @@ PlanningSnapshot simultaneous_start(const PlanningEnvironment& env) {
     return snapshot;
 }
 
-TEST_CASE("A 194 plans a shared approach without releasing the occupied lane", "[warehouse][joint]") {
+TEST_CASE("A 194 keeps the short route but holds the follower before n005", "[warehouse][joint]") {
     const auto env = prepare_warehouse();
     auto snapshot = simultaneous_start(env);
     SECTION("same snapshot in reverse order") {
@@ -143,13 +143,15 @@ TEST_CASE("A 194 plans a shared approach without releasing the occupied lane", "
     const auto result = calculate(env, snapshot).value();
     const auto& follower = decision(result, "R6");
     const auto& leader = decision(result, "R11");
-    CHECK(follower.edges == std::vector<std::string>{"n055_n005", "n005_n054", "n054_n021", "n021_n031", "n031_n068"});
-    CHECK(follower.base_end == 1);
+    CHECK(follower.required.empty());
+    CHECK(follower.base_end == 0);
     CHECK(leader.base_end == 3);
-    CHECK(follower.decision == Decision::Start);
+    CHECK(follower.decision == Decision::Wait);
     CHECK(leader.decision == Decision::Start);
     REQUIRE(result.proposals.size() == 1);
     const auto& group = result.proposals.front();
+    CHECK(group.routes.at("R6").route.edges == std::vector<std::string>{
+        "n055_n005", "n005_n054", "n054_n021", "n021_n031", "n031_n068"});
     CHECK(group.cost.total_loss < 1s);
     CHECK_FALSE(group.limited);
     CHECK(group.routes.at("R6").route.nodes.back() == "n068");
@@ -205,7 +207,8 @@ TEST_CASE("A 194 protects n054 for every initial delivery outcome", "[warehouse]
     const auto result = calculate(env, simultaneous_start(env)).value();
     const auto& approach = decision(result, "R6");
     const auto& departure = decision(result, "R11");
-    REQUIRE(approach.base_end == 1);
+    REQUIRE(approach.base_end == 0);
+    REQUIRE(approach.required.empty());
     REQUIRE(departure.base_end == 3);
     const auto& gate = result.reservations.robots.at("R11").occupancy->space;
     for (const auto outcome : {CommandOutcome::NotIssued, CommandOutcome::Rejected, CommandOutcome::Installed,
@@ -220,9 +223,8 @@ TEST_CASE("A 194 protects n054 for every initial delivery outcome", "[warehouse]
         REQUIRE(applied);
         const auto& next = *applied;
         const auto& route = next.reservations.robots.at("R6").route;
-        REQUIRE(route);
-        CHECK(route->base_end == 1);
-        CHECK(route->edges == std::vector<std::string>{"n055_n005"});
+        CHECK_FALSE(route);
+        CHECK(next.reservations.robots.at("R6").committed.empty());
         const auto stop = next.reservations.blocker("R6", gate);
         REQUIRE(stop);
         CHECK(stop->owner == "R11");

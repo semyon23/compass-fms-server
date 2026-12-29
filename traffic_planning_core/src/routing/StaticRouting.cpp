@@ -127,14 +127,17 @@ std::expected<RouteEstimate, PlanningError> evaluate(const TransportNetwork& gra
     auto prefix = forced_exit(graph, robot);
     if (!prefix) return std::unexpected(prefix.error());
     const auto& start = prefix->empty() ? robot.node_id : graph.edges.at(prefix->back()).edge.to;
-    if (space->goals.contains(start)) return describe(*space, robot.node_id, std::move(*prefix));
+    const auto& node = graph.nodes.at(start);
     auto heading = space->initial_heading_rad;
     if (!prefix->empty()) {
-        if (!graph.nodes.at(start).point.rules.through) return std::unexpected(PlanningError::NoRoute);
         const auto exit = space->traverse(robot.node_id, *prefix, heading);
         if (!exit) return std::unexpected(exit.error());
         heading = exit->heading_rad;
     }
+    const auto finish = space->can_finish(node, heading);
+    if (!finish) return std::unexpected(finish.error());
+    if (*finish) return describe(*space, robot.node_id, std::move(*prefix));
+    if (!prefix->empty() && !node.point.rules.through) return std::unexpected(PlanningError::NoRoute);
     SearchBudget budget(max_expansions);
     const auto lower_bounds = reverse_dijkstra(*space, budget);
     if (!lower_bounds) return std::unexpected(lower_bounds.error());
