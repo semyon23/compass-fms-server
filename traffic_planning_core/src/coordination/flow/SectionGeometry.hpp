@@ -12,6 +12,7 @@ public:
     // Интервал по длине ломаной. В сложном повороте объединяем все задетые звенья.
     std::optional<Projection> extent(const OccupiedArea& area) const;
     bool touches(const OccupiedArea& area) const;
+    std::optional<double> loop_length() const { return loop_length_; }
 
 private:
     struct Segment {
@@ -22,6 +23,7 @@ private:
         double heading;
     };
     std::vector<Segment> segments_;
+    std::optional<double> loop_length_{};
 };
 
 } // namespace traffic_planning_core::flow

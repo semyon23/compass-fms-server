@@ -29,10 +29,17 @@ SectionGeometry::SectionGeometry(const TransportNetwork& graph, const TrafficSec
             from = to;
         }
     }
+    if (section.lanes.empty()) return;
+    const auto first = section.lanes.front();
+    const auto last = section.lanes.back();
+    const auto& start = graph.lanes.at(first.lane);
+    const auto& finish = graph.lanes.at(last.lane);
+    if ((first.forward ? start.from : start.to) == (last.forward ? finish.to : finish.from)) loop_length_ = offset;
 }
 
 std::optional<Projection> SectionGeometry::extent(const OccupiedArea& area) const {
     std::optional<Projection> result;
+    Projection largest_gap{};
     for (const auto& segment : segments_) {
         const auto normal = segment.heading + std::numbers::pi / 2;
         const auto lateral = area.project(normal);
@@ -43,8 +50,20 @@ std::optional<Projection> SectionGeometry::extent(const OccupiedArea& area) cons
         const auto begin = std::max(0., span.minimum - origin);
         const auto end = std::min(segment.length_m, span.maximum - origin);
         if (begin > end) continue;
-        if (!result) result = Projection{segment.start_m + begin, segment.start_m + end};
-        else result->maximum = segment.start_m + end;
+        const Projection part{segment.start_m + begin, segment.start_m + end};
+        if (!result) {
+            result = part;
+            continue;
+        }
+        if (part.minimum - result->maximum > largest_gap.maximum - largest_gap.minimum) {
+            largest_gap = {result->maximum, part.minimum};
+        }
+        result->maximum = part.maximum;
+    }
+    // У кольца начало координат может проходить сквозь корпус. Разрезаем по свободной дуге.
+    if (loop_length_ && result && largest_gap.maximum - largest_gap.minimum >
+                                  *loop_length_ - result->maximum + result->minimum) {
+        return Projection{largest_gap.maximum - *loop_length_, largest_gap.minimum};
     }
     return result;
 }

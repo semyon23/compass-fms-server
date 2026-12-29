@@ -57,6 +57,7 @@ private:
     std::map<std::string, double> clearance_;
     void build_sections();
     void collect_participants(const PlanningResult& result);
+    std::optional<SectionUse> return_at_tip(const std::string& id) const;
     void collect_rights(const std::string& id, const ReservationSpace& space, bool occupied);
     void retain_tail(const std::string& id, const OccupiedArea& area);
     void collect_demand(const Participant& robot, std::size_t edge);

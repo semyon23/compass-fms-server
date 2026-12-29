@@ -16,6 +16,7 @@ struct PlanningState {
     ReservationTable reservations{};
     PassageQueue queue{};
     FlowMemory flow{};
+    std::vector<RequiredExit> returns{}; // Сохраняются до сверки положения и прав.
 
     bool operator==(const PlanningState&) const = default;
 };

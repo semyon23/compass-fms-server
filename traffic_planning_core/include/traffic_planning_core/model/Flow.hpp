@@ -45,7 +45,7 @@ struct SectionFlow {
 
 enum class FlowReason {
     EndOfRoute, NoStop, UnsafeBase, InsufficientData, PendingCommand, Occupied, Spacing,
-    Opposing, Draining, Capacity, InconsistentFlow, RequiredExit, PlanChanged, ScheduledWait
+    Opposing, Draining, Capacity, InconsistentFlow, RequiredExit, PlanChanged, ScheduledWait, WaitCycle
 };
 
 struct FlowLimit {

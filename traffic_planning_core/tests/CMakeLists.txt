@@ -3,6 +3,7 @@ include(Catch)
 
 add_executable(traffic_planning_core_tests
     unit/test_conflict_detector.cpp
+    unit/test_wait_graph.cpp
     unit/test_geometry.cpp
     unit/test_node_rules.cpp
     unit/test_passage_order.cpp
@@ -10,6 +11,7 @@ add_executable(traffic_planning_core_tests
     unit/test_safe_intervals.cpp
     unit/test_route_search.cpp
     integration/test_planning_contract.cpp
+    integration/test_waiting.cpp
     integration/test_conflict_graph.cpp
     integration/test_group_search.cpp
     integration/test_passage_feedback.cpp
@@ -23,6 +25,8 @@ add_executable(traffic_planning_core_tests
     scenarios/test_network_maps.cpp
     scenarios/test_following.cpp
     scenarios/test_corridor_flow.cpp
+    scenarios/test_escape.cpp
+    scenarios/test_dead_end.cpp
     scenarios/test_pbs_routes.cpp
     scenarios/test_pbs_reference.cpp
     scenarios/test_priority_policy.cpp

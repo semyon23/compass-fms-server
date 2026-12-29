@@ -64,6 +64,7 @@ struct RequiredExit {
     std::string robot_id;
     std::size_t visit{};
     OccupiedArea area;
+    bool operator==(const RequiredExit&) const = default;
 };
 
 struct StopContext {

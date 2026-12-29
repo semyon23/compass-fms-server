@@ -39,7 +39,12 @@ void order_vehicles(Traffic& traffic, std::size_t index) {
         if (!pose) return;
         const auto span = section.geometry.extent(pose->space.area);
         if (!span) return;
-        section.positions.emplace(id, forward ? *span : Projection{-span->maximum, -span->minimum});
+        auto position = forward ? *span : Projection{-span->maximum, -span->minimum};
+        if (const auto length = section.geometry.loop_length(); length && position.maximum < 0) {
+            position.minimum += *length;
+            position.maximum += *length;
+        }
+        section.positions.emplace(id, position);
     };
     for (const auto& id : report.holders) locate(id);
     for (const auto& demand : section.demands) {
@@ -50,10 +55,14 @@ void order_vehicles(Traffic& traffic, std::size_t index) {
     std::ranges::stable_sort(ordered, std::greater<>{}, [&](const auto& id) {
         return section.positions.at(id).maximum;
     });
-    for (std::size_t i = 1; i < ordered.size(); ++i) {
+    if (ordered.size() < 2) return;
+    const auto loop = section.geometry.loop_length();
+    const auto pairs = loop ? ordered.size() : ordered.size() - 1;
+    for (std::size_t i = 1; i <= pairs; ++i) {
         const auto& leader = ordered[i - 1];
-        const auto& follower = ordered[i];
-        const auto gap = section.positions.at(leader).minimum - section.positions.at(follower).maximum;
+        const auto& follower = ordered[i % ordered.size()];
+        const auto wrap = i == ordered.size() ? *loop : 0.;
+        const auto gap = wrap + section.positions.at(leader).minimum - section.positions.at(follower).maximum;
         FollowingGap pair{leader, follower, gap};
         const auto robot = traffic.robots.find(follower);
         if (robot != traffic.robots.end() && robot->second.report.stopping_distance_m &&

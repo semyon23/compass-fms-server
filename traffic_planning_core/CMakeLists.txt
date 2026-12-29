@@ -12,6 +12,11 @@ add_library(traffic_planning_core STATIC
     src/coordination/Pbs.cpp
     src/coordination/PriorityPolicy.cpp
     src/coordination/Selection.cpp
+    src/coordination/deadlocks/Dependencies.cpp
+    src/coordination/deadlocks/Escape.cpp
+    src/coordination/deadlocks/Resolution.cpp
+    src/coordination/deadlocks/Returns.cpp
+    src/coordination/deadlocks/WaitGraph.cpp
     src/coordination/flow/Direction.cpp
     src/coordination/flow/Review.cpp
     src/coordination/flow/SectionGeometry.cpp

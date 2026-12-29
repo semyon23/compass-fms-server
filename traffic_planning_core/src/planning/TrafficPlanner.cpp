@@ -1,13 +1,17 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 #include "conflicts/ConflictDetector.hpp"
 #include "coordination/GroupSearch.hpp"
+#include "coordination/deadlocks/Resolution.hpp"
+#include "coordination/deadlocks/Returns.hpp"
 #include "coordination/flow/Review.hpp"
 #include "state/PassageQueue.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
 #include "routing/Sipp.hpp"
 #include "reservations/Protection.hpp"
+#include "reservations/Resources.hpp"
 
+#include <algorithm>
 #include <set>
 #include <utility>
 
@@ -131,11 +135,21 @@ namespace {
 struct FleetAssessment {
     PlanningResult result;
     std::vector<reservations::Estimate> estimates;
+    std::optional<PlanningSnapshot> annotated{};
+
+    PlanningRequest input(const PlanningRequest& original) const {
+        return {original.environment, annotated ? *annotated : original.snapshot, original.state,
+                original.max_route_expansions, original.group_search};
+    }
+
+    void publish_motion() {
+        for (auto& estimate : estimates) result.motion.push_back(std::move(estimate.report));
+    }
 };
 
 std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest& request) {
     FleetAssessment fleet{{request.snapshot.id, {}}, {}};
-    auto& [result, estimates] = fleet;
+    auto& [result, estimates, annotated] = fleet;
     result.based_on = request.state.last_applied;
     result.now = request.snapshot.now;
     std::set<std::string> seen;
@@ -149,11 +163,63 @@ std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest
     auto table = reservations::collect(request, estimates);
     if (!table) return std::unexpected(table.error());
     result.reservations = std::move(*table);
+    result.waiting.returns = deadlocks::known_returns(request, estimates, result.reservations);
+    if (!result.waiting.returns.empty()) {
+        annotated = request.snapshot;
+        auto& exits = annotated->required_exits;
+        exits.insert(exits.end(), result.waiting.returns.begin(), result.waiting.returns.end());
+    }
+    const auto input = fleet.input(request);
     for (std::size_t i = 0; i < estimates.size(); ++i) {
-        auto checked = assess_execution(request, request.snapshot.executions[i], estimates[i], result);
+        auto checked = assess_execution(input, input.snapshot.executions[i], estimates[i], result);
         if (!checked) return std::unexpected(checked.error());
     }
     return fleet;
+}
+
+// Проверяем заменяемые продолжения тем же путём, что и основной снимок, без повторного запуска PBS.
+std::optional<deadlocks::CheckedStop> check_moves(const PlanningRequest& request, const PlanningResult& original,
+                                                 std::span<const ExecutionState> moves) {
+    auto snapshot = request.snapshot;
+    for (const auto& move : moves) {
+        const auto& id = move.id.robot_id;
+        const auto found = std::ranges::find_if(snapshot.executions, [&](const auto& path) { return path.id == move.id; });
+        if (found == snapshot.executions.end()) return {};
+        *found = move;
+        std::erase_if(snapshot.movements, [&](const auto& goal) { return goal.robot_id == id; });
+    }
+    const PlanningRequest trial{request.environment, snapshot, request.state, request.max_route_expansions};
+    auto fleet = assess_fleet(trial);
+    if (!fleet) return {};
+    fleet->publish_motion();
+    fleet->result.proposals = original.proposals;
+    for (auto& group : fleet->result.proposals) {
+        for (const auto& move : moves) group.routes.erase(move.id.robot_id);
+    }
+    const auto flow = flow::review(fleet->input(trial), fleet->result);
+    for (const auto& move : moves) {
+        const auto& id = move.id.robot_id;
+        if (flow.limits.at(id).through != move.edges.size()) return {};
+    }
+    // Проба не может отобрать совместимое продление у независимого участника.
+    for (const auto& [id, limit] : original.flow.limits) {
+        if (!limit.through || *limit.through <= limit.base_end) continue;
+        if (std::ranges::any_of(moves, [&](const auto& move) { return move.id.robot_id == id; })) continue;
+        if (flow.limits.at(id).through < limit.through) return {};
+    }
+    const auto& move = moves.back();
+    const auto& records = fleet->result.reservations.robots.at(move.id.robot_id);
+    const auto& graph = request.environment.network();
+    auto at_stop = *move.observation;
+    at_stop.visit = move.edges.size();
+    at_stop.edge_id.reset();
+    const reservations::Resources resources(graph, snapshot);
+    auto area = resources.current(move, at_stop, records.planned.back().space.area);
+    const auto it = std::ranges::find(fleet->result.motion, move.id, &MotionAssessment::execution);
+    const auto index = static_cast<std::size_t>(it - fleet->result.motion.begin());
+    if (!it->arrival_at) return {};
+    return deadlocks::CheckedStop{std::move(area), fleet->estimates.at(index).path.legs.back().heading_rad,
+                                  *it->arrival_at};
 }
 
 } // namespace
@@ -166,21 +232,23 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
     }
     auto fleet = assess_fleet(request);
     if (!fleet) return std::unexpected(fleet.error());
-    fleet->result.conflicts = conflicts::detect(fleet->result.reservations, request.snapshot.now,
-                                               request.snapshot.required_exits);
+    const auto input = fleet->input(request);
+    fleet->result.conflicts = conflicts::detect(fleet->result.reservations, input.snapshot.now,
+                                               input.snapshot.required_exits);
     if (!request.snapshot.movements.empty()) {
         std::vector<coordination::Job> jobs;
         for (const auto& movement : request.snapshot.movements) {
-            const auto input = resolve_robot(request, movement.robot_id);
-            if (!input) return std::unexpected(input.error());
-            jobs.push_back({movement, input->robot, input->profile});
+            const auto robot = resolve_robot(request, movement.robot_id);
+            if (!robot) return std::unexpected(robot.error());
+            jobs.push_back({movement, robot->robot, robot->profile});
         }
-        auto proposals = coordination::coordinate(request, fleet->result.reservations, fleet->estimates, jobs);
+        auto proposals = coordination::coordinate(input, fleet->result.reservations, fleet->estimates, jobs);
         if (!proposals) return std::unexpected(proposals.error());
         fleet->result.proposals = std::move(*proposals);
     }
-    for (auto& estimate : fleet->estimates) fleet->result.motion.push_back(std::move(estimate.report));
-    fleet->result.flow = flow::review(request, fleet->result);
+    fleet->publish_motion();
+    fleet->result.flow = flow::review(input, fleet->result);
+    deadlocks::resolve(input, fleet->result, [&](auto moves) { return check_moves(request, fleet->result, moves); });
     return std::move(fleet->result);
 }
 
@@ -194,12 +262,13 @@ TrafficPlanner::evaluate_route(const PlanningRequest& request, const MovementReq
     if (candidate.timing) {
         const auto fleet = assess_fleet(request);
         if (!fleet) return std::unexpected(fleet.error());
-        auto route = routing::evaluate_timed(request, candidate, input->robot, input->profile,
+        const auto annotated = fleet->input(request);
+        auto route = routing::evaluate_timed(annotated, candidate, input->robot, input->profile,
                                              fleet->result.reservations, fleet->estimates);
         if (!route) return route;
         const conflicts::Alternative trial{candidate.robot_id, route->schedule->reservations};
         route->schedule->conflicts = conflicts::detect(fleet->result.reservations, request.snapshot.now,
-                                                      request.snapshot.required_exits, {&trial, 1});
+                                                      annotated.snapshot.required_exits, {&trial, 1});
         return route;
     }
     return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions, input->profile);
@@ -228,6 +297,7 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
     }
     next.reservations = result.reservations;
     next.flow = result.flow.memory;
+    next.returns = result.waiting.returns;
     next.last_applied = result.source;
     return next;
 }

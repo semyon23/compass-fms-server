@@ -34,6 +34,7 @@ MissionPriority Participant::priority() const {
 Traffic::Traffic(const PlanningRequest& input, const PlanningResult& result)
     : request(input), live(result.reservations), resources_(input.environment.network(), input.snapshot) {
     build_sections();
+    collect_participants(result);
     for (const auto& [id, records] : live.robots) {
         if (records.occupancy) {
             collect_rights(id, records.occupancy->space, true);
@@ -41,7 +42,6 @@ Traffic::Traffic(const PlanningRequest& input, const PlanningResult& result)
         }
         for (const auto& claim : records.committed) collect_rights(id, claim.space, false);
     }
-    collect_participants(result);
     for (const auto& [id, robot] : robots) {
         const auto& path = robot.execution;
         if (!robot.ready() || path.base_end >= path.edges.size()) continue;
@@ -117,7 +117,24 @@ const TrafficSection& Traffic::definition(std::size_t index) const {
     return request.environment.network().sections.at(index);
 }
 
+std::optional<SectionUse> Traffic::return_at_tip(const std::string& id) const {
+    const auto it = robots.find(id);
+    if (it == robots.end() || !it->second.report.accepted) return {};
+    const auto& robot = it->second;
+    const auto& sample = *robot.report.accepted;
+    const auto& path = robot.execution;
+    if (!sample.visit || sample.visit >= path.edges.size()) return {};
+    const auto& graph = request.environment.network();
+    if (graph.nodes.at(sample.node_id).neighbours.size() != 1) return {};
+    const auto& next = graph.edges.at(path.edges[sample.visit]);
+    if (next.lane != graph.edges.at(path.edges[sample.visit - 1]).lane) return {};
+    if (sample.visit == path.base_end && (!robot.ready() || sample.speed_mps != 0.)) return {};
+    return resources_.section(next);
+}
+
 void Traffic::collect_rights(const std::string& id, const ReservationSpace& space, bool occupied) {
+    // У одного робота хвост на входном ребре и начало возврата занимают тот же проезд.
+    const auto turn = occupied ? return_at_tip(id) : std::nullopt;
     for (const auto& resource : space.resources) {
         if (const auto* node = std::get_if<NodeUse>(&resource)) {
             const auto side = junctions.find(node->id);
@@ -128,8 +145,9 @@ void Traffic::collect_rights(const std::string& id, const ReservationSpace& spac
         const auto* use = std::get_if<SectionUse>(&resource);
         if (!use) continue;
         auto& section = sections.at(use->index);
-        const auto [it, added] = section.rights.emplace(id, use->forward);
-        if (!added && it->second != use->forward) section.inconsistent = true;
+        const bool direction = turn && turn->index == use->index ? turn->forward : use->forward;
+        const auto [it, added] = section.rights.emplace(id, direction);
+        if (!added && it->second != direction) section.inconsistent = true;
         if (occupied) review.memory.occupied[use->index][id] = use->forward;
     }
 }
