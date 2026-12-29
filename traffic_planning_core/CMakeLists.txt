@@ -8,8 +8,10 @@ add_library(traffic_planning_core STATIC
     src/admission/Selection.cpp
     src/conflicts/ConflictDetector.cpp
     src/coordination/Clearance.cpp
+    src/coordination/Departures.cpp
     src/coordination/GroupSearch.cpp
     src/coordination/IndividualRoutes.cpp
+    src/coordination/ManeuverDetector.cpp
     src/coordination/Passages.cpp
     src/coordination/Pbs.cpp
     src/coordination/PriorityPolicy.cpp

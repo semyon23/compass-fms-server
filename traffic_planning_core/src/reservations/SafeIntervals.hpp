@@ -16,14 +16,22 @@ struct PassageLimit {
     std::size_t visit;
     ResourceUse target;
     const PlannedReservation& leader;
+    bool subsequent_visits{}; // Возврат на тот же вход до освобождения не даёт нового права.
+};
+
+// Действует только в текущем расчёте SIPP. Фактическая занятость остаётся в таблице.
+struct ForecastExit {
+    std::string owner;
+    std::size_t visit;
+    Milliseconds time;
 };
 
 // Окна пригодны для поиска. Действующие права сохраняются до фактического выхода.
 class Calendar {
 public:
     Calendar(const ReservationTable& table, std::string robot, Milliseconds now,
-             std::span<const PassageLimit> limits = {})
-        : table_(table), robot_(std::move(robot)), now_(now), limits_(limits) {}
+             std::span<const PassageLimit> limits = {}, std::span<const ForecastExit> exits = {})
+        : table_(table), robot_(std::move(robot)), now_(now), limits_(limits), exits_(exits) {}
     [[nodiscard]] Availability availability(const ReservationSpace& space) const;
 
 private:
@@ -31,6 +39,8 @@ private:
     std::string robot_;
     Milliseconds now_;
     std::span<const PassageLimit> limits_;
+    std::span<const ForecastExit> exits_;
+    std::optional<Milliseconds> departure(const std::string& id, const RobotReservations& robot) const;
 };
 
 } // namespace traffic_planning_core::reservations

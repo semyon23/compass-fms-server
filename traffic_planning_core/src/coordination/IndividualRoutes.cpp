@@ -1,4 +1,5 @@
 #include "coordination/IndividualRoutes.hpp"
+#include "coordination/ManeuverDetector.hpp"
 
 #include <algorithm>
 #include <set>
@@ -99,8 +100,9 @@ void IndividualRoutes::explain_obstruction(StartRoutes& start) const {
 
 std::expected<Route, PlanningError> IndividualRoutes::replan(
     const StartRoutes& start, const Branch& branch, std::optional<std::span<const std::string>> path) const {
-    const auto limits = limits_for(request_.environment.network(), branch, start.job.robot.robot_id);
-    return route(start.job, fixed_, {routing::Objective::EarliestArrival, path, limits});
+    const auto limits = limits_for(request_.environment.network(), branch, start.job.robot.robot_id, path.has_value());
+    const auto exits = departures(start, branch.paths);
+    return route(start.job, fixed_, {routing::Objective::EarliestArrival, path, limits, exits});
 }
 
 } // namespace traffic_planning_core::coordination

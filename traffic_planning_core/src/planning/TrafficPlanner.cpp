@@ -244,6 +244,30 @@ std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const Planning
     return admission::decisions(std::move(batch), request.snapshot.now);
 }
 
+bool can_depart(const PlanningRequest& request, const ReservationTable& live, const GroupProposal& group,
+                std::span<const coordination::Departure> departures) {
+    if (!request.admission) return true;
+    // Проверяем пробную выдачу группы на всех фактических позициях, без рекурсивного вызова plan.
+    auto snapshot = request.snapshot;
+    std::erase_if(snapshot.movements, [&](const auto& job) {
+        return !std::ranges::binary_search(group.members, job.robot_id);
+    });
+    const PlanningRequest trial{request.environment, snapshot, request.state, request.max_route_expansions,
+                                request.group_search, request.admission};
+    PlanningResult assessment{snapshot.id, {}};
+    assessment.reservations = live;
+    assessment.proposals.push_back(group);
+    const auto plans = select_bases(trial, assessment);
+    if (!plans) return false;
+    return std::ranges::all_of(departures, [&](const auto& exit) {
+        const auto leader = std::ranges::find(*plans, exit.leader, &RobotPlan::robot_id);
+        const auto follower = std::ranges::find(*plans, exit.follower, &RobotPlan::robot_id);
+        return leader != plans->end() && leader->base_end >= exit.through && follower != plans->end() &&
+               !follower->problem && follower->decision != Decision::Blocked &&
+               follower->decision != Decision::InsufficientData;
+    });
+}
+
 } // namespace
 
 std::expected<PlanningResult, PlanningError>
@@ -267,7 +291,10 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
             if (!robot) return std::unexpected(robot.error());
             jobs.push_back({movement, robot->robot, robot->profile});
         }
-        auto proposals = coordination::coordinate(input, fleet->result.reservations, fleet->estimates, jobs);
+        const auto check = [&](const GroupProposal& group, std::span<const coordination::Departure> departures) {
+            return can_depart(input, fleet->result.reservations, group, departures);
+        };
+        auto proposals = coordination::coordinate(input, fleet->result.reservations, fleet->estimates, jobs, check);
         if (!proposals) return std::unexpected(proposals.error());
         fleet->result.proposals = std::move(*proposals);
     }

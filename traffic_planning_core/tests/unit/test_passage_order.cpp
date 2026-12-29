@@ -28,12 +28,12 @@ TEST_CASE("Opposite precedence at later visits is valid unless the event chain c
     const Passage r1_last{"R1", 7, true, "ab"};
     const Passage r2_last{"R2", 7, true, "ab"};
     Branch branch{{{"R1", loop()}, {"R2", loop()}}, {{r1_first, r2_first}, {r2_last, r1_last}}};
-    CHECK_FALSE(cyclic(branch));
+    CHECK_FALSE(cyclic(branch.paths, branch.orders));
     branch.orders = {{r1_last, r2_first}, {r2_last, r1_first}};
-    CHECK(cyclic(branch));
+    CHECK(cyclic(branch.paths, branch.orders));
     branch.orders[1].before.element_id = "detour";
     CHECK_FALSE(active(branch.paths, branch.orders[1]));
-    CHECK_FALSE(cyclic(branch));
+    CHECK_FALSE(cyclic(branch.paths, branch.orders));
 }
 
 TEST_CASE("An incoming lane precedes the node even when they share the visit number", "[pbs][order]") {
@@ -41,9 +41,9 @@ TEST_CASE("An incoming lane precedes the node even when they share the visit num
     const Passage arrival{"R1", 5, false, "B"};
     const Passage cross{"R2", 5, true, "ab"};
     Branch branch{{{"R1", loop()}, {"R2", loop()}}, {{arrival, cross}, {cross, entry}}};
-    CHECK(cyclic(branch));
+    CHECK(cyclic(branch.paths, branch.orders));
     branch.orders = {{entry, cross}, {cross, arrival}};
-    CHECK_FALSE(cyclic(branch));
+    CHECK_FALSE(cyclic(branch.paths, branch.orders));
     CHECK_FALSE(satisfied(branch.paths, branch.orders[0]));
     CHECK(satisfied(branch.paths, branch.orders[1]));
 }
@@ -77,6 +77,20 @@ TEST_CASE("Group losses rank by sum and then by the largest individual loss", "[
     CHECK(better(GroupCost{8s, 4s, 8s, 5., 100.}, GroupCost{8s, 5s}));
     CHECK(better(GroupCost{8s, 4s, 8s, 5., 0.}, GroupCost{8s, 4s, 0s, 0., 1.}));
     CHECK(better(GroupCost{8s, 4s, 8s, 2.}, GroupCost{8s, 4s, 0s, 3.}));
+}
+
+TEST_CASE("Returning to the same maneuver cannot bypass its closing time", "[pbs][maneuver]") {
+    ReservationTable table;
+    const PlannedReservation leader{location(0), TimeWindow{2s, 5s}};
+    const reservations::PassageLimit limit{7, NodeUse{"A"}, leader, true};
+    const reservations::Calendar calendar(table, "R2", 1s, {&limit, 1});
+    auto visit = location(0, 0, 6);
+    visit.resources.emplace_back(NodeUse{"A"});
+    CHECK(calendar.availability(visit).free == std::vector<TimeWindow>{{1s}});
+    visit.visit = 9;
+    CHECK(calendar.availability(visit).free == std::vector<TimeWindow>{{5s}});
+    visit.resources = {NodeUse{"bay"}};
+    CHECK(calendar.availability(visit).free == std::vector<TimeWindow>{{1s}});
 }
 
 TEST_CASE("One second is the inclusive retention threshold for the entire group", "[pbs][selection]") {

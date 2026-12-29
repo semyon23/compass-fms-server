@@ -33,25 +33,27 @@ struct Label {
     ReservationSpace lane{};
     bool dominated{};
 
-    long double cost(Objective objective = Objective::MapCost) const {
-        return driving_seconds + (objective == Objective::MapCost ? penalty : 0.L)
-               + static_cast<long double>(waiting.count()) / 1000;
+    long double cost() const {
+        return driving_seconds + penalty + static_cast<long double>(waiting.count()) / 1000;
     }
 };
 
 struct Candidate {
     long double priority;
     long double penalty;
+    double distance;
     std::size_t sequence;
     const Label* label;
     bool operator>(const Candidate& other) const {
-        return std::tie(priority, penalty, sequence) > std::tie(other.priority, other.penalty, other.sequence);
+        return std::tie(priority, penalty, distance, sequence) >
+               std::tie(other.priority, other.penalty, other.distance, other.sequence);
     }
 };
 
-bool dominates(const Label& a, const Label& b) {
+bool dominates(const Label& a, const Label& b, Objective objective) {
     // Более раннее прибытие полезно только если из него достижимы все выезды b.
     // Дорогой быстрый подход не исключает более дешёвый поздний.
+    if (objective == Objective::EarliestArrival && a.penalty == b.penalty && a.distance > b.distance) return false;
     return a.arrival <= b.arrival && a.last_departure >= b.last_departure && a.penalty <= b.penalty;
 }
 
@@ -60,7 +62,9 @@ public:
     explicit Frontier(const TimedOptions& options) : objective_(options.objective) {
         // После последнего ограничения вновь можно объединять одинаковые подходы к узлу.
         for (const auto& limit : options.limits) {
-            last_distinct_ = std::max(last_distinct_, limit.visit + 1);
+            // Позднее посещение не снимает ограничение манёвра. Достаточно сравнить окна выезда.
+            const auto common = limit.subsequent_visits ? limit.visit : limit.visit + 1;
+            last_distinct_ = std::max(last_distinct_, common);
         }
         if (options.fixed_path) last_distinct_ = std::numeric_limits<std::size_t>::max();
     }
@@ -69,17 +73,24 @@ public:
         auto& alternatives = best_[{next.position.node, next.parent ? next.position.incoming : std::nullopt,
                                     std::min(last_distinct_, next.position.space.visit)}];
         for (const auto* old : alternatives) {
-            if (dominates(*old, next)) return;
+            if (dominates(*old, next, objective_)) return;
         }
         std::erase_if(alternatives, [&](Label* old) {
-            if (!dominates(next, *old)) return false;
+            if (!dominates(next, *old, objective_)) return false;
             old->dominated = true;
             return true;
         });
         auto& saved = labels_.emplace_back(std::move(next));
         alternatives.push_back(&saved);
-        queue_.push({saved.cost(objective_) + bound, objective_ == Objective::MapCost ? 0.L : saved.penalty,
-                     labels_.size(), &saved});
+        // PBS сравнивает время в миллисекундах. При равном прибытии петля до открытия
+        // проезда не должна выигрывать у ожидания из-за доли миллисекунды.
+        if (objective_ == Objective::EarliestArrival) {
+            const auto drive = motion::travel_duration(saved.driving_seconds + bound);
+            const auto eta = static_cast<long double>(drive.value_or(Milliseconds::max()).count()) + saved.waiting.count();
+            queue_.push({eta, saved.penalty, saved.distance, labels_.size(), &saved});
+        } else {
+            queue_.push({saved.cost() + bound, 0, 0, labels_.size(), &saved});
+        }
     }
 
     const Label* next() {

@@ -129,6 +129,19 @@ struct CoordinatedRoute {
     bool operator==(const CoordinatedRoute&) const = default;
 };
 
+struct RouteAlternative {
+    std::vector<std::string> edges;
+    double length_m{};
+    Milliseconds waiting{};
+    bool operator==(const RouteAlternative&) const = default;
+};
+
+struct ScheduleAlternative {
+    GroupCost cost;
+    std::map<std::string, RouteAlternative, std::less<>> routes;
+    bool operator==(const ScheduleAlternative&) const = default;
+};
+
 struct GroupProposal {
     std::vector<std::string> members; // Включая участников без заявки.
     std::map<std::string, CoordinatedRoute, std::less<>> routes{};
@@ -140,6 +153,7 @@ struct GroupProposal {
     std::vector<QueueDecision> queue{};
     std::vector<ClearPath> clearances{};
     std::vector<PriorityTransfer> transfers{};
+    std::vector<ScheduleAlternative> alternatives{}; // Другие рассмотренные расписания без прав на движение.
     bool operator==(const GroupProposal&) const = default;
 };
 

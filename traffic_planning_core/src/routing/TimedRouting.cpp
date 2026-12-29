@@ -85,7 +85,7 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
         if (auto check = forced_exit(graph, robot); !check) return std::unexpected(check.error());
     }
     const reservations::Resources resources(graph, request.snapshot);
-    const reservations::Calendar calendar(table, robot.robot_id, request.snapshot.now, options.limits);
+    const reservations::Calendar calendar(table, robot.robot_id, request.snapshot.now, options.limits, options.exits);
     SearchBudget budget(request.max_route_expansions);
     return sipp({*space, resources, calendar, *start, candidate.goal_id, deadline,
                  {robot.robot_id, request.snapshot.required_exits}, options}, budget);

@@ -21,8 +21,6 @@ Orders conflicts_on_paths(const Paths& paths);
 const PlannedReservation* reservation_at(const Paths& paths, const Passage& point);
 bool active(const Paths& paths, const PassageOrder& order);
 bool satisfied(const Paths& paths, const PassageOrder& order);
-bool cyclic(const Branch& branch);
-std::vector<reservations::PassageLimit> limits_for(const TransportNetwork& graph,
-                                                   const Branch& branch, const std::string& robot);
+bool cyclic(const Paths& paths, const Orders& orders);
 
 } // namespace traffic_planning_core::coordination

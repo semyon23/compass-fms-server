@@ -78,7 +78,7 @@ TEST_CASE("A chain larger than six robots stays connected without adding indirec
     for (unsigned i = 0; i < 32; ++i) {
         auto& robot = table.robots[id(i)];
         robot.unbounded = false;
-        robot.occupancy = Occupancy{location(0.7 * i), 0ms, true};
+        robot.occupancy.emplace(location(0.7 * i), 0ms, true);
     }
     const auto graph = conflicts::detect(table, 0ms, {});
     REQUIRE(graph.groups.size() == 1);

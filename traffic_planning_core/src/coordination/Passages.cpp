@@ -83,11 +83,11 @@ bool satisfied(const Paths& paths, const PassageOrder& order) {
     return first && second && first->end && *first->end <= second->begin;
 }
 
-bool cyclic(const Branch& branch) {
+bool cyclic(const Paths& paths, const Orders& orders) {
     // Вдоль пути время идёт от ребра к его конечному узлу, затем к следующему ребру.
     // Цикл проверяется на событиях, иначе два разных перекрёстка дадут ложный запрет.
-    for (const auto& start : branch.orders) {
-        if (!active(branch.paths, start)) continue;
+    for (const auto& start : orders) {
+        if (!active(paths, start)) continue;
         std::vector<Passage> pending{start.after};
         std::set<Passage> seen;
         while (!pending.empty()) {
@@ -95,29 +95,14 @@ bool cyclic(const Branch& branch) {
             pending.pop_back();
             if (!seen.insert(current).second) continue;
             if (reaches_on_path(current, start.before)) return true;
-            for (const auto& next : branch.orders) {
-                if (reaches_on_path(current, next.before) && active(branch.paths, next)) {
+            for (const auto& next : orders) {
+                if (reaches_on_path(current, next.before) && active(paths, next)) {
                     pending.push_back(next.after);
                 }
             }
         }
     }
     return false;
-}
-
-std::vector<reservations::PassageLimit> limits_for(const TransportNetwork& graph,
-                                                   const Branch& branch, const std::string& robot) {
-    std::vector<reservations::PassageLimit> limits;
-    for (const auto& order : branch.orders) {
-        const auto& point = order.after;
-        if (point.robot_id != robot) continue;
-        const auto* leader = reservation_at(branch.paths, order.before);
-        if (!leader) continue;
-        const ResourceUse target = point.on_lane ? ResourceUse{LaneUse{graph.edges.at(point.element_id).lane}}
-                                                 : ResourceUse{NodeUse{point.element_id}};
-        limits.push_back({point.visit, target, *leader});
-    }
-    return limits;
 }
 
 } // namespace traffic_planning_core::coordination

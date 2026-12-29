@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <tuple>
 
 namespace traffic_planning_core::coordination {
@@ -18,6 +19,14 @@ bool add(Milliseconds& sum, Milliseconds value) {
     if (value > Milliseconds::max() - sum) return false;
     sum += value;
     return true;
+}
+
+ScheduleAlternative summary(const Paths& paths, const GroupCost& cost) {
+    ScheduleAlternative result{cost, {}};
+    for (const auto& [id, route] : paths) {
+        result.routes.emplace(id, RouteAlternative{route->edges, route->length_m, route->schedule->waiting});
+    }
+    return result;
 }
 
 } // namespace
@@ -53,7 +62,14 @@ bool keep_route(const GroupCost& retained, const GroupCost& best, Milliseconds m
 bool Selection::Option::improves(const std::optional<Option>& previous) const {
     if (!previous) return true;
     if (priority != previous->priority) return priority < previous->priority;
+    // Цена отложенной заявки неизвестна. Её отсутствие нельзя засчитывать как нулевую потерю.
+    if (branch.paths.size() != previous->branch.paths.size()) return branch.paths.size() > previous->branch.paths.size();
     return better(cost, previous->cost);
+}
+
+bool Selection::at_lower_bound(std::size_t participants) const {
+    return best_ && best_->branch.paths.size() == participants && best_->priority.empty() &&
+           best_->cost == GroupCost{} && best_->branch.orders.empty();
 }
 
 std::expected<void, PlanningError> Selection::consider(const Branch& solution) {
@@ -67,6 +83,7 @@ std::expected<void, PlanningError> Selection::consider(const Branch& solution) {
         }
     }
     Option candidate{solution, *cost, policy_.cost(solution, *transfers), *transfers};
+    if (record_alternatives_) considered_.push_back(summary(solution.paths, *cost));
     if (candidate.improves(best_)) best_ = candidate;
     const bool preserves_routes = std::ranges::all_of(solution.paths, [&](const auto& pair) {
         const auto& prior = starts_.at(pair.first).retained;
@@ -76,17 +93,32 @@ std::expected<void, PlanningError> Selection::consider(const Branch& solution) {
     return {};
 }
 
+void Selection::write_routes(GroupProposal& result, const Paths& paths) const {
+    for (const auto& [id, route] : paths) {
+        const auto& start = starts_.at(id);
+        result.routes.emplace(id, CoordinatedRoute{start.job.movement.request_id, *route,
+                                                   *start.free->travel_time, loss(*route, *start.free)});
+    }
+}
+
 bool Selection::write(GroupProposal& result, Milliseconds margin) const {
     if (!best_) return false;
     const bool keep = retained_ && retained_->priority == best_->priority &&
+                      retained_->branch.paths.size() == best_->branch.paths.size() &&
                       keep_route(retained_->cost, best_->cost, margin);
     const auto& chosen = keep ? *retained_ : *best_;
     result.transfers = chosen.transfers;
     result.cost = chosen.cost;
-    for (const auto& [id, route] : chosen.branch.paths) {
-        const auto& start = starts_.at(id);
-        result.routes.emplace(id, CoordinatedRoute{start.job.movement.request_id, *route,
-                                                   *start.free->travel_time, loss(*route, *start.free)});
+    write_routes(result, chosen.branch.paths);
+    if (record_alternatives_) {
+        const auto selected = summary(chosen.branch.paths, chosen.cost);
+        for (const auto& option : considered_) {
+            if (!std::ranges::equal(option.routes | std::views::keys, selected.routes | std::views::keys)) continue;
+            if (option == selected) continue;
+            if (std::ranges::find(result.alternatives, option) == result.alternatives.end()) {
+                result.alternatives.push_back(option);
+            }
+        }
     }
     for (const auto& order : chosen.branch.orders) {
         if (!active(chosen.branch.paths, order)) continue;

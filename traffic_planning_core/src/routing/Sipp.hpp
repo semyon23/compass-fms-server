@@ -21,6 +21,7 @@ struct TimedOptions {
     Objective objective{Objective::MapCost};
     std::optional<std::span<const std::string>> fixed_path{};
     std::span<const reservations::PassageLimit> limits{};
+    std::span<const reservations::ForecastExit> exits{};
 };
 
 struct TimedSearch {

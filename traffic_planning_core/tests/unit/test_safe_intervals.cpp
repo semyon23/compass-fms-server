@@ -95,6 +95,34 @@ TEST_CASE("A lost robot or outstanding command cannot gain a timed exit", "[sipp
     CHECK(calendar.availability(location(12)).free == std::vector<TimeWindow>{{4s}});
 }
 
+TEST_CASE("A forecast exit is scoped to a confirmed visit in a single SIPP search", "[sipp][joint]") {
+    ReservationTable table;
+    auto& leader = table.robots["front"];
+    leader.unbounded = false;
+    const auto gate = location(4);
+    leader.occupancy = Occupancy{gate, 0ms, true, StationaryObservation{1, 0ms, 1s, {4, 0}}};
+    const reservations::ForecastExit leave{"front", 0, 3s};
+    const Calendar forecast(table, "rear", 0ms, {}, {&leave, 1});
+    CHECK(forecast.availability(gate).free == std::vector<TimeWindow>{{3s}});
+    CHECK(Calendar(table, "rear", 0ms).availability(gate).free.empty());
+    CHECK(table.blocker("rear", gate)->owner == "front");
+    SECTION("outdated observation") { leader.occupancy->confirmed = false; }
+    SECTION("different visit") { ++leader.occupancy->space.visit; }
+    SECTION("pending command") {
+        leader.route.emplace();
+        leader.route->pending = PendingExtension{"cmd", 1};
+    }
+    SECTION("different protected area at the same visit") {
+        leader.committed.push_back({gate});
+    }
+    SECTION("another robot holds the gate") {
+        auto& third = table.robots["third"];
+        third.unbounded = false;
+        third.planned.push_back({gate, TimeWindow{0ms}});
+    }
+    CHECK(forecast.availability(gate).free.empty());
+}
+
 TEST_CASE("Near the clock limit no integer endpoint is silently recycled", "[sipp][windows]") {
     const auto end = Milliseconds::max();
     CHECK(complement({{end - 3ms, end - 1ms}}, end - 4ms) ==

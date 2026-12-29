@@ -1,7 +1,15 @@
 find_package(Catch2 3 CONFIG REQUIRED)
 include(Catch)
 
+add_library(traffic_planning_core_warehouse STATIC replay/Warehouse.cpp replay/WarehouseData.cpp)
+target_link_libraries(traffic_planning_core_warehouse PUBLIC traffic_planning_core::traffic_planning_core)
+set_target_properties(traffic_planning_core_warehouse PROPERTIES CXX_EXTENSIONS OFF)
+add_executable(traffic_planning_core_replay replay/Inspect.cpp)
+target_link_libraries(traffic_planning_core_replay PRIVATE traffic_planning_core_warehouse)
+set_target_properties(traffic_planning_core_replay PROPERTIES CXX_EXTENSIONS OFF)
+
 add_executable(traffic_planning_core_tests
+    replay/test_warehouse.cpp
     unit/test_conflict_detector.cpp
     unit/test_wait_graph.cpp
     unit/test_geometry.cpp
@@ -34,6 +42,7 @@ add_executable(traffic_planning_core_tests
     scenarios/test_escape.cpp
     scenarios/test_dead_end.cpp
     scenarios/test_pbs_routes.cpp
+    scenarios/test_maneuvers.cpp
     scenarios/test_pbs_reference.cpp
     scenarios/test_priority_policy.cpp
     scenarios/test_clearance.cpp
@@ -49,6 +58,7 @@ add_executable(traffic_planning_core_tests
 set_target_properties(traffic_planning_core_tests PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(traffic_planning_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(traffic_planning_core_tests PRIVATE
+    traffic_planning_core_warehouse
     traffic_planning_core::traffic_planning_core
     Catch2::Catch2WithMain
 )

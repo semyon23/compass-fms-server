@@ -33,6 +33,7 @@ public:
                 initial_.push_back({id, {&schedule.reservations.at(index), 1}});
             }
             if (start.initial) initial_.push_back({id, start.initial->schedule->reservations});
+            if (!start.leaders.empty()) initial_.push_back({id, start.free->schedule->reservations});
             if (start.retained && start.retained != start.initial) {
                 initial_.push_back({id, start.retained->schedule->reservations});
             }
@@ -41,7 +42,8 @@ public:
         for (auto& members : graph.groups) groups_.push_back({std::move(members)});
     }
 
-    std::vector<GroupProposal> plan(const IndividualRoutes& routes, const PlanningRequest& request) {
+    std::vector<GroupProposal> plan(const IndividualRoutes& routes, const PlanningRequest& request,
+                                    const CheckDepartures& check) {
         const auto& options = *request.group_search;
         for (;;) {
             auto current = std::ranges::find_if(groups_, [&](const auto& item) {
@@ -54,7 +56,7 @@ public:
                 return new_dependency(current->members, id, route);
             };
             const PriorityPolicy policy(request, live_, starts_, current->members);
-            const auto other = solve(proposal, starts_, routes, options, policy, outside);
+            const auto other = solve(proposal, starts_, routes, options, policy, {outside, check});
             if (!other) {
                 current->result = std::move(proposal);
                 continue;
@@ -108,7 +110,8 @@ private:
 
 std::expected<std::vector<GroupProposal>, PlanningError> coordinate(
     const PlanningRequest& request, const ReservationTable& live,
-    std::span<const reservations::Estimate> estimates, std::span<const Job> jobs) {
+    std::span<const reservations::Estimate> estimates, std::span<const Job> jobs,
+    const CheckDepartures& check) {
     const auto& options = *request.group_search;
     if (options.switch_margin.count() < 0 || options.max_passes == 0) {
         return std::unexpected(PlanningError::InvalidGroupRequest);
@@ -139,7 +142,8 @@ std::expected<std::vector<GroupProposal>, PlanningError> coordinate(
             starts.emplace(job.robot.robot_id, routes.prepare(job));
         }
     }
-    return Groups(request.snapshot, live, starts).plan(routes, request);
+    routes.find_departures(starts);
+    return Groups(request.snapshot, live, starts).plan(routes, request, check);
 }
 
 } // namespace traffic_planning_core::coordination

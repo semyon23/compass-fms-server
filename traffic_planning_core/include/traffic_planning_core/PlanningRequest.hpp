@@ -54,6 +54,7 @@ struct GroupSearchOptions {
     std::size_t max_branches{}; // На компоненту, включая корень и неудачные попытки.
     Milliseconds switch_margin{1000};
     std::optional<std::size_t> max_passes{}; // Предел подтверждённых пропусков готовой заявки.
+    bool record_alternatives{}; // Диагностика расписаний. Не влияет на выбор и допуск.
 };
 
 struct AdmissionOptions {

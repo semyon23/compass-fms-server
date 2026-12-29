@@ -21,6 +21,11 @@ PriorityPolicy::PriorityPolicy(const PlanningRequest& request, const Reservation
         if (it != starts.end() && it->second.initial) initial_.emplace(id, it->second.initial);
     }
     conflicts_ = conflicts_on_paths(initial_);
+    // У ожидавшего освобождения робота может появиться подход только внутри ветви.
+    for (const auto& id : members) {
+        const auto it = starts.find(id);
+        if (it != starts.end() && !it->second.leaders.empty()) initial_.try_emplace(id, it->second.free);
+    }
 }
 
 PassageKey PriorityPolicy::key(const Passage& point) const {
