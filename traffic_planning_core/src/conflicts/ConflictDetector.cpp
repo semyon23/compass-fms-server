@@ -15,12 +15,16 @@ struct Use {
     bool delayed{};
 };
 
-Use use(const ReservationSpace& space, Protection protection, std::optional<TimeWindow> interval,
-        bool delayed = false) {
+ConflictVisit visit(const ReservationSpace& space, Protection protection) {
     const bool lane = std::ranges::any_of(space.resources, [](const auto& resource) {
         return std::holds_alternative<LaneUse>(resource);
     });
-    return {{protection, space.visit, lane}, space.area, space.resources, interval, delayed};
+    return {protection, space.visit, lane};
+}
+
+Use use(const ReservationSpace& space, Protection protection, std::optional<TimeWindow> interval,
+        bool delayed = false) {
+    return {visit(space, protection), space.area, space.resources, interval, delayed};
 }
 
 std::vector<Use> uses(const std::string& id, const RobotReservations& robot, Milliseconds now,
@@ -157,6 +161,24 @@ std::vector<std::vector<std::string>> components(Neighbours neighbours) {
 }
 
 } // namespace
+
+std::optional<BlockingOverlap> first_blocking_overlap(std::span<const PlannedReservation> first,
+                                                      std::span<const PlannedReservation> second) {
+    std::optional<BlockingOverlap> result;
+    auto earliest = Milliseconds::max();
+    for (const auto& a : first) {
+        if (!a.interval || a.interval->begin >= earliest) continue;
+        for (const auto& b : second) {
+            if (!b.interval || !a.interval->overlaps(*b.interval)) continue;
+            const auto begin = std::max(a.interval->begin, b.interval->begin);
+            if (begin >= earliest || !reservations::intersects(a.space, b.space)) continue;
+            earliest = begin;
+            result = BlockingOverlap{begin, visit(a.space, Protection::Requested),
+                                     visit(b.space, Protection::Requested)};
+        }
+    }
+    return result;
+}
 
 ConflictGraph detect(const ReservationTable& table, Milliseconds now, std::span<const RequiredExit> exits,
                      std::span<const Alternative> alternatives) {

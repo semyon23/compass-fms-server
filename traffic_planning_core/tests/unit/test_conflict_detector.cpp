@@ -27,6 +27,41 @@ struct Pair {
     }
 };
 
+TEST_CASE("PBS only orders simultaneous occupations of incompatible space", "[conflicts][pbs]") {
+    Pair pair;
+    pair.a.space.resources = pair.b.space.resources = {SectionUse{7, true, false}};
+    const auto overlap = [&] { return conflicts::first_blocking_overlap({&pair.a, 1}, {&pair.b, 1}); };
+    CHECK_FALSE(overlap());
+
+    pair.b.space.resources = {SectionUse{7, false, false}};
+    REQUIRE(overlap());
+    CHECK(overlap()->begin == 3s);
+    pair.b.space = location(0, 0, 5);
+    pair.b.space.resources = pair.a.space.resources;
+    REQUIRE(overlap());
+    pair.b.interval = TimeWindow{4s};
+    pair.b.delayed_entry = true;
+    CHECK_FALSE(overlap());
+    pair.b.interval.reset();
+    CHECK_FALSE(overlap());
+    pair.a.interval.reset();
+    CHECK_FALSE(overlap());
+}
+
+TEST_CASE("PBS breaks ties between visits in the same order as the full graph", "[conflicts][pbs]") {
+    PlannedReservation lane{location(0, 0, 2), TimeWindow{1s, 5s}};
+    lane.space.resources = {LaneUse{7}};
+    const PlannedReservation node{location(0, 0, 2), TimeWindow{3s, 6s}};
+    const PlannedReservation other{location(0, 0, 8), TimeWindow{3s}};
+    const std::vector first{lane, node};
+    const std::vector second{other};
+    const auto overlap = conflicts::first_blocking_overlap(first, second);
+    REQUIRE(overlap);
+    CHECK(overlap->begin == 3s);
+    CHECK(overlap->first == ConflictVisit{Protection::Requested, 2, true});
+    CHECK(overlap->second == ConflictVisit{Protection::Requested, 8, false});
+}
+
 TEST_CASE("Empty and isolated participants require no pairwise coordination", "[conflicts]") {
     ReservationTable table;
     CHECK(conflicts::detect(table, 0ms, {}) == ConflictGraph{});

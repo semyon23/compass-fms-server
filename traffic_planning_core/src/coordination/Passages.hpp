@@ -10,13 +10,16 @@ using Route = std::shared_ptr<const RouteEstimate>;
 using Paths = std::map<std::string, Route, std::less<>>;
 using Orders = std::vector<PassageOrder>;
 
+class BranchConflicts;
+
 struct Branch {
     Paths paths;
     Orders orders{};
+    std::shared_ptr<const BranchConflicts> conflicts{};
 };
 
 // Возвращает спорную пару, порядок ещё не выбран.
-std::optional<PassageOrder> first_conflict(const Paths& paths);
+std::optional<PassageOrder> first_conflict(Branch& branch);
 Orders conflicts_on_paths(const Paths& paths);
 const PlannedReservation* reservation_at(const Paths& paths, const Passage& point);
 bool active(const Paths& paths, const PassageOrder& order);

@@ -12,6 +12,16 @@ struct Alternative {
     std::span<const PlannedReservation> path;
 };
 
+struct BlockingOverlap {
+    Milliseconds begin;
+    ConflictVisit first;
+    ConflictVisit second;
+};
+
+// Для двух расписаний PBS нужны только одновременные занятия несовместимого пространства.
+std::optional<BlockingOverlap> first_blocking_overlap(std::span<const PlannedReservation> first,
+                                                      std::span<const PlannedReservation> second);
+
 // Пока идёт сравнение, учитываем связи и исходных путей, и проверяемых продолжений.
 ConflictGraph detect(const ReservationTable& table, Milliseconds now, std::span<const RequiredExit> exits,
                      std::span<const Alternative> alternatives = {});

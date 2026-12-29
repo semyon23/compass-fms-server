@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <set>
+#include <tuple>
 
 namespace traffic_planning_core::coordination {
 namespace {
@@ -11,6 +12,12 @@ Passage identify(const Paths& paths, const std::string& id, const ConflictVisit&
     const auto& route = *paths.at(id);
     const auto index = point.visit - route.schedule->start_visit;
     return {id, point.visit, point.on_lane, point.on_lane ? route.edges.at(index - 1) : route.nodes.at(index)};
+}
+
+bool reaches_on_path(const Passage& from, const Passage& to) {
+    if (from.robot_id != to.robot_id) return false;
+    if (from.visit != to.visit) return from.visit < to.visit;
+    return from.on_lane || !to.on_lane;
 }
 
 } // namespace
@@ -26,15 +33,8 @@ const PlannedReservation* reservation_at(const Paths& paths, const Passage& poin
     return &schedule.reservations.at(i * 2 - (point.on_lane ? 1 : 0));
 }
 
-namespace {
-
-bool reaches_on_path(const Passage& from, const Passage& to) {
-    if (from.robot_id != to.robot_id) return false;
-    if (from.visit != to.visit) return from.visit < to.visit;
-    return from.on_lane || !to.on_lane;
-}
-
-void visit_conflicts(const Paths& paths, const auto& visit) {
+Orders conflicts_on_paths(const Paths& paths) {
+    Orders result;
     ReservationTable participants;
     std::vector<conflicts::Alternative> trials;
     for (const auto& [id, route] : paths) {
@@ -45,29 +45,75 @@ void visit_conflicts(const Paths& paths, const auto& visit) {
     for (const auto& link : graph.links) {
         for (const auto& event : link.events) {
             if (!event.overlap || event.kind == ConflictKind::Following) continue;
-            visit(event.overlap->begin, PassageOrder{identify(paths, link.first, *event.first),
-                                                     identify(paths, link.second, *event.second)});
+            result.push_back({identify(paths, link.first, *event.first), identify(paths, link.second, *event.second)});
         }
     }
-}
-
-} // namespace
-
-Orders conflicts_on_paths(const Paths& paths) {
-    Orders result;
-    visit_conflicts(paths, [&](Milliseconds, PassageOrder pair) { result.push_back(std::move(pair)); });
     return result;
 }
 
-std::optional<PassageOrder> first_conflict(const Paths& paths) {
-    std::optional<PassageOrder> result;
-    auto earliest = Milliseconds::max();
-    visit_conflicts(paths, [&](Milliseconds start, PassageOrder pair) {
-        if (start >= earliest) return;
-        earliest = start;
-        result = std::move(pair);
-    });
-    return result;
+// Ветви делят неизменяемый результат родителя. Новое расписание даже на тех же
+// рёбрах получает другой Route. До проверки могут смениться сразу несколько путей.
+class BranchConflicts {
+    struct Conflict {
+        Milliseconds begin;
+        PassageOrder order;
+
+        auto key() const { return std::tie(begin, order.before.robot_id, order.after.robot_id); }
+    };
+
+public:
+    BranchConflicts(const Paths& paths, const BranchConflicts* parent) : paths_(paths) {
+        std::set<std::string_view> unchanged;
+        std::vector<Paths::const_iterator> changed;
+        for (auto it = paths_.begin(); it != paths_.end(); ++it) {
+            if (parent && parent->contains(*it)) unchanged.insert(it->first);
+            else changed.push_back(it);
+        }
+        if (parent) inherit(*parent, unchanged);
+        for (auto a : changed) {
+            for (const auto& b : paths_) {
+                if (a->first < b.first) compare(*a, b);
+                else if (unchanged.contains(b.first)) compare(b, *a);
+            }
+        }
+    }
+
+    std::optional<PassageOrder> first() const {
+        if (conflicts_.empty()) return {};
+        // При равном времени сохраняем порядок пар полного графа независимо от порядка пересчёта.
+        return std::ranges::min_element(conflicts_, {}, &Conflict::key)->order;
+    }
+
+private:
+    void inherit(const BranchConflicts& parent, const std::set<std::string_view>& unchanged) {
+        for (const auto& conflict : parent.conflicts_) {
+            const auto& order = conflict.order;
+            if (unchanged.contains(order.before.robot_id) && unchanged.contains(order.after.robot_id)) {
+                conflicts_.push_back(conflict);
+            }
+        }
+    }
+
+    bool contains(const Paths::value_type& path) const {
+        const auto it = paths_.find(path.first);
+        return it != paths_.end() && it->second == path.second;
+    }
+
+    void compare(const Paths::value_type& a, const Paths::value_type& b) {
+        const auto overlap = conflicts::first_blocking_overlap(a.second->schedule->reservations,
+                                                               b.second->schedule->reservations);
+        if (!overlap) return;
+        conflicts_.push_back({overlap->begin, {identify(paths_, a.first, overlap->first),
+                                               identify(paths_, b.first, overlap->second)}});
+    }
+
+    Paths paths_;
+    std::vector<Conflict> conflicts_;
+};
+
+std::optional<PassageOrder> first_conflict(Branch& branch) {
+    branch.conflicts = std::make_shared<BranchConflicts>(branch.paths, branch.conflicts.get());
+    return branch.conflicts->first();
 }
 
 bool active(const Paths& paths, const PassageOrder& order) {

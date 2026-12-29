@@ -64,8 +64,7 @@ public:
         }
         std::deque<Task> queue;
         order_approaches();
-        add_approaches(initial, queue, 0);
-        queue.push_front({std::move(initial)});
+        queue.push_front({std::move(initial), {}, {}, 0});
         if (different) queue.push_front({std::move(retained)});
         if (auto other = explore(queue)) return other;
         if (!selection_.write(group_, options_.switch_margin)) {
@@ -161,28 +160,31 @@ private:
                 const auto& route = *task.branch.paths.at(*task.replan);
                 if (auto other = checks_.outside(*task.replan, route)) return other;
                 if (clearances->size() > 1 && cyclic(task.branch.paths, *clearances)) continue;
-                if (task.next_approach) add_approaches(task.branch, queue, *task.next_approach);
             }
-            expand(std::move(task.branch), *clearances, queue);
-            if (task.next_approach && selection_.at_lower_bound(participants_)) break;
+            expand(task.branch, *clearances, queue);
+            if (task.next_approach) {
+                if (task.replan && selection_.at_lower_bound(participants_)) break;
+                // Подходы наследуют проверенные пары. Как и прежде, они идут в начало очереди.
+                add_approaches(task.branch, queue, *task.next_approach);
+            }
         }
         return {};
     }
 
-    void expand(Branch branch, const Orders& clearances, std::deque<Task>& queue) {
+    void expand(Branch& branch, const Orders& clearances, std::deque<Task>& queue) {
         const auto required = routes_.dependencies(starts_, branch.paths);
         if (!required) {
-            queue.push_back({std::move(branch), required.error()});
+            queue.push_back({branch, required.error()});
             return;
         }
         // Изменение времени ведущего может нарушить уже выбранную очередность дальше по цепочке.
         for (const auto& order : clearances) {
             if (satisfied(branch.paths, order)) continue;
             const auto dependent = order.after.robot_id;
-            queue.push_back({std::move(branch), dependent});
+            queue.push_back({branch, dependent});
             return;
         }
-        auto conflict = first_conflict(branch.paths);
+        auto conflict = first_conflict(branch);
         if (!conflict) {
             if (!required->empty()) {
                 GroupProposal trial{group_.members};

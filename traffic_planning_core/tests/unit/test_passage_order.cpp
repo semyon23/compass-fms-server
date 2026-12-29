@@ -2,6 +2,7 @@
 #include "coordination/Selection.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <array>
 
 namespace traffic_planning_core::test {
 namespace {
@@ -20,6 +21,76 @@ Route loop() {
         schedule.reservations.push_back({location(0, 0, visit), TimeWindow{i * 1s, (i + 1) * 1s}});
     }
     return route;
+}
+
+Route stop(double x, Milliseconds begin) {
+    auto route = std::make_shared<RouteEstimate>();
+    route->nodes = {"stop"};
+    route->schedule.emplace().reservations.push_back({location(x), TimeWindow{begin, begin + 2s}});
+    return route;
+}
+
+std::optional<PassageOrder> first_in_full_graph(const Paths& paths) {
+    std::optional<PassageOrder> result;
+    auto earliest = Milliseconds::max();
+    for (const auto& pair : conflicts_on_paths(paths)) {
+        const auto start = std::max(reservation_at(paths, pair.before)->interval->begin,
+                                    reservation_at(paths, pair.after)->interval->begin);
+        if (start >= earliest) continue;
+        result = pair;
+        earliest = start;
+    }
+    return result;
+}
+
+TEST_CASE("Replanning preserves other conflicts and keeps sibling branches independent", "[pbs][order]") {
+    Branch root{{{"A", stop(0, 0s)}, {"B", stop(0, 0s)}, {"C", stop(10, 1s)}, {"D", stop(10, 1s)}}};
+    const PassageOrder ab{{"A", 0, false, "stop"}, {"B", 0, false, "stop"}};
+    const PassageOrder cd{{"C", 0, false, "stop"}, {"D", 0, false, "stop"}};
+    REQUIRE(first_conflict(root) == ab);
+    auto wait = root;
+    auto detour = root;
+
+    wait.paths["B"] = stop(0, 2s);
+    CHECK(first_conflict(wait) == cd);
+    wait.paths["B"] = stop(0, 1s);
+    CHECK(first_conflict(wait) == ab);
+
+    detour.paths["A"] = stop(10, 1s);
+    CHECK(first_conflict(detour) == PassageOrder{ab.before, cd.before});
+    detour.paths["C"] = stop(20, 1s);
+    detour.paths["D"] = stop(30, 1s);
+    CHECK_FALSE(first_conflict(detour));
+    detour.paths["C"] = stop(0, 0s);
+    detour.paths["B"] = stop(0, 1s);
+    CHECK(first_conflict(detour) == PassageOrder{ab.after, cd.before});
+    detour.paths.erase("C");
+    CHECK_FALSE(first_conflict(detour));
+    CHECK(first_conflict(root) == ab);
+}
+
+TEST_CASE("Every single schedule replacement agrees with a full graph of five robots", "[pbs][order]") {
+    const std::array routes{stop(0, 0s), stop(0, 1s), stop(0, 2s), stop(10, 0s)};
+    const std::array ids{"A", "B", "C", "D", "E"};
+    for (unsigned variant = 0; variant < 1024; ++variant) {
+        Branch root;
+        auto choices = variant;
+        for (auto id : ids) {
+            root.paths.emplace(id, routes[choices % routes.size()]);
+            choices /= routes.size();
+        }
+        CAPTURE(variant);
+        REQUIRE(first_conflict(root) == first_in_full_graph(root.paths));
+        for (auto id : ids) {
+            CAPTURE(id);
+            for (const auto& replacement : routes) {
+                if (replacement == root.paths.at(id)) continue;
+                auto child = root;
+                child.paths.at(id) = replacement;
+                REQUIRE(first_conflict(child) == first_in_full_graph(child.paths));
+            }
+        }
+    }
 }
 
 TEST_CASE("Opposite precedence at later visits is valid unless the event chain closes", "[pbs][order]") {
