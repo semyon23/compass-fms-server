@@ -91,12 +91,8 @@ private:
             }
         }
         trials.push_back({id, route.schedule->reservations});
-        const auto graph = conflicts::detect(live_, snapshot_.now, snapshot_.required_exits, trials);
-        for (const auto& link : graph.links) {
-            if (link.first == id && !contains(members, link.second)) return link.second;
-            if (link.second == id && !contains(members, link.first)) return link.first;
-        }
-        return {};
+        return conflicts::first_external_dependency(live_, snapshot_.now, snapshot_.required_exits,
+                                                    trials, id, members);
     }
 
     const PlanningSnapshot& snapshot_;

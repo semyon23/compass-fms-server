@@ -199,6 +199,36 @@ TEST_CASE("Delayed entry distinguishes a binding release from adjacent time wind
     CHECK(graph().links.empty());
 }
 
+TEST_CASE("External dependencies preserve every source of protection", "[conflicts][groups]") {
+    Pair pair;
+    pair.graph();
+    auto& other = pair.table.robots.at("A");
+    const std::string members[]{"B"};
+    std::vector<RequiredExit> exits;
+    PlannedReservation trial{location(10), TimeWindow{4s, 5s}};
+    const PlannedReservation solved{location(10), TimeWindow{3s, 4s}};
+    std::vector<conflicts::Alternative> alternatives{{"B", {&trial, 1}}};
+    std::optional<std::string> expected = "A";
+
+    SECTION("unknown position") { other.unbounded = true; }
+    SECTION("unknown position of the replanned robot") { pair.table.robots.at("B").unbounded = true; }
+    SECTION("pending right") { other.committed.push_back({location(10), "pending"}); }
+    SECTION("occupied position") { other.occupancy.emplace(location(10), 1s, true); }
+    SECTION("required exit") { exits.push_back({"A", 3, location(10).area}); }
+    SECTION("shared direction") {
+        other.planned.front().interval = TimeWindow{4s, 5s};
+        other.planned.front().space.resources = trial.space.resources = {SectionUse{7, true, false}};
+    }
+    SECTION("a previously solved neighbour releases the crossing") {
+        alternatives.push_back({"A", {&solved, 1}});
+        SECTION("independent arrival at the boundary") { expected.reset(); }
+        SECTION("waiting for that release") { trial.delayed_entry = true; }
+    }
+    const auto graph = conflicts::detect(pair.table, 1s, exits, alternatives);
+    CHECK(graph.links.empty() == !expected.has_value());
+    CHECK(conflicts::first_external_dependency(pair.table, 1s, exits, alternatives, "B", members) == expected);
+}
+
 TEST_CASE("A delay elsewhere does not turn a compatible direction into a blocker", "[conflicts]") {
     Pair pair;
     pair.a.space.resources = {SectionUse{1, true, false}};

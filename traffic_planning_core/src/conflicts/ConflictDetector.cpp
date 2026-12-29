@@ -116,6 +116,27 @@ void find_events(const Use& a, const Use& b, ConflictLink& link) {
     link.events.push_back(*event);
 }
 
+struct PathView {
+    const std::string& id;
+    std::span<const Use> visits;
+};
+
+ConflictLink compare(const ReservationTable& table, PathView a, PathView b) {
+    ConflictLink link{a.id, b.id};
+    const bool unknown_a = table.robots.at(a.id).unbounded;
+    const bool unknown_b = table.robots.at(b.id).unbounded;
+    if (unknown_a || unknown_b) {
+        ConflictEvent unknown{ConflictKind::UnknownPosition};
+        if (unknown_a) unknown.first = ConflictVisit{Protection::Unknown};
+        if (unknown_b) unknown.second = ConflictVisit{Protection::Unknown};
+        link.events.push_back(unknown);
+    }
+    for (const auto& first : a.visits) {
+        for (const auto& second : b.visits) find_events(first, second, link);
+    }
+    return link;
+}
+
 using Neighbours = std::map<std::string, std::vector<std::string>, std::less<>>;
 
 std::vector<std::vector<std::string>> components(Neighbours neighbours) {
@@ -148,18 +169,7 @@ ConflictGraph detect(const ReservationTable& table, Milliseconds now, std::span<
     ConflictGraph graph;
     for (auto a = paths.begin(); a != paths.end(); ++a) {
         for (auto b = std::next(a); b != paths.end(); ++b) {
-            ConflictLink link{a->first, b->first};
-            const bool unknown_a = table.robots.at(link.first).unbounded;
-            const bool unknown_b = table.robots.at(link.second).unbounded;
-            if (unknown_a || unknown_b) {
-                ConflictEvent unknown{ConflictKind::UnknownPosition};
-                if (unknown_a) unknown.first = ConflictVisit{Protection::Unknown};
-                if (unknown_b) unknown.second = ConflictVisit{Protection::Unknown};
-                link.events.push_back(unknown);
-            }
-            for (const auto& first : a->second) {
-                for (const auto& second : b->second) find_events(first, second, link);
-            }
+            auto link = compare(table, {a->first, a->second}, {b->first, b->second});
             if (link.events.empty()) continue;
             neighbours.at(link.first).push_back(link.second);
             neighbours.at(link.second).push_back(link.first);
@@ -168,6 +178,22 @@ ConflictGraph detect(const ReservationTable& table, Milliseconds now, std::span<
     }
     graph.groups = components(std::move(neighbours));
     return graph;
+}
+
+std::optional<std::string> first_external_dependency(
+    const ReservationTable& table, Milliseconds now, std::span<const RequiredExit> exits,
+    std::span<const Alternative> alternatives, const std::string& robot_id, std::span<const std::string> sorted_members) {
+    const auto path = uses(robot_id, table.robots.at(robot_id), now, exits, alternatives);
+    const PathView candidate{robot_id, path};
+    // У фиксированного участника соседи в полном графе идут по возрастанию ID.
+    for (const auto& [id, records] : table.robots) {
+        if (id == robot_id || std::ranges::binary_search(sorted_members, id)) continue;
+        const auto other = uses(id, records, now, exits, alternatives);
+        const PathView neighbour{id, other};
+        const auto link = id < robot_id ? compare(table, neighbour, candidate) : compare(table, candidate, neighbour);
+        if (!link.events.empty()) return id;
+    }
+    return {};
 }
 
 } // namespace traffic_planning_core::conflicts

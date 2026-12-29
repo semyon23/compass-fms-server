@@ -69,6 +69,17 @@ TEST_CASE("All five-robot interaction graphs agree with independent reachability
             for (unsigned j = i + 1; j < count; ++j) {
                 CHECK((link_between(graph, id(i), id(j)) != nullptr) == direct[i][j]);
             }
+            const auto teammate = (i + 1) % count;
+            std::array members{id(i), id(teammate)};
+            std::ranges::sort(members);
+            std::optional<std::string> expected;
+            for (unsigned j = 0; j < count; ++j) {
+                if (j != teammate && direct[i][j]) {
+                    expected = id(j);
+                    break;
+                }
+            }
+            CHECK(conflicts::first_external_dependency(table, 0ms, {}, {}, id(i), members) == expected);
         }
     }
 }
