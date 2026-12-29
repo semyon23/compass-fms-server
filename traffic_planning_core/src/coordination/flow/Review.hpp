@@ -5,6 +5,6 @@
 
 namespace traffic_planning_core::flow {
 
-FlowReview review(const PlanningRequest& request, const PlanningResult& result);
+FlowReview review(const PlanningRequest& request, const PlanningResult& result, const FlowLimits& ceilings = {});
 
 } // namespace traffic_planning_core::flow

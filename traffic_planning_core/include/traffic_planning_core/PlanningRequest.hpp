@@ -15,6 +15,7 @@ namespace traffic_planning_core {
 struct RoutingWindow {
     Milliseconds latest_arrival{}; // Включительно, по монотонной шкале снимка.
     std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
+    std::optional<BrakingProfile> idle_braking{}; // Для первого допуска со стоянки.
 };
 
 struct MovementRequest {
@@ -52,6 +53,10 @@ struct GroupSearchOptions {
     std::optional<std::size_t> max_passes{}; // Предел подтверждённых пропусков готовой заявки.
 };
 
+struct AdmissionOptions {
+    std::optional<std::size_t> max_new_edges{}; // Только реальный лимит передачи, без искусственного горизонта.
+};
+
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.
 struct PlanningRequest {
     const PlanningEnvironment& environment;
@@ -59,7 +64,8 @@ struct PlanningRequest {
     const PlanningState& state;
     // Общий предел извлечённых для обработки узлов Дейкстры и A*.
     std::optional<std::size_t> max_route_expansions{};
-    std::optional<GroupSearchOptions> group_search{}; // Только сравнение, без выдачи движения.
+    std::optional<GroupSearchOptions> group_search{};
+    std::optional<AdmissionOptions> admission{}; // Без явного запроса возвращаем только оценку.
 };
 
 } // namespace traffic_planning_core

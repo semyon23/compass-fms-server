@@ -1,4 +1,5 @@
 #include "coordination/flow/Traffic.hpp"
+#include "motion/Continuation.hpp"
 
 #include <algorithm>
 
@@ -22,7 +23,7 @@ bool Participant::follows_route(std::size_t edge) const {
 }
 
 bool Participant::scheduled_wait(std::size_t edge) const {
-    if (!proposal || !proposal->schedule) return false;
+    if (!movement || !proposal || !proposal->schedule) return false;
     const auto& start = proposal->schedule->visits.at(edge - execution.base_end);
     return !start.departure || *start.departure > start.arrival;
 }
@@ -123,11 +124,9 @@ std::optional<SectionUse> Traffic::return_at_tip(const std::string& id) const {
     const auto& robot = it->second;
     const auto& sample = *robot.report.accepted;
     const auto& path = robot.execution;
-    if (!sample.visit || sample.visit >= path.edges.size()) return {};
     const auto& graph = request.environment.network();
-    if (graph.nodes.at(sample.node_id).neighbours.size() != 1) return {};
+    if (!motion::returns_from_tip(graph, path, sample.visit)) return {};
     const auto& next = graph.edges.at(path.edges[sample.visit]);
-    if (next.lane != graph.edges.at(path.edges[sample.visit - 1]).lane) return {};
     if (sample.visit == path.base_end && (!robot.ready() || sample.speed_mps != 0.)) return {};
     return resources_.section(next);
 }

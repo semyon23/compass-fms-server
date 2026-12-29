@@ -55,6 +55,23 @@ struct RobotPlan {
     std::string request_id;
     std::string robot_id;
     Decision decision{Decision::Keep};
+    std::optional<ExecutionId> execution{}; // Отсутствует у старта с подтверждённой стоянки.
+    std::string origin{};
+    std::vector<std::string> edges{}; // Включает неизменяемое начало и прогноз после новой границы.
+    std::size_t previous_end{};
+    std::size_t base_end{};
+    FlowReason reason{FlowReason::EndOfRoute};
+    std::optional<PlanningError> problem{};
+    std::optional<std::string> blocker{};
+    std::optional<CycleAction> cycle{};
+    std::optional<StopReason> stop{};
+    std::vector<ReservationSpace> required{}; // Единый пакет новых прав до base_end включительно.
+    std::vector<double> speed_limits_mps{}; // Только новые рёбра, по порядку.
+    std::optional<RequiredExit> return_exit{};
+    std::optional<double> distance_m{};
+    std::optional<Milliseconds> arrival_at{};
+    std::optional<Milliseconds> review_at{};
+    bool operator==(const RobotPlan&) const = default;
 };
 
 struct TimedVisit {

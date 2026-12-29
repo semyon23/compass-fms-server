@@ -26,24 +26,11 @@ std::vector<RequiredExit> known_returns(const PlanningRequest& request,
     const auto& graph = request.environment.network();
     for (std::size_t i = 0; i < estimates.size(); ++i) {
         const auto& execution = request.snapshot.executions[i];
-        const auto end = execution.base_end;
         const auto& estimate = estimates[i];
-        if (!estimate.report.accepted || !end || end >= execution.edges.size()) continue;
-        const auto& incoming = graph.edges.at(execution.edges[end - 1]);
-        const auto& outgoing = graph.edges.at(execution.edges[end]);
-        if (incoming.lane != outgoing.lane || graph.nodes.at(incoming.edge.to).neighbours.size() != 1) continue;
-
-        // Только известный возврат после уже выданного въезда. Будущую миссию не предполагаем.
-        OccupiedArea passage;
-        for (auto edge = end; edge < execution.edges.size(); ++edge) {
-            const auto& leg = estimate.path.legs.at(edge - estimate.report.accepted->visit);
-            if (!leg.swept || !leg.at_end) break;
-            passage.append(*leg.swept);
-            passage.append(*leg.at_end);
-            const auto& target = graph.nodes.at(graph.edges.at(execution.edges[edge]).edge.to);
-            if (target.allows_stop()) break;
-        }
-        if (!passage.empty()) result.push_back({execution.id.robot_id, end + 1, std::move(passage)});
+        if (!estimate.report.accepted) continue;
+        auto exit = reservations::return_after(graph, execution, estimate.path, estimate.report.accepted->visit,
+                                               execution.base_end);
+        if (exit) result.push_back(std::move(*exit));
     }
     for (const auto& previous : request.state.returns) {
         if (std::ranges::find(result, previous.robot_id, &RequiredExit::robot_id) != result.end()) continue;

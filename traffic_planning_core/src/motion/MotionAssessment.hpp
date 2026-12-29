@@ -58,6 +58,8 @@ StopReason holding_position(const TransportNetwork& graph, const std::string& id
 std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, const StopConstraints& constraints,
                                               const RemainingPath& path, MotionAssessment& report);
 
+Milliseconds review_time(const AssessmentInput& input, const MotionObservation& sample, double distance);
+
 double effective_speed(double robot_limit, const NetworkEdge& record, double area_limit);
 std::optional<Milliseconds> travel_duration(long double seconds);
 

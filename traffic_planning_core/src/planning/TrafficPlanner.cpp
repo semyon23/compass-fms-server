@@ -1,4 +1,5 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
+#include "admission/Selection.hpp"
 #include "conflicts/ConflictDetector.hpp"
 #include "coordination/GroupSearch.hpp"
 #include "coordination/deadlocks/Resolution.hpp"
@@ -139,7 +140,7 @@ struct FleetAssessment {
 
     PlanningRequest input(const PlanningRequest& original) const {
         return {original.environment, annotated ? *annotated : original.snapshot, original.state,
-                original.max_route_expansions, original.group_search};
+                original.max_route_expansions, original.group_search, original.admission};
     }
 
     void publish_motion() {
@@ -222,6 +223,22 @@ std::optional<deadlocks::CheckedStop> check_moves(const PlanningRequest& request
                                   *it->arrival_at};
 }
 
+std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const PlanningRequest& request,
+                                                                  const PlanningResult& assessment) {
+    auto batch = admission::prepare(request, assessment);
+    const PlanningRequest trial{request.environment, batch.snapshot, request.state, request.max_route_expansions};
+    auto fleet = assess_fleet(trial);
+    if (!fleet) return std::unexpected(fleet.error());
+    fleet->publish_motion();
+    fleet->result.proposals = assessment.proposals;
+    const auto input = fleet->input(trial);
+    // Каждый отказ убирает как минимум одну границу. Пересматриваем освободившийся допуск для остальных.
+    do {
+        fleet->result.flow = flow::review(input, fleet->result, batch.ceilings);
+    } while (!admission::verify({input, fleet->result, fleet->estimates, assessment.reservations}, batch));
+    return admission::decisions(std::move(batch), request.snapshot.now);
+}
+
 } // namespace
 
 std::expected<PlanningResult, PlanningError>
@@ -249,6 +266,11 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
     fleet->publish_motion();
     fleet->result.flow = flow::review(input, fleet->result);
     deadlocks::resolve(input, fleet->result, [&](auto moves) { return check_moves(request, fleet->result, moves); });
+    if (request.admission) {
+        auto plans = select_bases(input, fleet->result);
+        if (!plans) return std::unexpected(plans.error());
+        fleet->result.plans = std::move(*plans);
+    }
     return std::move(fleet->result);
 }
 
@@ -279,8 +301,8 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
                                const ExecutionFeedback& feedback) const {
     if (feedback.source != result.source) return std::unexpected(PlanningError::FeedbackMismatch);
     if (const auto valid = check_snapshot(result.source, state); !valid) return std::unexpected(valid.error());
-    if (!result.plans.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     if (feedback.status == ApplicationStatus::Discarded) return state;
+    if (!result.plans.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
     if (state.last_applied == result.source) return state;
     if (result.based_on != state.last_applied) {
         return std::unexpected(PlanningError::FeedbackMismatch);

@@ -72,17 +72,23 @@ std::vector<ReservationConflict> ReservationTable::forecasts(const std::string& 
     return conflicts;
 }
 
-std::optional<ReservationConflict> ReservationTable::check_batch(std::span<const SpaceRequest> requests) const {
+std::optional<reservations::BatchConflict> reservations::first_conflict(
+    const ReservationTable& live, std::span<const SpaceRequest> requests) {
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const auto& request = requests[i];
-        if (auto conflict = blocker(request.robot_id, request.space)) return conflict;
+        if (auto conflict = live.blocker(request.robot_id, request.space)) return BatchConflict{i, *conflict};
         for (const auto& earlier : requests.first(i)) {
             if (earlier.robot_id != request.robot_id && intersects(earlier.space, request.space)) {
-                return ReservationConflict{earlier.robot_id, earlier.space.visit, request.space.visit, Protection::Requested};
+                return BatchConflict{i, {earlier.robot_id, earlier.space.visit, request.space.visit, Protection::Requested}};
             }
         }
     }
     return std::nullopt;
+}
+
+std::optional<ReservationConflict> ReservationTable::check_batch(std::span<const SpaceRequest> requests) const {
+    if (const auto blocked = reservations::first_conflict(*this, requests)) return blocked->conflict;
+    return {};
 }
 
 } // namespace traffic_planning_core

@@ -45,7 +45,8 @@ struct SectionFlow {
 
 enum class FlowReason {
     EndOfRoute, NoStop, UnsafeBase, InsufficientData, PendingCommand, Occupied, Spacing,
-    Opposing, Draining, Capacity, InconsistentFlow, RequiredExit, PlanChanged, ScheduledWait, WaitCycle
+    Opposing, Draining, Capacity, InconsistentFlow, RequiredExit, PlanChanged, ScheduledWait, WaitCycle,
+    CommandLimit, PassageOrder, NoSchedule
 };
 
 struct FlowLimit {
@@ -56,9 +57,11 @@ struct FlowLimit {
     bool operator==(const FlowLimit&) const = default;
 };
 
+using FlowLimits = std::map<std::string, FlowLimit, std::less<>>;
+
 struct FlowReview {
     std::vector<SectionFlow> sections{}; // Индексы TransportNetwork::sections.
-    std::map<std::string, FlowLimit, std::less<>> limits{};
+    FlowLimits limits{};
     FlowMemory memory{};
     bool operator==(const FlowReview&) const = default;
 };

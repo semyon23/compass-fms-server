@@ -1,4 +1,5 @@
 #include "coordination/deadlocks/Escape.hpp"
+#include "motion/Continuation.hpp"
 #include "routing/StaticRouting.hpp"
 
 #include <algorithm>
@@ -21,18 +22,6 @@ bool replaceable(const flow::Participant& robot) {
     return robot.ready() && !robot.scheduled_wait(path.base_end) && robot.report.accepted->visit == path.base_end &&
            robot.report.accepted->status == MotionStatus::Ready && path.operations.empty() &&
            path.station_visits.upper_bound(path.base_end) == path.station_visits.end();
-}
-
-std::optional<ExecutionState> replacement(const ExecutionState& original, const std::vector<std::string>& edges) {
-    auto move = original;
-    if (const auto index = move.surroundings->first_blocked_edge; index && *index >= move.base_end) {
-        const auto& closed = move.edges.at(*index);
-        if (std::ranges::find(edges, closed) != edges.end()) return {};
-        move.surroundings->first_blocked_edge.reset();
-    }
-    move.edges.resize(move.base_end);
-    move.edges.insert(move.edges.end(), edges.begin(), edges.end());
-    return move;
 }
 
 } // namespace
@@ -102,9 +91,9 @@ bool EscapeSearch::can_continue(WaitCycle& cycle) const {
 }
 
 bool EscapeSearch::check_path(WaitCycle& cycle, const flow::Participant& robot, const Path& edges) {
-    auto move = replacement(robot.execution, edges);
-    if (!move) return false;
-    chosen_.push_back(*move);
+    auto move = robot.execution;
+    if (!motion::replace_suffix(move, edges)) return false;
+    chosen_.push_back(move);
     const auto stop = check_(chosen_);
     chosen_.pop_back();
     const auto& id = robot.execution.id.robot_id;
@@ -142,7 +131,7 @@ bool EscapeSearch::check_path(WaitCycle& cycle, const flow::Participant& robot, 
     }
     cycle.robot_id = id;
     cycle.edges = edges;
-    chosen_.push_back(std::move(*move));
+    chosen_.push_back(std::move(move));
     return true;
 }
 

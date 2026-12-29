@@ -1,4 +1,5 @@
 #include "reservations/Protection.hpp"
+#include "motion/Continuation.hpp"
 #include "reservations/Resources.hpp"
 #include "geometry/Polygon.hpp"
 
@@ -231,6 +232,24 @@ std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& re
         }
     }
     return table;
+}
+
+std::optional<RequiredExit> return_after(const TransportNetwork& graph, const ExecutionState& path,
+                                         const motion::RemainingPath& geometry, std::size_t start, std::size_t end) {
+    if (!motion::returns_from_tip(graph, path, end)) return {};
+
+    // Учитываем только известный возврат до первой разрешённой остановки за тупиком.
+    OccupiedArea passage;
+    for (auto edge = end; edge < path.edges.size(); ++edge) {
+        const auto& leg = geometry.legs.at(edge - start);
+        if (!leg.swept || !leg.at_end) break;
+        passage.append(*leg.swept);
+        passage.append(*leg.at_end);
+        const auto& target = graph.nodes.at(graph.edges.at(path.edges[edge]).edge.to);
+        if (target.allows_stop()) break;
+    }
+    if (passage.empty()) return {};
+    return RequiredExit{path.id.robot_id, end + 1, std::move(passage)};
 }
 
 std::optional<ReservationConflict> first_blocker(const ReservationTable& table, const std::string& robot_id) {

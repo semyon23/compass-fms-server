@@ -22,6 +22,8 @@ long double stopping_distance(long double speed, Milliseconds age, const Braking
         + profile.reserve_m;
 }
 
+} // namespace
+
 Milliseconds review_time(const AssessmentInput& input, const MotionObservation& sample, double distance) {
     const auto& profile = *input.execution.braking;
     const long double bound = std::max(input.robot.max_speed_mps, *sample.speed_mps);
@@ -35,6 +37,8 @@ Milliseconds review_time(const AssessmentInput& input, const MotionObservation& 
     const auto until_stale = input.execution.max_observation_age - age;
     return input.now + std::min(until_stale, Milliseconds{static_cast<Milliseconds::rep>(delay)});
 }
+
+namespace {
 
 bool overlaps_any(const OccupiedArea& area, const std::vector<OccupiedArea>& others) {
     return std::ranges::any_of(others, [&](const auto& other) { return area.overlaps(other); });

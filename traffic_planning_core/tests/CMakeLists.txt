@@ -10,6 +10,9 @@ add_executable(traffic_planning_core_tests
     unit/test_reservation_table.cpp
     unit/test_safe_intervals.cpp
     unit/test_route_search.cpp
+    integration/test_admission.cpp
+    scenarios/test_base_selection.cpp
+    scenarios/test_admission_groups.cpp
     integration/test_planning_contract.cpp
     integration/test_waiting.cpp
     integration/test_conflict_graph.cpp

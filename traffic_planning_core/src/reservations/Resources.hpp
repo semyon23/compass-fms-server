@@ -29,6 +29,13 @@ private:
     std::vector<std::optional<SectionUse>> sections_;
 };
 
+struct BatchConflict {
+    std::size_t index;
+    ReservationConflict conflict;
+};
+
+std::optional<BatchConflict> first_conflict(const ReservationTable& live, std::span<const SpaceRequest> requests);
+
 enum class Relation { Separate, Shared, Opposing, Exclusive, Following };
 Relation relation(const ResourceUse& a, const ResourceUse& b);
 bool intersects(const ReservationSpace& a, const ReservationSpace& b);

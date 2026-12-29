@@ -88,12 +88,14 @@ std::optional<Obstacle> check_current(const Traffic& traffic, const Trial& trial
     return {};
 }
 
-FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot) {
+FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, const FlowLimits& ceilings) {
     const auto& execution = robot.execution;
     const auto& id = execution.id.robot_id;
     const auto base = execution.base_end;
     if (const auto stop = check_current(traffic, trial, robot)) return {base, {}, stop->reason, stop->owner};
     if (robot.pending()) return {base, base, FlowReason::PendingCommand};
+    const auto ceiling = ceilings.find(id);
+    if (ceiling != ceilings.end() && ceiling->second.through == base) return ceiling->second;
     if (base == execution.edges.size()) return {base, base};
     if (!robot.ready()) return {base, base, FlowReason::NoStop};
 
@@ -103,6 +105,11 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot) {
     for (const auto& plan : robot.records.planned) {
         const auto& space = plan.space;
         if (space.visit <= base) continue;
+        if (ceiling != ceilings.end() && space.visit > *ceiling->second.through) {
+            limit.reason = ceiling->second.reason;
+            limit.blocker = ceiling->second.blocker;
+            break;
+        }
         const auto& visit = visits.at(space.visit - visits.front().visit);
         const bool lane = std::ranges::any_of(space.resources, [](const auto& r) {
             return std::holds_alternative<LaneUse>(r);
@@ -157,14 +164,14 @@ Order order(const Traffic& traffic, const Participant& robot) {
 
 } // namespace
 
-FlowReview review(const PlanningRequest& request, const PlanningResult& result) {
+FlowReview review(const PlanningRequest& request, const PlanningResult& result, const FlowLimits& ceilings) {
     Traffic traffic(request, result);
     Trial trial(traffic);
     std::vector<std::pair<Order, const Participant*>> chain;
     for (const auto& [id, robot] : traffic.robots) chain.emplace_back(order(traffic, robot), &robot);
     std::ranges::sort(chain, {}, [](const auto& item) -> const auto& { return item.first; });
     for (const auto& [key, robot] : chain) {
-        traffic.review.limits.emplace(robot->execution.id.robot_id, examine(traffic, trial, *robot));
+        traffic.review.limits.emplace(robot->execution.id.robot_id, examine(traffic, trial, *robot, ceilings));
     }
     return std::move(traffic.review);
 }

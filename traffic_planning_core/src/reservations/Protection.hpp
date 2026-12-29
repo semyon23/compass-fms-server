@@ -9,6 +9,9 @@ struct Estimate {
     motion::RemainingPath path{};
 };
 
+std::optional<RequiredExit> return_after(const TransportNetwork& graph, const ExecutionState& path,
+                                         const motion::RemainingPath& geometry, std::size_t start, std::size_t end);
+
 std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& request,
                                                        std::span<const Estimate> estimates);
 
