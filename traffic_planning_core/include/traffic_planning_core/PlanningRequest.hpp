@@ -36,6 +36,8 @@ struct RobotState {
     std::optional<StationaryObservation> stationary{}; // Подтверждённая стоянка без исполняемого пути.
 };
 
+enum class Reconciliation { MissingHistory, Verified };
+
 struct PlanningSnapshot {
     SnapshotId id;
     std::chrono::milliseconds now{};
@@ -45,6 +47,7 @@ struct PlanningSnapshot {
     std::map<std::string, Polygon, std::less<>> conflict_zones{};
     std::vector<ExecutionId> retired{}; // Control подтвердил прекращение всех прав этого исполнения.
     std::vector<RequiredExit> required_exits{}; // Известные манёвры выезда в этом снимке.
+    std::map<std::string, Reconciliation, std::less<>> recovery{}; // Изменения статуса сверки журнала Control.
 };
 
 struct GroupSearchOptions {

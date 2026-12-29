@@ -76,6 +76,7 @@ RobotPlan propose(const Review& review, const reservations::Resources& resources
     if (!plan.execution) plan.decision = Decision::Start;
     plan.edges = path.edges;
     plan.base_end = end;
+    plan.stations.insert(path.station_visits.begin(), path.station_visits.upper_bound(end));
     return plan;
 }
 

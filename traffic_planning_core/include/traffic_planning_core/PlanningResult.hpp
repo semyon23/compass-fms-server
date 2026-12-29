@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,7 @@ struct RobotPlan {
     std::optional<double> distance_m{};
     std::optional<Milliseconds> arrival_at{};
     std::optional<Milliseconds> review_at{};
+    std::map<std::size_t, std::string> stations{}; // Посещения в защищаемой части, включая исходную стоянку.
     bool operator==(const RobotPlan&) const = default;
 };
 
@@ -153,6 +155,8 @@ struct PlanningResult {
     Milliseconds now{};
     FlowReview flow{};
     WaitReport waiting{};
+    Milliseconds review_at{};
+    std::set<std::string> unreconciled{};
 };
 
 } // namespace traffic_planning_core

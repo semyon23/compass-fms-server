@@ -5,7 +5,7 @@
 #include "coordination/deadlocks/Resolution.hpp"
 #include "coordination/deadlocks/Returns.hpp"
 #include "coordination/flow/Review.hpp"
-#include "state/PassageQueue.hpp"
+#include "state/PlanningCycle.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
 #include "routing/Sipp.hpp"
@@ -33,7 +33,11 @@ std::expected<void, PlanningError> check_request(const PlanningRequest& request)
     if (request.snapshot.id.environment != request.environment.id) {
         return std::unexpected(PlanningError::EnvironmentMismatch);
     }
-    return check_snapshot(request.snapshot.id, request.state);
+    if (const auto valid = check_snapshot(request.snapshot.id, request.state); !valid) return valid;
+    if (request.state.last_time && request.snapshot.now < *request.state.last_time) {
+        return std::unexpected(PlanningError::StaleSnapshot);
+    }
+    return {};
 }
 
 struct RobotInput {
@@ -164,6 +168,7 @@ std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest
     auto table = reservations::collect(request, estimates);
     if (!table) return std::unexpected(table.error());
     result.reservations = std::move(*table);
+    if (auto valid = state::reconcile(request, result); !valid) return std::unexpected(valid.error());
     result.waiting.returns = deadlocks::known_returns(request, estimates, result.reservations);
     if (!result.waiting.returns.empty()) {
         annotated = request.snapshot;
@@ -244,6 +249,9 @@ std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const Planning
 std::expected<PlanningResult, PlanningError>
 TrafficPlanner::plan(const PlanningRequest& request) const {
     if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
+    if (request.admission && request.state.last_applied == request.snapshot.id) {
+        return std::unexpected(PlanningError::StaleSnapshot);
+    }
     if (!request.snapshot.movements.empty() && !request.group_search) {
         return std::unexpected(PlanningError::RoutingUnavailable);
     }
@@ -271,6 +279,7 @@ TrafficPlanner::plan(const PlanningRequest& request) const {
         if (!plans) return std::unexpected(plans.error());
         fleet->result.plans = std::move(*plans);
     }
+    fleet->result.review_at = state::review_time(fleet->result);
     return std::move(fleet->result);
 }
 
@@ -301,27 +310,7 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
                                const ExecutionFeedback& feedback) const {
     if (feedback.source != result.source) return std::unexpected(PlanningError::FeedbackMismatch);
     if (const auto valid = check_snapshot(result.source, state); !valid) return std::unexpected(valid.error());
-    if (feedback.status == ApplicationStatus::Discarded) return state;
-    if (!result.plans.empty()) return std::unexpected(PlanningError::RoutingUnavailable);
-    if (state.last_applied == result.source) return state;
-    if (result.based_on != state.last_applied) {
-        return std::unexpected(PlanningError::FeedbackMismatch);
-    }
-    auto next = state;
-    if (auto updated = state::update_queue(next.queue, result, feedback); !updated) {
-        return std::unexpected(updated.error());
-    }
-    for (const auto& report : result.motion) {
-        if (!report.accepted) continue;
-        if (report.execution != report.accepted->execution || report.execution.environment != result.source.environment ||
-            report.issue != MotionIssue::None) return std::unexpected(PlanningError::FeedbackMismatch);
-        next.observations.insert_or_assign(report.execution.robot_id, *report.accepted);
-    }
-    next.reservations = result.reservations;
-    next.flow = result.flow.memory;
-    next.returns = result.waiting.returns;
-    next.last_applied = result.source;
-    return next;
+    return state::apply(state, result, feedback);
 }
 
 } // namespace traffic_planning_core

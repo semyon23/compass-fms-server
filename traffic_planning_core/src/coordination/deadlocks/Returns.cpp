@@ -9,9 +9,14 @@ bool still_required(const RequiredExit& exit, const PlanningState& state, const 
     const auto actual = live.robots.find(exit.robot_id);
     if (actual == live.robots.end()) return false;
     const auto& records = actual->second;
+    const auto old = state.reservations.robots.find(exit.robot_id);
+    if (old != state.reservations.robots.end() && old->second.route && records.route) {
+        const auto& pending = old->second.route->pending;
+        if (pending && exit.visit == pending->end_visit + 1 &&
+            records.route->rejected_command == pending->command_id) return false;
+    }
     if (!records.occupancy || !records.occupancy->confirmed) return true;
     // Удаление изменяемого продолжения не отменяет уже подтверждённый въезд.
-    const auto old = state.reservations.robots.find(exit.robot_id);
     return records.route && records.route->base_end < exit.visit &&
            old != state.reservations.robots.end() && old->second.route &&
            records.route->execution.same_step(old->second.route->execution);
@@ -28,12 +33,13 @@ std::vector<RequiredExit> known_returns(const PlanningRequest& request,
         const auto& execution = request.snapshot.executions[i];
         const auto& estimate = estimates[i];
         if (!estimate.report.accepted) continue;
-        auto exit = reservations::return_after(graph, execution, estimate.path, estimate.report.accepted->visit,
-                                               execution.base_end);
+        const auto& route = live.robots.at(execution.id.robot_id).route;
+        const auto end = route && route->pending ? route->pending->end_visit : execution.base_end;
+        auto exit = reservations::return_after(graph, execution, estimate.path, estimate.report.accepted->visit, end);
         if (exit) result.push_back(std::move(*exit));
     }
     for (const auto& previous : request.state.returns) {
-        if (std::ranges::find(result, previous.robot_id, &RequiredExit::robot_id) != result.end()) continue;
+        if (std::ranges::find(result, previous) != result.end()) continue;
         if (still_required(previous, request.state, live)) result.push_back(previous);
     }
     std::ranges::sort(result, {}, &RequiredExit::robot_id);

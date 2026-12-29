@@ -40,6 +40,7 @@ struct PassageReceipt {
     PassageKey passage;
     std::string command_id;
     PassageOutcome outcome;
+    bool operator==(const PassageReceipt&) const = default;
 };
 
 enum class QueueReason { Protected, Inheritance, Mission, WaitingTime, GroupCost, FeasibleOrder };

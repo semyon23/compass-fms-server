@@ -11,6 +11,9 @@ add_executable(traffic_planning_core_tests
     unit/test_safe_intervals.cpp
     unit/test_route_search.cpp
     integration/test_admission.cpp
+    integration/test_command_feedback.cpp
+    integration/test_cycle_recovery.cpp
+    scenarios/test_delivery.cpp
     scenarios/test_base_selection.cpp
     scenarios/test_admission_groups.cpp
     integration/test_planning_contract.cpp

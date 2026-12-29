@@ -1,5 +1,7 @@
 #include "state/PassageQueue.hpp"
 
+#include <algorithm>
+
 namespace traffic_planning_core::state {
 namespace {
 
@@ -7,13 +9,30 @@ bool valid(const PassageKey& key) {
     return !key.request_id.empty() && !key.passage.robot_id.empty() && !key.passage.element_id.empty();
 }
 
-bool admit(PassageQueue& queue, const PlanningResult& result, const PassageReceipt& receipt) {
+bool covers(const PlanningResult& result, const CommandBatch& batch, const PassageReceipt& event) {
+    const auto& passage = event.passage.passage;
+    const auto command = batch.find(passage.robot_id);
+    if (command == batch.end() || command->second.command_id != event.command_id ||
+        command->second.outcome == CommandOutcome::Rejected || command->second.outcome == CommandOutcome::NotIssued) {
+        return false;
+    }
+    const auto plan = std::ranges::find(result.plans, passage.robot_id, &RobotPlan::robot_id);
+    if (plan == result.plans.end() || plan->request_id != event.passage.request_id ||
+        passage.visit <= plan->previous_end || passage.visit > plan->base_end) return false;
+    if (passage.on_lane) return plan->edges[passage.visit - 1] == passage.element_id;
+    const auto& node = plan->required[2 * (passage.visit - plan->previous_end) - 1];
+    return std::ranges::find(node.resources, ResourceUse{NodeUse{passage.element_id}}) != node.resources.end();
+}
+
+bool admit(PassageQueue& queue, const PlanningResult& result, const PassageReceipt& receipt,
+           const std::optional<CommandBatch>& commands) {
     // Повтор квитанции не создаёт новую возможность для тех, кто появился позже.
     for (const auto& [key, waiting] : queue) {
         const auto grant = waiting.admitted.find(receipt.passage);
         if (grant != waiting.admitted.end()) return grant->second == receipt.command_id;
         if (waiting.passed.contains(receipt.passage)) return true;
     }
+    if (commands && !covers(result, *commands, receipt)) return false;
     bool matched = false;
     for (const auto& group : result.proposals) {
         if (group.failure) continue;
@@ -25,6 +44,19 @@ bool admit(PassageQueue& queue, const PlanningResult& result, const PassageRecei
         }
     }
     return matched;
+}
+
+void remove_refusals(PassageQueue& queue, const ReservationTable& live) {
+    for (auto& [key, waiting] : queue) {
+        std::erase_if(waiting.admitted, [&](const auto& grant) {
+            const auto& [passage, command] = grant;
+            const auto robot = live.robots.find(passage.passage.robot_id);
+            if (robot == live.robots.end() || !robot->second.route ||
+                robot->second.route->rejected_command != command) return false;
+            if (waiting.ahead == passage) waiting.ahead.reset();
+            return true;
+        });
+    }
 }
 
 void reconcile(PassageQueue& queue, const PassageReceipt& receipt) {
@@ -42,6 +74,7 @@ void reconcile(PassageQueue& queue, const PassageReceipt& receipt) {
 std::expected<void, PlanningError> update_queue(PassageQueue& queue, const PlanningResult& result,
                                                const ExecutionFeedback& feedback) {
     const auto invalid = std::unexpected(PlanningError::FeedbackMismatch);
+    remove_refusals(queue, result.reservations);
     for (const auto& group : result.proposals) {
         if (group.failure) continue;
         for (const auto& choice : group.queue) {
@@ -60,7 +93,7 @@ std::expected<void, PlanningError> update_queue(PassageQueue& queue, const Plann
         }
         switch (receipt.outcome) {
         case PassageOutcome::Admitted:
-            if (!admit(queue, result, receipt)) return invalid;
+            if (!admit(queue, result, receipt, feedback.commands)) return invalid;
             break;
         case PassageOutcome::Used:
         case PassageOutcome::Rejected:
