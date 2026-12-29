@@ -57,6 +57,92 @@ TEST_CASE("A load extending into the crossing requires the entire exit manoeuvre
     CHECK(choice(fleet).required.empty());
 }
 
+TEST_CASE("A fresh pose can open B before the leader reaches C", "[admission][following]") {
+    FlowFixture fleet;
+    fleet.route("R1", 1, 2);
+    fleet.route("R2", 0, 1, 0);
+    fleet.robot().geometry = loaded_robot();
+    fleet.accept();
+    fleet.tick(5s);
+    fleet.on_edge(0, {4., 0}, 0.5);
+    const auto waiting = choice(fleet, "R2");
+    CHECK(waiting.base_end == 0);
+    CHECK(waiting.blocker == "R1");
+    CHECK(waiting.required.empty());
+
+    fleet.accept();
+    fleet.tick(5500ms);
+    fleet.on_edge(0, {4.5, 0}, 0.5);
+    const auto released = choice(fleet, "R2");
+    REQUIRE(released.base_end == 1);
+    REQUIRE(released.required.size() == 2);
+    CHECK(uses(released.required.back(), NodeUse{"B"}));
+    CHECK(fleet.sample().node_id == "B");
+    CHECK(fleet.sample().edge_id == "BC");
+}
+
+TEST_CASE("A forecast or an unusable pose cannot release B or the way through it", "[admission][following]") {
+    FlowFixture fleet;
+    fleet.route("R1", 1, 2);
+    fleet.route("R2", 0, 3, 0);
+    fleet.accept();
+    fleet.tick(12s);
+    const auto fresh = fleet.sample();
+    fleet.on_edge(0, {5., 0}, 0.5);
+    SECTION("missing State") { fleet.execution().observation.reset(); }
+    SECTION("no edge position") { fleet.sample().position.reset(); }
+    SECTION("stale position") { fleet.sample().observed_at = 11s; }
+    SECTION("lost localization") { fleet.sample().localized = false; }
+    SECTION("disconnected") { fleet.sample().connected = false; }
+    SECTION("repeated sequence") { --fleet.sample().sequence; }
+    const auto held = choice(fleet, "R2");
+    CHECK(held.base_end == 0);
+    CHECK(held.required.empty());
+    fleet.accept();
+    fleet.execution().observation = fresh;
+    fleet.tick(13s);
+    fleet.at_node(1);
+    CHECK(choice(fleet, "R2").base_end == 1);
+}
+
+TEST_CASE("Losing exact coordinates at C cannot create clearance behind a pallet", "[admission][following]") {
+    auto map = corridor();
+    // At nominal C the pallet clears R2 by 1 cm. The accepted pose may differ by 2 cm.
+    map.nodes[2].position.x = 4.16;
+    FlowFixture fleet(map);
+    fleet.route("R1", 1, 2);
+    fleet.route("R2", 0, 1, 0);
+    fleet.at_node(1);
+    fleet.robot().geometry = loaded_robot();
+    fleet.sample().position = Point{4.145, 0};
+    REQUIRE(choice(fleet, "R2").base_end == 0);
+    fleet.accept();
+    fleet.tick(4100ms);
+    fleet.sample().position.reset();
+    CHECK(choice(fleet, "R2").base_end == 0);
+    fleet.accept();
+    fleet.tick(4200ms);
+    fleet.sample().position = Point{4.16, 0};
+    CHECK(choice(fleet, "R2").base_end == 1);
+}
+
+TEST_CASE("Node and execution tolerances bound the same missing position", "[admission][following]") {
+    const auto base_with_tolerance = [](double tolerance) {
+        auto map = corridor();
+        map.nodes[2].position.x = 4.18;
+        map.nodes[2].position_tolerance = PositionTolerance{tolerance, 0.01, 0.};
+        FlowFixture fleet(map);
+        fleet.route("R1", 1, 2);
+        fleet.route("R2", 0, 1, 0);
+        fleet.at_node(1);
+        fleet.robot().geometry = loaded_robot();
+        return choice(fleet, "R2").base_end;
+    };
+    // The nominal gap is 3 cm and the execution tolerance is 2 cm.
+    CHECK(base_with_tolerance(0.04) == 0);
+    CHECK(base_with_tolerance(0.02) == 1);
+}
+
 TEST_CASE("The last eligible stop before an obstacle wins without shortening the old base", "[admission]") {
     MotionFixture fleet;
     fleet.context().first_blocked_edge = 2;

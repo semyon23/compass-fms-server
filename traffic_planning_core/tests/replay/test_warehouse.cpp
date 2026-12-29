@@ -164,7 +164,7 @@ TEST_CASE("Optional A 194 comparisons describe the bypass without changing any i
     const auto snapshot = simultaneous_start(env);
     const auto baseline = calculate(env, snapshot).value();
     REQUIRE(baseline.proposals.at(0).alternatives.empty());
-    GroupSearchOptions options{128};
+    GroupSearchOptions options{default_branches};
     options.record_alternatives = true;
     const auto result = TrafficPlanner{}.plan({env, snapshot, {}, {}, options, AdmissionOptions{}}).value();
     CHECK(result.plans == baseline.plans);

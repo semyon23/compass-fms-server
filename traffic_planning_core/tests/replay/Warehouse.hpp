@@ -38,7 +38,7 @@ NetworkDefinition warehouse_map();
 const std::vector<Frame>& frames();
 PlanningEnvironment prepare_warehouse();
 PlanningSnapshot restore(const Frame& frame, Milliseconds max_age);
-inline constexpr std::size_t default_branches = 128;
+inline constexpr std::size_t default_branches = 256;
 std::expected<PlanningResult, PlanningError> calculate(const PlanningEnvironment& environment,
                                                        const PlanningSnapshot& snapshot,
                                                        std::size_t branches = default_branches);

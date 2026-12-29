@@ -186,6 +186,8 @@ TEST_CASE("Reverse traffic uses the direction of travel even with unchanged body
     FlowFixture fleet;
     fleet.route("R1", 10, 0);
     fleet.route("R2", 7, 0);
+    CHECK(fleet.main().gaps.at(0).available_m == Catch::Approx(8.2 - 2 * fleet.execution().position_tolerance_m));
+    fleet.report_origin_positions();
     const auto section = fleet.main();
     CHECK(section.phase == FlowPhase::Reverse);
     REQUIRE(section.gaps.size() == 1);
@@ -200,6 +202,8 @@ TEST_CASE("The section distance follows the bend instead of a chord between robo
     for (std::size_t i = 2; i < map.nodes.size(); ++i) map.nodes[i].position = {3., 3. * (i - 1)};
     FlowFixture fleet(map);
     fleet.chain(2);
+    CHECK(fleet.main().gaps.at(0).available_m == Catch::Approx(5.3 - 2 * fleet.execution().position_tolerance_m));
+    fleet.report_origin_positions();
     const auto gap = fleet.main().gaps.at(0);
     CHECK(gap.available_m == Catch::Approx(5.3));
 }

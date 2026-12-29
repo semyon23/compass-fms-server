@@ -106,7 +106,7 @@ int main(int argc, char** argv) try {
     const std::string_view name = argc > 1 ? argv[1] : "all";
     if (argc > 5 || (name != "all" && std::ranges::find(frames(), name, &Frame::name) == frames().end())) {
         std::cerr << "Usage: traffic_planning_core_replay [all|A-194|A-195|A-502|A-503|A-504|B41-918|B41-919]"
-                     " [runs=1] [max_age_ms=500] [max_branches=128]\n";
+                     " [runs=1] [max_age_ms=500] [max_branches=" << default_branches << "]\n";
         return 2;
     }
     const auto runs = argc > 2 ? positive(argv[2], 10000) : 1;

@@ -52,7 +52,8 @@ std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& gr
     const RobotState& robot, const GeometryProfile* profile);
 std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal);
 std::expected<EdgeIds, PlanningError> forced_exit(const TransportNetwork& graph, const RobotState& robot);
-std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node);
+std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node,
+                                                    double position_tolerance_m = 0.);
 
 class SearchBudget {
 public:

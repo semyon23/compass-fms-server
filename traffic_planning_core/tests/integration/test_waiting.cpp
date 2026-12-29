@@ -24,14 +24,19 @@ TEST_CASE("Circular projections span the seam in both travel directions", "[dead
                            .sections = {{"loop", {"ab", "bc", "cd", "da"}}}});
         fleet.set_path("R1", "A", {reverse ? "ad" : "ab"}, 1);
         fleet.set_path("R2", "C", {reverse ? "cb" : "cd"}, 1);
-        const auto plan = fleet.plan().value();
-        const auto& gaps = plan.flow.sections[0].gaps;
-        REQUIRE(gaps.size() == 2);
-        CHECK(gaps[0].leader == gaps[1].follower);
-        CHECK(gaps[1].leader == gaps[0].follower);
-        for (const auto& pair : gaps) CHECK(std::abs(pair.available_m - 11.3) < 1e-8);
-        CHECK(plan.flow.limits.at("R1").through == 1);
-        CHECK(plan.flow.limits.at("R2").through == 1);
+        const auto check_seam = [&](double expected_gap) {
+            const auto plan = fleet.plan().value();
+            const auto& gaps = plan.flow.sections[0].gaps;
+            REQUIRE(gaps.size() == 2);
+            CHECK(gaps[0].leader == gaps[1].follower);
+            CHECK(gaps[1].leader == gaps[0].follower);
+            for (const auto& pair : gaps) CHECK(std::abs(pair.available_m - expected_gap) < 1e-8);
+            CHECK(plan.flow.limits.at("R1").through == 1);
+            CHECK(plan.flow.limits.at("R2").through == 1);
+        };
+        check_seam(11.3 - 2 * fleet.execution().position_tolerance_m);
+        fleet.report_origin_positions();
+        check_seam(11.3);
     }
 }
 

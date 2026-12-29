@@ -157,11 +157,13 @@ private:
 
 } // namespace
 
-std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node) {
+std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node,
+                                                    double position_tolerance_m) {
     auto area = occupy(*space.footprint, pose);
     if (!area) return std::unexpected(area.error());
     const auto& tolerance = node.position_tolerance;
-    const double position = tolerance ? std::max(tolerance->a, tolerance->b) : 0.;
+    const double node_tolerance = tolerance ? std::max(tolerance->a, tolerance->b) : 0.;
+    const double position = std::max(node_tolerance, position_tolerance_m);
     const auto angle = std::min(node.heading_tolerance.value_or(0), std::numbers::pi);
     const auto extra = position + space.footprint->radius_m() * (2 * std::sin(angle / 2));
     if (!std::isfinite(extra)) return std::unexpected(GeometryError::InvalidPose);
@@ -196,7 +198,10 @@ std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion:
     Pose start{sample.position.value_or(node.position), space->initial_heading_rad};
     motion::RemainingPath path;
     if (space->footprint) {
-        const auto actual = sample.position ? occupy(*space->footprint, start) : stop_area(*space, start, node);
+        // Без координат сохраняем весь допуск, в котором принимаем позу у этого узла.
+        const auto actual = sample.position
+            ? occupy(*space->footprint, start)
+            : stop_area(*space, start, node, input.execution.position_tolerance_m);
         if (!actual) return std::unexpected(PlanningError::InvalidGeometry);
         path.current = *actual;
     }

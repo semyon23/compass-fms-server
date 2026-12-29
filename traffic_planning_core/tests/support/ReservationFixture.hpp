@@ -36,6 +36,12 @@ struct ReservationFixture : MotionFixture {
         current.status = MotionStatus::Ready;
     }
 
+    void report_origin_positions() {
+        for (auto& path : snapshot.executions) {
+            path.observation->position = environment.network().nodes.at(path.origin).point.position;
+        }
+    }
+
     void add_idle(std::string id, std::string node, Point point) {
         snapshot.robots.push_back({std::move(id), std::move(node), 1, {}, {}, empty_robot(),
                                    StationaryObservation{10, snapshot.now, Milliseconds{500}, point}});
