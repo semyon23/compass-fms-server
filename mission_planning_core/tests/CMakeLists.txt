@@ -10,6 +10,8 @@ add_executable(mission_planning_core_tests
     test_planner_contract.cpp
     test_queue.cpp
     test_confirmed_skips.cpp
+    test_estimation.cpp
+    test_estimation_reference.cpp
 )
 target_link_libraries(mission_planning_core_tests PRIVATE
     mission_planning_core::mission_planning_core

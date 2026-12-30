@@ -203,7 +203,7 @@ TEST_CASE("Time and distance must be finite and nonnegative", "[estimate]") {
     CHECK(MissionPlanner{}.assign(snapshot, estimates) == std::unexpected(PlanningError::InvalidEstimate));
 }
 
-TEST_CASE("Two approaches to one station compete only after both estimates are settled", "[planner]") {
+TEST_CASE("A competing approach to one station can require another estimate", "[planner]") {
     const auto snapshot = warehouse();
     std::array estimates{approach(snapshot), approach(snapshot)};
     estimates.back().candidate.arrival_node_id = "C";

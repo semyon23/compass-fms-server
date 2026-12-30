@@ -18,7 +18,7 @@ struct Participants {
     std::vector<QueueEntry> active;
 };
 
-Participants participants(std::span<const QueueEntry> queue, std::span<const Assignment> routes) {
+Participants participants(std::span<const QueueEntry> queue, std::span<const estimation::RouteOption> routes) {
     Participants ids;
     for (const auto& route : routes) {
         ids.missions.try_emplace(route.candidate.mission_id);
@@ -37,8 +37,8 @@ Participants participants(std::span<const QueueEntry> queue, std::span<const Ass
 
 } // namespace
 
-std::vector<Assignment> AssignmentSolver::solve(std::span<const QueueEntry> queue,
-                                                 std::span<const Assignment> routes) const {
+std::vector<estimation::RouteOption>
+AssignmentSolver::solve(std::span<const QueueEntry> queue, std::span<const estimation::RouteOption> routes) const {
     if (routes.empty()) return {};
 
     const auto ids = participants(queue, routes);
@@ -57,11 +57,11 @@ std::vector<Assignment> AssignmentSolver::solve(std::span<const QueueEntry> queu
     for (const auto& route : routes) {
         const auto m = ids.missions.at(route.candidate.mission_id);
         const auto r = ids.robots.at(route.candidate.robot_id);
-        edges.push_back(network.add_edge(m, robot_start + r, 1, policy.route_cost(m, r, route.approach)));
+        edges.push_back(network.add_edge(m, robot_start + r, 1, policy.route_cost(m, r, route.best_case())));
     }
 
     network.solve(source, sink);
-    std::vector<Assignment> selected;
+    std::vector<estimation::RouteOption> selected;
     for (std::size_t i = 0; i < edges.size(); ++i)
         if (network.flow(edges[i])) selected.push_back(routes[i]);
     return selected;

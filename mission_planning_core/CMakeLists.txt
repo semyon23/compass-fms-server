@@ -13,6 +13,7 @@ add_library(mission_planning_core STATIC
     src/candidates/CandidateFilter.cpp
     src/candidates/Cargo.cpp
     src/candidates/LoadCompatibility.cpp
+    src/estimation/EstimateSelector.cpp
     src/model/Load.cpp
     src/planning/MissionPlanner.cpp
     src/planning/Validation.cpp

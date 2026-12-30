@@ -71,6 +71,7 @@ struct Assignment {
 };
 
 enum class AssignmentStatus { Complete, NeedsEstimates, Partial };
+enum class EstimateRequest { None, Initial, WithTraffic };
 
 struct MissingLoadMass {
     std::string mission_id;
@@ -132,6 +133,7 @@ struct AssignmentResult {
     std::vector<Candidate> estimates_needed;
     std::vector<WaitingMission> waiting;
     std::vector<MissingLoadMass> missing_masses; // По операциям исходного снимка, без дублей по роботам.
+    EstimateRequest estimate_request{EstimateRequest::None}; // Один вид запроса для всего estimates_needed.
 };
 
 } // namespace mission_planning_core

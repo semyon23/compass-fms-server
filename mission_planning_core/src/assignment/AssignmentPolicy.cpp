@@ -10,10 +10,10 @@ namespace {
 
 using Cost = AssignmentPolicy::Cost;
 
-int common_exponent(std::span<const Assignment> routes) {
+int common_exponent(std::span<const estimation::RouteOption> routes) {
     int smallest = std::numeric_limits<double>::max_exponent;
     for (const auto& route : routes) {
-        const double meters = route.approach.empty_distance_m;
+        const double meters = route.best_case().empty_distance_m;
         if (meters == 0) continue;
         int exponent;
         std::frexp(meters, &exponent);
@@ -31,17 +31,17 @@ Cost distance_units(double meters, int common) {
     return mantissa << (exponent - common);
 }
 
-Cost rank_unit(std::span<const Assignment> routes, const Cost& time_unit, std::size_t limit) {
+Cost rank_unit(std::span<const estimation::RouteOption> routes, const Cost& time_unit, std::size_t limit) {
     const auto longest = std::ranges::max_element(routes, {}, [](const auto& route) {
-        return route.approach.time;
+        return route.best_case().time;
     });
-    return time_unit * (Cost{longest->approach.time.count()} * limit + 1);
+    return time_unit * (Cost{longest->best_case().time.count()} * limit + 1);
 }
 
 } // namespace
 
 AssignmentPolicy::AssignmentPolicy(std::span<const QueueEntry> queue, std::size_t robot_count,
-                                   std::span<const Assignment> routes)
+                                   std::span<const estimation::RouteOption> routes)
     : distance_exponent_(common_exponent(routes)), mission_costs_(queue.size()), robot_units_(queue.size()) {
     // От младших разрядов к старшим — ID роботов, выбранные заявки, метры, время, ранги.
     // Каждый следующий разряд превосходит весь возможный разброс младших в группе.
@@ -52,10 +52,10 @@ AssignmentPolicy::AssignmentPolicy(std::span<const QueueEntry> queue, std::size_
     }
     distance_unit_ = robot_space << queue.size();
     const auto farthest = std::ranges::max_element(routes, {}, [](const auto& route) {
-        return route.approach.empty_distance_m;
+        return route.best_case().empty_distance_m;
     });
     const auto limit = std::min(queue.size(), robot_count);
-    const Cost distance_bound = distance_units(farthest->approach.empty_distance_m, distance_exponent_) * limit;
+    const Cost distance_bound = distance_units(farthest->best_case().empty_distance_m, distance_exponent_) * limit;
     time_unit_ = (distance_bound + 1) * distance_unit_;
 
     // За каждый ранг считаем число назначений. Индекс внутри ранга решает только полное равенство.
