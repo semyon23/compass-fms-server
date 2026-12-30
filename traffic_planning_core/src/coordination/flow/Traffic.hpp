@@ -2,6 +2,7 @@
 
 #include "coordination/flow/SectionGeometry.hpp"
 #include "reservations/Resources.hpp"
+#include "motion/Continuation.hpp"
 #include "traffic_planning_core/PlanningResult.hpp"
 
 #include <set>
@@ -15,7 +16,11 @@ struct Participant {
     const MovementRequest* movement{};
     const RouteEstimate* proposal{};
     std::optional<std::size_t> approach_end{};
+    const std::string* initial_incoming{};
 
+    motion::Turn turn_at(const TransportNetwork& graph, std::size_t edge) const;
+    bool stopped_at(std::size_t edge) const;
+    bool can_take(const TransportNetwork& graph, std::size_t edge) const;
     bool pending() const;
     bool ready() const;
     bool must_clear_junction() const;
@@ -58,7 +63,8 @@ private:
     reservations::Resources resources_;
     void build_sections();
     void collect_participants(const PlanningResult& result);
-    std::optional<SectionUse> return_at_tip(const std::string& id) const;
+    void orient_returns();
+    std::optional<SectionUse> issued_return(const std::string& id) const;
     void collect_rights(const std::string& id, const ReservationSpace& space, bool occupied);
     void retain_tail(const std::string& id, const OccupiedArea& area);
     void collect_requests(Participant& robot, const PlanningResult& result);

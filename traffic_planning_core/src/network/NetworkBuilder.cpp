@@ -28,7 +28,8 @@ bool known_permission(Permission value) {
 bool known_rules(const NodeRules& rules) {
     return (rules.usage == NodeUsage::Automatic || rules.usage == NodeUsage::Transit ||
             rules.usage == NodeUsage::Waypoint) &&
-           known_permission(rules.stop) && known_permission(rules.destination) && known_permission(rules.rotation);
+           known_permission(rules.stop) && known_permission(rules.destination) &&
+           known_permission(rules.rotation) && known_permission(rules.u_turn);
 }
 
 void validate_node(const Node& node, NetworkIssues& issues) {
@@ -44,7 +45,8 @@ void validate_node(const Node& node, NetworkIssues& issues) {
     const bool transit = rules.usage == NodeUsage::Transit;
     if ((transit && rules.stop == Permission::Allowed) ||
         ((transit || rules.stop == Permission::Forbidden) &&
-         (rules.destination == Permission::Allowed || rules.rotation == Permission::Allowed || !rules.through))) {
+         (rules.destination == Permission::Allowed || rules.rotation == Permission::Allowed ||
+          rules.u_turn == Permission::Allowed || !rules.through))) {
         issues.push_back({NetworkError::ConflictingRules, node.id});
     }
     if (transit && !node.actions.empty()) issues.push_back({NetworkError::TransitAction, node.id});

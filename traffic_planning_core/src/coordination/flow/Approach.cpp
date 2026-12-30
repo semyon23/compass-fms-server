@@ -117,6 +117,7 @@ void Traffic::collect_requests(Participant& robot, const PlanningResult& result)
     const auto& history = request.state.flow.waiting_since;
     for (auto edge = path.base_end; edge < path.edges.size(); ++edge) {
         if (robot.proposal && !robot.follows_route(edge)) return;
+        if (!robot.can_take(request.environment.network(), edge)) return;
         const auto next = use(path.edges[edge]);
         auto& section = sections[next.index];
         if (section.rights.contains(path.id.robot_id)) continue;

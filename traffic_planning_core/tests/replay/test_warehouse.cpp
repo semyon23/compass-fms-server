@@ -133,6 +133,24 @@ TEST_CASE("A 504 preserves the outstanding part of mission seven even before its
     CHECK(decision(result, "amr-06").required.empty());
 }
 
+TEST_CASE("A 194 keeps the issued detour and continues from n077 without R11", "[warehouse][turn]") {
+    const auto env = prepare_warehouse();
+    const auto position = env.network().nodes.at("n077").point.position;
+    Frame cut{"R6", 1, 10s, {{"R6", 6, 0, 1, 1, 1, 0, position, 0., 0., false, false,
+                             3, 3, 3, {"n055", "n005", "n029", "n077"}}}};
+    auto snapshot = restore(cut, 500ms);
+    snapshot.movements.front().goal_id = "n068";
+    const auto result = calculate(env, snapshot).value();
+    const auto& route = result.proposals.at(0).routes.at("R6").route;
+    CHECK(route.edges.front() == "n077_n030");
+    CHECK(route.nodes.back() == "n068");
+    const auto& plan = decision(result, "R6");
+    CHECK(plan.previous_end == 3);
+    REQUIRE(plan.base_end > 3);
+    CHECK(std::vector<std::string>(plan.edges.begin(), plan.edges.begin() + 4) ==
+          std::vector<std::string>{"n055_n005", "n005_n029", "n029_n077", "n077_n030"});
+}
+
 PlanningSnapshot simultaneous_start(const PlanningEnvironment& env) {
     PlanningSnapshot snapshot{{env.id, 1}, 0ms, {}};
     const RoutingWindow timing{180s, StopContext{}};

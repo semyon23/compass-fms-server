@@ -24,6 +24,7 @@ struct TimedOptions {
     std::optional<std::span<const std::string>> fixed_path{};
     std::span<const reservations::PassageLimit> limits{};
     std::span<const reservations::ForecastExit> exits{};
+    std::string_view rejected_exit{};
 };
 
 struct TimedSearch {

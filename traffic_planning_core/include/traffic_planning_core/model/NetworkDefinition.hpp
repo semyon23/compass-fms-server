@@ -24,6 +24,7 @@ struct NodeRules {
     Permission destination{Permission::Automatic};
     Permission rotation{Permission::Automatic};
     bool through{true};
+    Permission u_turn{Permission::Automatic}; // Возврат по тому же проезду. По умолчанию только в тупике.
 };
 
 struct Node {

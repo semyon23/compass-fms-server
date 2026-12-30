@@ -76,6 +76,6 @@ std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& spac
 
 std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std::string& start,
                                             const Distances& lower_bounds, SearchBudget& budget,
-                                            double start_heading_rad = 0);
+                                            double start_heading_rad = 0, const std::string* incoming = nullptr);
 
 } // namespace traffic_planning_core::routing

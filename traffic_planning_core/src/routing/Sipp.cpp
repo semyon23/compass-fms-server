@@ -1,4 +1,5 @@
 #include "routing/Sipp.hpp"
+#include "motion/Continuation.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -264,6 +265,13 @@ private:
             const auto i = from.position.space.visit - search_.start.visit;
             if (i >= path->size() || (*path)[i] != edge.edge.id) return;
         }
+        const auto& incoming = from.position.incoming;
+        const auto turn = motion::turn(search_.space.graph, incoming ? &*incoming : nullptr, edge);
+        if (turn == motion::Turn::Forbidden) return;
+        const auto rejected = search_.options.rejected_exit;
+        if (!from.parent && !rejected.empty() && (edge.edge.id == rejected || turn != motion::Turn::Through)) return;
+        // До смены направления нужна граница, на которой можно дождаться подтверждения.
+        if (turn == motion::Turn::Return && from.parent && !from.position.can_wait) return;
         const auto& target = search_.space.graph.nodes.at(edge.edge.to).point;
         const auto lower = bounds_.find(edge.edge.to);
         if (lower == bounds_.end() && target.rules.usage != NodeUsage::Transit) return;

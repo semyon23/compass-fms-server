@@ -152,7 +152,9 @@ std::expected<RouteEstimate, PlanningError> evaluate(const TransportNetwork& gra
     SearchBudget budget(max_expansions);
     const auto lower_bounds = reverse_dijkstra(*space, budget);
     if (!lower_bounds) return std::unexpected(lower_bounds.error());
-    const auto tail = a_star(*space, start, *lower_bounds, budget, heading);
+    const auto* incoming = robot.incoming_edge_id ? &*robot.incoming_edge_id : nullptr;
+    if (!prefix->empty()) incoming = &prefix->back();
+    const auto tail = a_star(*space, start, *lower_bounds, budget, heading, incoming);
     if (!tail) return std::unexpected(tail.error());
     prefix->insert(prefix->end(), tail->begin(), tail->end());
     return describe(*space, robot.node_id, std::move(*prefix));

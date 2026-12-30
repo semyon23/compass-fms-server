@@ -48,6 +48,7 @@ add_executable(traffic_planning_core_tests
     scenarios/test_escape.cpp
     scenarios/test_dead_end.cpp
     scenarios/test_pbs_routes.cpp
+    scenarios/test_turns.cpp
     scenarios/test_maneuvers.cpp
     scenarios/test_pbs_reference.cpp
     scenarios/test_priority_policy.cpp

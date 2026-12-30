@@ -102,7 +102,7 @@ void propose(Candidates& batch, const MovementRequest& job, const GroupProposal&
     }
     const auto end = path->base_end + after.size();
     // PBS завершает текущий шаг у цели. Явный обратный ход остаётся после неё.
-    if (motion::returns_from_tip(graph, *path, end) &&
+    if (motion::returns_on_lane(graph, *path, end) &&
         std::equal(after.begin(), after.end(), path->edges.begin() + path->base_end)) {
         batch.limit(id, end, FlowReason::EndOfRoute);
     } else if (!motion::replace_suffix(*path, after)) {

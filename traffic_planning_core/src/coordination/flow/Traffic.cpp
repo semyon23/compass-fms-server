@@ -1,5 +1,4 @@
 #include "coordination/flow/Traffic.hpp"
-#include "motion/Continuation.hpp"
 
 #include <algorithm>
 
@@ -14,6 +13,21 @@ bool conflict_zone(const ReservationSpace& space) {
 bool Participant::can_hold(const ReservationSpace& space) const {
     const auto& visits = report.visits;
     return visits.at(space.visit - visits.front().visit).stop == StopReason::Candidate && !conflict_zone(space);
+}
+
+motion::Turn Participant::turn_at(const TransportNetwork& graph, std::size_t edge) const {
+    const auto* incoming = edge ? &execution.edges[edge - 1] : initial_incoming;
+    return motion::turn(graph, incoming, graph.edges.at(execution.edges[edge]));
+}
+
+bool Participant::stopped_at(std::size_t edge) const {
+    return report.accepted && report.accepted->visit == edge && !report.accepted->edge_id &&
+           report.accepted->speed_mps == 0.;
+}
+
+bool Participant::can_take(const TransportNetwork& graph, std::size_t edge) const {
+    const auto turn = turn_at(graph, edge);
+    return turn == motion::Turn::Through || (turn == motion::Turn::Return && stopped_at(edge));
 }
 
 bool Participant::pending() const {
@@ -59,6 +73,7 @@ Traffic::Traffic(const PlanningRequest& input, const PlanningResult& result)
         }
         for (const auto& claim : records.committed) collect_rights(id, claim.space, false);
     }
+    orient_returns();
     for (auto& [id, robot] : robots) collect_requests(robot, result);
     for (std::size_t i = 0; i < sections.size(); ++i) decide_direction(*this, i);
 }
@@ -83,6 +98,11 @@ void Traffic::collect_participants(const PlanningResult& result) {
         const auto& id = executions[i].id.robot_id;
         robots.emplace(id, Participant{executions[i], result.motion[i], live.robots.at(id)});
     }
+    for (const auto& state : request.snapshot.robots) {
+        if (!state.incoming_edge_id) continue;
+        const auto it = robots.find(state.robot_id);
+        if (it != robots.end()) it->second.initial_incoming = &*state.incoming_edge_id;
+    }
     for (const auto& movement : request.snapshot.movements) {
         const auto it = robots.find(movement.robot_id);
         if (it != robots.end()) it->second.movement = &movement;
@@ -103,22 +123,34 @@ const TrafficSection& Traffic::definition(std::size_t index) const {
     return request.environment.network().sections.at(index);
 }
 
-std::optional<SectionUse> Traffic::return_at_tip(const std::string& id) const {
+std::optional<SectionUse> Traffic::issued_return(const std::string& id) const {
     const auto it = robots.find(id);
     if (it == robots.end() || !it->second.report.accepted) return {};
     const auto& robot = it->second;
-    const auto& sample = *robot.report.accepted;
-    const auto& path = robot.execution;
-    const auto& graph = request.environment.network();
-    if (!motion::returns_from_tip(graph, path, sample.visit)) return {};
-    const auto& next = graph.edges.at(path.edges[sample.visit]);
-    if (sample.visit == path.base_end && (!robot.ready() || sample.speed_mps != 0.)) return {};
-    return resources_.section(next);
+    const auto visit = robot.report.accepted->visit;
+    if (visit >= robot.execution.base_end ||
+        robot.turn_at(request.environment.network(), visit) != motion::Turn::Return) return {};
+    return use(robot.execution.edges[visit]);
+}
+
+void Traffic::orient_returns() {
+    // Собственный хвост не мешает выезду обратно. Чужое право на проезд сохраняет направление.
+    for (const auto& [id, robot] : robots) {
+        const auto end = robot.execution.base_end;
+        if (end == robot.execution.edges.size() || !robot.stopped_at(end) || !robot.ready() ||
+            !robot.follows_route(end) || robot.scheduled_wait(end) ||
+            robot.turn_at(request.environment.network(), end) != motion::Turn::Return) continue;
+        const auto next = use(robot.execution.edges[end]);
+        auto& section = sections.at(next.index);
+        if (section.rights.size() != 1 || !section.rights.contains(id)) continue;
+        if (std::ranges::any_of(section.lateral, [&](const auto& other) { return other != id; })) continue;
+        section.rights.at(id) = next.forward;
+    }
 }
 
 void Traffic::collect_rights(const std::string& id, const ReservationSpace& space, bool occupied) {
     // У одного робота хвост на входном ребре и начало возврата занимают тот же проезд.
-    const auto turn = occupied ? return_at_tip(id) : std::nullopt;
+    const auto turn = occupied ? issued_return(id) : std::nullopt;
     for (const auto& resource : space.resources) {
         if (const auto* node = std::get_if<NodeUse>(&resource)) {
             const auto side = junctions.find(node->id);

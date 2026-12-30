@@ -1,4 +1,5 @@
 #include "RouteSearch.hpp"
+#include "motion/Continuation.hpp"
 
 #include <algorithm>
 #include <queue>
@@ -47,7 +48,7 @@ private:
 };
 
 // Два входа в один узел могут требовать разных поворотов перед выездом.
-// При расчёте без профиля сохраняем прежний ключ только по ID узла.
+// При известном подходе к старту вернуться в него с другой стороны можно и без профиля.
 struct Arrival {
     std::string node;
     std::optional<std::size_t> transition{};
@@ -104,7 +105,7 @@ std::expected<bool, PlanningError> SearchSpace::can_finish(const NetworkNode& no
 
 std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std::string& start,
                                             const Distances& lower_bounds, SearchBudget& budget,
-                                            double start_heading_rad) {
+                                            double start_heading_rad, const std::string* incoming) {
     if (!lower_bounds.contains(start)) return std::unexpected(PlanningError::NoRoute);
     Frontier<Arrival> frontier;
     const Arrival origin{start};
@@ -114,7 +115,9 @@ std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std
     while (const auto visit = frontier.next()) {
         const auto& arrival = visit->node;
         const auto& node = space.graph.nodes.at(arrival.node);
-        const double heading = arrival == origin ? start_heading_rad : path.at(arrival).heading_rad;
+        const auto* previous = arrival == origin ? nullptr : &path.at(arrival);
+        const double heading = previous ? previous->heading_rad : start_heading_rad;
+        const auto* approach = previous ? &space.graph.transitions[previous->transition].edges.back() : incoming;
         const auto finish = space.can_finish(node, heading);
         if (!finish) return std::unexpected(finish.error());
         if (*finish) return reconstruct(space.graph, path, arrival);
@@ -124,13 +127,15 @@ std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std
             const auto& transition = space.graph.transitions[index];
             const auto estimate = lower_bounds.find(transition.to);
             if (estimate == lower_bounds.end()) continue;
+            const auto& first = space.graph.edges.at(transition.edges.front());
+            if (motion::turn(space.graph, approach, first) == motion::Turn::Forbidden) continue;
             const auto step = space.traverse(arrival.node, transition.edges, heading);
             if (!step) {
                 if (step.error() != PlanningError::NoRoute) failure = step.error();
                 continue;
             }
             Arrival next{transition.to};
-            if (space.footprint) next.transition = index;
+            if (space.footprint || incoming) next.transition = index;
             if (frontier.relax(next, visit->distance + step->metrics.cost(), estimate->second)) {
                 path.insert_or_assign(next, Step{arrival, index, step->heading_rad});
             }

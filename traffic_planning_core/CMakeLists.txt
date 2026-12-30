@@ -9,6 +9,7 @@ add_library(traffic_planning_core STATIC
     src/conflicts/ConflictDetector.cpp
     src/coordination/Clearance.cpp
     src/coordination/Departures.cpp
+    src/coordination/Forward.cpp
     src/coordination/GroupSearch.cpp
     src/coordination/IndividualRoutes.cpp
     src/coordination/ManeuverDetector.cpp

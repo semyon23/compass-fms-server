@@ -240,9 +240,9 @@ std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& re
 std::optional<RequiredExit> return_after(const PlanningRequest& request, const ExecutionState& path,
                                          const motion::RemainingPath& geometry, std::size_t start, std::size_t end) {
     const auto& graph = request.environment.network();
-    if (!motion::returns_from_tip(graph, path, end)) return {};
+    if (!motion::returns_on_lane(graph, path, end)) return {};
 
-    // Учитываем только известный возврат до первой разрешённой остановки за тупиком.
+    // Учитываем только известный возврат до первой разрешённой остановки после разворота.
     OccupiedArea passage;
     double minimum_gap = 0.;
     for (auto edge = end; edge < path.edges.size(); ++edge) {

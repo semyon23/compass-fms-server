@@ -264,6 +264,59 @@ std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const Planning
     return admission::decisions(std::move(batch), request.snapshot.now);
 }
 
+std::expected<void, PlanningError> review(const PlanningRequest& request, FleetAssessment& fleet) {
+    auto& result = fleet.result;
+    const auto input = fleet.input(request);
+    fleet.publish_motion();
+    result.flow = flow::review(input, result);
+    deadlocks::resolve(input, result, [&](auto moves) { return check_moves(request, result, moves); });
+    if (request.admission) {
+        auto plans = select_bases(input, result);
+        if (!plans) return std::unexpected(plans.error());
+        result.plans = std::move(*plans);
+    }
+    return {};
+}
+
+bool improves_departures(const PlanningResult& current, const PlanningResult& trial,
+                         const coordination::RejectedExits& exits, const GroupProposal& group) {
+    bool advanced = false;
+    for (const auto& plan : current.plans) {
+        const auto next = std::ranges::find(trial.plans, plan.robot_id, &RobotPlan::robot_id);
+        if (next == trial.plans.end()) return false;
+        if (!plan.required.empty() && next->required.empty()) return false;
+        if (plan.required.empty() && !next->required.empty() && exits.contains(plan.robot_id) &&
+            group.routes.contains(plan.robot_id)) advanced = true;
+    }
+    return advanced;
+}
+
+void reconsider_exits(const PlanningRequest& request, PlanningResult& result,
+                      std::span<const coordination::Job> jobs, const coordination::CheckDepartures& check) {
+    const auto exits = coordination::rejected_exits(request, result);
+    if (exits.empty()) return;
+    for (std::size_t i = 0; i < result.proposals.size(); ++i) {
+        auto& group = result.proposals[i];
+        if (!std::ranges::any_of(group.members, [&](const auto& id) { return exits.contains(id); })) continue;
+        if (group.branches >= request.group_search->max_branches) {
+            group.limited = true;
+            continue;
+        }
+        // Одна попытка в остатке бюджета группы. Пробный пакет проходит тот же полный допуск.
+        auto trial = assess_fleet(request);
+        if (!trial) continue;
+        auto alternative = coordination::forward_alternative(trial->input(request), result, trial->estimates,
+                                                             jobs, exits, group, check);
+        if (!alternative) continue;
+        trial->result.conflicts = result.conflicts;
+        trial->result.proposals = result.proposals;
+        trial->result.proposals[i] = std::move(*alternative);
+        if (review(request, *trial) && improves_departures(result, trial->result, exits, group)) {
+            result = std::move(trial->result);
+        }
+    }
+}
+
 bool can_depart(const PlanningRequest& request, const ReservationTable& live, const GroupProposal& group,
                 std::span<const coordination::Departure> departures) {
     if (!request.admission) return true;
@@ -322,28 +375,22 @@ TrafficPlanner::plan(const PlanningRequest& original) const {
     const auto input = fleet->input(request);
     fleet->result.conflicts = conflicts::detect(fleet->result.reservations, input.snapshot.now,
                                                input.snapshot.required_exits);
+    const auto check = [&](const GroupProposal& group, std::span<const coordination::Departure> departures) {
+        return can_depart(input, fleet->result.reservations, group, departures);
+    };
+    std::vector<coordination::Job> jobs;
     if (!request.snapshot.movements.empty()) {
-        std::vector<coordination::Job> jobs;
         for (const auto& movement : request.snapshot.movements) {
             const auto robot = resolve_robot(request, movement.robot_id);
             if (!robot) return std::unexpected(robot.error());
             jobs.push_back({movement, robot->robot, robot->profile});
         }
-        const auto check = [&](const GroupProposal& group, std::span<const coordination::Departure> departures) {
-            return can_depart(input, fleet->result.reservations, group, departures);
-        };
         auto proposals = coordination::coordinate(input, fleet->result.reservations, fleet->estimates, jobs, check);
         if (!proposals) return std::unexpected(proposals.error());
         fleet->result.proposals = std::move(*proposals);
     }
-    fleet->publish_motion();
-    fleet->result.flow = flow::review(input, fleet->result);
-    deadlocks::resolve(input, fleet->result, [&](auto moves) { return check_moves(request, fleet->result, moves); });
-    if (request.admission) {
-        auto plans = select_bases(input, fleet->result);
-        if (!plans) return std::unexpected(plans.error());
-        fleet->result.plans = std::move(*plans);
-    }
+    if (auto status = review(request, *fleet); !status) return std::unexpected(status.error());
+    if (request.admission && !jobs.empty()) reconsider_exits(request, fleet->result, jobs, check);
     fleet->result.review_at = state::review_time(fleet->result);
     return std::move(fleet->result);
 }

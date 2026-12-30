@@ -39,6 +39,7 @@ std::optional<Obstacle> check_edge(const Traffic& traffic, const Participant& ro
     const auto& execution = robot.execution;
     if (robot.scheduled_wait(edge)) return Obstacle{FlowReason::ScheduledWait};
     const auto& id = execution.id.robot_id;
+    if (!robot.can_take(traffic.request.environment.network(), edge)) return Obstacle{FlowReason::Opposing};
     const auto& name = execution.edges[edge];
     const auto use = traffic.use(name);
     if (auto stop = gate(traffic, path, id, use.index, {use.forward, edge + 1})) return stop;

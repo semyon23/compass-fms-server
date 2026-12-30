@@ -19,6 +19,7 @@ IndividualRoutes::IndividualRoutes(const PlanningRequest& request, const Reserva
 
 std::expected<Route, PlanningError> IndividualRoutes::route(const Job& job, const ReservationTable& table,
                                                            routing::TimedOptions options) const {
+    options.rejected_exit = job.rejected_exit;
     auto result = routing::evaluate_timed(request_, job.movement, job.robot, job.profile, table, estimates_, options);
     if (!result) return std::unexpected(result.error());
     return std::make_shared<const RouteEstimate>(std::move(*result));

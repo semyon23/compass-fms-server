@@ -5,11 +5,18 @@
 
 namespace traffic_planning_core::motion {
 
-bool returns_from_tip(const TransportNetwork& graph, const ExecutionState& path, std::size_t end) {
+Turn turn(const TransportNetwork& graph, const std::string* incoming, const NetworkEdge& outgoing) {
+    if (!incoming || graph.edges.at(*incoming).lane != outgoing.lane) return Turn::Through;
+    const auto& node = graph.nodes.at(outgoing.edge.from);
+    const auto rule = node.point.rules.u_turn;
+    const bool allowed = rule == Permission::Allowed ||
+                         (rule == Permission::Automatic && node.neighbours.size() == 1);
+    return allowed && node.allows_stop() ? Turn::Return : Turn::Forbidden;
+}
+
+bool returns_on_lane(const TransportNetwork& graph, const ExecutionState& path, std::size_t end) {
     if (!end || end >= path.edges.size()) return false;
-    const auto& incoming = graph.edges.at(path.edges[end - 1]);
-    const auto& outgoing = graph.edges.at(path.edges[end]);
-    return incoming.lane == outgoing.lane && graph.nodes.at(incoming.edge.to).neighbours.size() == 1;
+    return turn(graph, &path.edges[end - 1], graph.edges.at(path.edges[end])) == Turn::Return;
 }
 
 bool replace_suffix(ExecutionState& path, const std::vector<std::string>& edges) {
