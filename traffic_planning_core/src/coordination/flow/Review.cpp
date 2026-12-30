@@ -82,7 +82,7 @@ bool approaches_crossing(const TransportNetwork& graph, const ExecutionState& pa
 
 std::optional<Obstacle> check_current(const Traffic& traffic, const Trial& trial, const Participant& robot) {
     const auto& id = robot.execution.id.robot_id;
-    if (!robot.report.accepted || !robot.report.stopping_distance_m || robot.records.unbounded ||
+    if (!robot.report.accepted || robot.records.unbounded ||
         !robot.records.occupancy || !robot.execution.surroundings) return Obstacle{FlowReason::InsufficientData};
     for (const auto& report : traffic.review.sections) {
         if (report.phase == FlowPhase::Blocked &&

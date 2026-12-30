@@ -10,7 +10,8 @@ class Resources {
 public:
     Resources(const TransportNetwork& graph, const PlanningSnapshot& snapshot);
     SectionUse section(const NetworkEdge& edge) const;
-    void refresh_zones(ReservationSpace& space) const;
+    void refresh(ReservationSpace& space) const;
+    void protect_overhangs(ReservationTable& table) const;
     ReservationSpace node(const std::string& id, std::size_t visit, const OccupiedArea& area) const;
     ReservationSpace lane(const NetworkEdge& edge, std::size_t visit, const OccupiedArea& area) const;
 
@@ -21,7 +22,6 @@ public:
     ReservationSpace stationary(const RobotState& robot, const OccupiedArea& area) const;
 
 private:
-    ReservationSpace space(std::size_t visit, const OccupiedArea& area) const;
     void add_lane(ReservationSpace& space, const NetworkEdge& edge) const;
     void add_node(ReservationSpace& space, const ExecutionState& execution, std::size_t visit) const;
     const TransportNetwork& graph_;
@@ -39,5 +39,6 @@ std::optional<BatchConflict> first_conflict(const ReservationTable& live, std::s
 enum class Relation { Separate, Shared, Opposing, Exclusive, Following };
 Relation relation(const ResourceUse& a, const ResourceUse& b);
 bool intersects(const ReservationSpace& a, const ReservationSpace& b);
+bool spacing_only(const ReservationSpace& a, const ReservationSpace& b);
 
 } // namespace traffic_planning_core::reservations

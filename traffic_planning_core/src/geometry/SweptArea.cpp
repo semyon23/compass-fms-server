@@ -47,6 +47,7 @@ std::expected<OccupiedArea, GeometryError> sweep(const Footprint& footprint, Mot
     // любой точки не превышает R * угол² / 8. Расширяем каждый участок на эту величину.
     const auto padding = footprint.padding_m() + footprint.radius_m() * (angle * angle / 8);
     OccupiedArea result;
+    result.clearance_ = footprint.clearance_m();
     for (const auto& shape : footprint.physical()) {
         auto first = geometry::transform(shape, motion.start);
         if (!geometry::simple_polygon(first)) return std::unexpected(GeometryError::InvalidMotion);
@@ -86,11 +87,16 @@ std::expected<OccupiedArea, GeometryError> occupy(const Footprint& footprint, Po
     return sweep(footprint, {pose, pose.position, 0});
 }
 
-bool OccupiedArea::overlaps(const OccupiedArea& other) const {
+double OccupiedArea::additional_gap_m(const OccupiedArea& other, double minimum_m) const {
+    return std::max(0., minimum_m - (clearance_ + other.clearance_));
+}
+
+bool OccupiedArea::overlaps(const OccupiedArea& other, double minimum_gap_m) const {
+    const auto extra = additional_gap_m(other, minimum_gap_m);
     for (const auto& a : parts_) {
         for (const auto& b : other.parts_) {
-            if (std::hypot(a.center.x - b.center.x, a.center.y - b.center.y) > a.radius + b.radius) continue;
-            if (geometry::within_distance(a.polygon, b.polygon, a.padding + b.padding)) return true;
+            if (std::hypot(a.center.x - b.center.x, a.center.y - b.center.y) > a.radius + b.radius + extra) continue;
+            if (geometry::within_distance(a.polygon, b.polygon, a.padding + b.padding + extra)) return true;
         }
     }
     return false;
@@ -140,6 +146,8 @@ OccupiedArea OccupiedArea::with_position_error(double radius_m) && {
 }
 
 void OccupiedArea::append(OccupiedArea other) {
+    if (other.empty()) return;
+    clearance_ = empty() ? other.clearance_ : std::min(clearance_, other.clearance_);
     parts_.insert(parts_.end(), std::make_move_iterator(other.parts_.begin()),
                   std::make_move_iterator(other.parts_.end()));
 }

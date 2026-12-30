@@ -92,6 +92,10 @@ void add_manual_sections(TransportNetwork& graph, const std::vector<SectionDefin
             const auto& edge = it->second;
             section.lanes.push_back({edge.lane, edge.along_lane});
             assigned[edge.lane] = true;
+            for (const auto* node : {&edge.edge.from, &edge.edge.to}) {
+                auto& gap = graph.nodes.at(*node).minimum_gap_m;
+                gap = std::max(gap, input.minimum_gap_m);
+            }
             previous = edge.edge.to;
         }
         graph.sections.push_back(std::move(section));

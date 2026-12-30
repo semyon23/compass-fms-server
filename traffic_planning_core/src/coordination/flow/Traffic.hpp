@@ -42,7 +42,6 @@ class Traffic {
 public:
     Traffic(const PlanningRequest& request, const PlanningResult& result);
     SectionUse use(const std::string& edge) const;
-    double additional_gap(double minimum, const std::string& first, const std::string& second) const;
     const TrafficSection& definition(std::size_t index) const;
 
     const PlanningRequest& request;
@@ -54,7 +53,6 @@ public:
 
 private:
     reservations::Resources resources_;
-    std::map<std::string, double> clearance_;
     void build_sections();
     void collect_participants(const PlanningResult& result);
     std::optional<SectionUse> return_at_tip(const std::string& id) const;

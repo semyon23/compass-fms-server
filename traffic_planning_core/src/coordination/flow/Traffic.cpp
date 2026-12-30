@@ -81,13 +81,6 @@ void Traffic::build_sections() {
 }
 
 void Traffic::collect_participants(const PlanningResult& result) {
-    for (const auto& robot : request.snapshot.robots) {
-        const auto& pose = live.robots.at(robot.robot_id).occupancy;
-        if (!pose || !pose->confirmed || !robot.geometry) continue;
-        const auto& profiles = request.environment.profiles();
-        const auto it = profiles.find(robot.geometry->profile_id);
-        if (it != profiles.end()) clearance_.emplace(robot.robot_id, it->second.margins.clearance_m);
-    }
     const auto& executions = request.snapshot.executions;
     for (std::size_t i = 0; i < executions.size(); ++i) {
         const auto& id = executions[i].id.robot_id;
@@ -103,15 +96,6 @@ void Traffic::collect_participants(const PlanningResult& result) {
             if (it != robots.end()) it->second.proposal = &route.route;
         }
     }
-}
-
-double Traffic::additional_gap(double minimum, const std::string& first, const std::string& second) const {
-    // Только подтверждённый профиль позволяет вычесть уже включённый в контур зазор.
-    const auto included = [&](const auto& id) {
-        const auto it = clearance_.find(id);
-        return it == clearance_.end() ? 0. : it->second;
-    };
-    return std::max(0., minimum - included(first) - included(second));
 }
 
 SectionUse Traffic::use(const std::string& edge) const {

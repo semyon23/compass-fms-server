@@ -30,7 +30,7 @@ struct FollowingGap {
     std::string leader;
     std::string follower;
     double available_m{}; // Между уже расширенными контурами по ходу движения.
-    std::optional<double> required_m{}; // Торможение следующего и ещё не учтённый зазор.
+    std::optional<double> required_m{}; // Остаток общего или местного зазора за вычетом запасов профилей.
     bool operator==(const FollowingGap&) const = default;
 };
 

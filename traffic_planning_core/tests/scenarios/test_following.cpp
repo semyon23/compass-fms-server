@@ -137,35 +137,45 @@ TEST_CASE("Required separation counts only the remainder of profile clearances",
     fleet.chain(2);
     fleet.moving(1, 1., 1.);
     const auto result = fleet.planner.plan({env, fleet.snapshot, fleet.state}).value();
-    CHECK(result.flow.sections[0].gaps.at(0).required_m.value() == Catch::Approx(1.1));
+    CHECK(result.flow.sections[0].gaps.at(0).required_m.value() == Catch::Approx(0.3));
 }
 
-TEST_CASE("A delayed follower includes sample age and acceleration before braking", "[flow]") {
+TEST_CASE("A fresh observation's age and vehicle dynamics do not change the required gap", "[flow]") {
     FlowFixture fleet;
+    fleet.snapshot.minimum_robot_gap_m = 0.3;
     fleet.chain(2);
     fleet.moving(1, 1., 1.);
-    CHECK(fleet.main().gaps.at(0).required_m.value() == Catch::Approx(0.8));
+    const auto gap = fleet.main().gaps.at(0);
+    CHECK(gap.required_m == 0.3);
     fleet.snapshot.now += 200ms;
-    CHECK(fleet.main().gaps.at(0).required_m.value() == Catch::Approx(1.0));
-    fleet.snapshot.executions[1].braking->possible_acceleration_mps2 = 1.;
-    CHECK(fleet.main().gaps.at(0).required_m.value() == Catch::Approx(1.56));
+    CHECK(fleet.main().gaps.at(0) == gap);
+    auto& path = fleet.snapshot.executions[1];
+    path.braking->possible_acceleration_mps2 = 1.;
+    path.braking->guaranteed_deceleration_mps2 = 0.05;
+    CHECK(fleet.main().gaps.at(0) == gap);
+    path.braking.reset();
+    path.observation->speed_mps.reset();
+    CHECK(fleet.main().gaps.at(0) == gap);
+    CHECK(fleet.limit("R2").through == 1);
 }
 
-TEST_CASE("A follower must stop at its issued boundary even when the visible gap is large", "[flow]") {
+TEST_CASE("A follower near its boundary still waits for the leader to clear the next node", "[flow]") {
     FlowFixture fleet;
     fleet.chain(2);
     fleet.moving(1, 2.8, 1.);
     const auto limit = fleet.limit("R2");
-    CHECK(limit.reason == FlowReason::UnsafeBase);
-    CHECK_FALSE(limit.through);
+    CHECK(limit.reason == FlowReason::Occupied);
+    CHECK(limit.through == 1);
     CHECK(limit.base_end == 1);
+    fleet.moving(0, 7.5, 0.);
+    CHECK(fleet.limit("R2").through == 2);
 }
 
-TEST_CASE("An excessive stopping distance flags the physical pair without shrinking issued rights", "[flow]") {
+TEST_CASE("An excessive gap requirement flags the pair without shrinking issued rights", "[flow]") {
     FlowFixture fleet;
     fleet.chain(2);
     fleet.moving(1, 1., 1.);
-    fleet.snapshot.executions[1].braking->guaranteed_deceleration_mps2 = 0.05;
+    fleet.snapshot.minimum_robot_gap_m = 4.5;
     const auto result = fleet.plan().value();
     const auto& limit = result.flow.limits.at("R2");
     CHECK_FALSE(limit.through);
@@ -174,10 +184,11 @@ TEST_CASE("An excessive stopping distance flags the physical pair without shrink
     CHECK(result.reservations.robots.at("R2").route->base_end == 1);
 }
 
-TEST_CASE("A missing braking profile cannot be replaced by a route speed limit", "[flow]") {
+TEST_CASE("A missing observation cannot be replaced by a route speed limit", "[flow]") {
     FlowFixture fleet;
     fleet.chain(2);
-    fleet.snapshot.executions[1].braking.reset();
+    fleet.accept();
+    fleet.snapshot.executions[1].observation.reset();
     CHECK_FALSE(fleet.main().gaps.at(0).required_m);
     CHECK_FALSE(fleet.limit("R2").through);
 }

@@ -95,7 +95,7 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
     const reservations::Calendar calendar(table, robot.robot_id, request.snapshot.now, options.limits, options.exits);
     SearchBudget budget(request.max_route_expansions);
     return sipp({*space, resources, calendar, *start, candidate.goal_id, deadline,
-                 {robot.robot_id, request.snapshot.required_exits}, options}, budget);
+                 {robot.robot_id, request.snapshot.required_exits, request.snapshot.minimum_robot_gap_m}, options}, budget);
 }
 
 } // namespace traffic_planning_core::routing

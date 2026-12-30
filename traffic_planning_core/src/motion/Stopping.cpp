@@ -11,8 +11,7 @@ long double seconds(Milliseconds duration) {
     return static_cast<long double>(duration.count()) / 1000;
 }
 
-// Сначала возможное движение за время от наблюдения до начала торможения.
-// Будущий выезд другого робота не уменьшает требуемое расстояние.
+// До замены порога продления этот расчёт используется только для времени пересмотра и горизонта.
 long double stopping_distance(long double speed, Milliseconds age, const BrakingProfile& profile) {
     const auto reaction = seconds(age) + seconds(profile.reaction);
     const auto gained = profile.possible_acceleration_mps2 * reaction;
@@ -29,8 +28,10 @@ struct ExtensionMargin {
 };
 
 ExtensionMargin extension_margin(const AssessmentInput& input, const MotionObservation& sample) {
+    const auto limit = input.robot.max_speed_mps;
+    const long double bound = std::max(limit, sample.speed_mps.value_or(limit));
+    if (!input.execution.braking) return {bound, 0., 0.};
     const auto& profile = *input.execution.braking;
-    const long double bound = std::max(input.robot.max_speed_mps, *sample.speed_mps);
     const auto age = input.now - sample.observed_at;
     // Для срока пересмотра берём верхнюю границу скорости, а не среднюю по маршруту.
     return {bound, stopping_distance(bound, age, profile), seconds(profile.extension_lead)};
@@ -71,14 +72,13 @@ bool overlaps_any(const OccupiedArea& area, const std::vector<OccupiedArea>& oth
 }
 
 StopReason position_check(const AssessmentInput& input, const VisitForecast& visit,
-                          const std::optional<OccupiedArea>& area, std::optional<double> braking,
+                          const std::optional<OccupiedArea>& area,
                           ExitConstraints exits) {
     const auto& node = input.graph.nodes.at(visit.node_id);
     if (node.point.rules.usage == NodeUsage::Transit) return StopReason::Transit;
     if (!node.allows_stop()) return StopReason::StopForbidden;
     const auto& context = input.execution.surroundings;
-    if (!area || !context || !braking) return StopReason::InsufficientData;
-    if (visit.distance_m < *braking) return StopReason::InsufficientDistance;
+    if (!area || !context) return StopReason::InsufficientData;
     return holding_position(input.graph, visit.node_id, *area, *context, exits);
 }
 
@@ -90,9 +90,13 @@ StopReason holding_position(const TransportNetwork& graph, const std::string& id
     if (node.point.rules.usage == NodeUsage::Transit) return StopReason::Transit;
     if (!node.allows_stop()) return StopReason::StopForbidden;
     if (overlaps_any(area, context.occupied)) return StopReason::BlockedPath;
-    if (overlaps_any(area, context.required_exits)) return StopReason::RequiredExit;
+    const auto gap = std::max(exits.minimum_robot_gap_m, node.minimum_gap_m);
+    for (const auto& exit : context.required_exits) {
+        if (area.overlaps(exit, gap)) return StopReason::RequiredExit;
+    }
     for (const auto& exit : exits.exits) {
-        if (exit.robot_id != exits.robot_id && area.overlaps(exit.area)) return StopReason::RequiredExit;
+        if (exit.robot_id == exits.robot_id) continue;
+        if (area.overlaps(exit.area, std::max(gap, exit.minimum_gap_m))) return StopReason::RequiredExit;
     }
     for (const auto& [zone_id, zone] : graph.zones) {
         if (zone.kind == ZoneKind::Blocked && area.touches(zone.vertices)) return StopReason::ConflictArea;
@@ -109,19 +113,12 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
     const auto& execution = input.execution;
     const auto& sample = *report.accepted;
     const bool pending = execution.command_pending || constraints.pending_extension;
-    if (sample.speed_mps && execution.braking) {
-        const auto distance = stopping_distance(*sample.speed_mps, input.now - sample.observed_at, *execution.braking);
-        if (!std::isfinite(distance) || distance > std::numeric_limits<double>::max()) {
+    if (constraints.horizon) {
+        const auto threshold = extension_distance(input, sample, *constraints.horizon, path);
+        if (!std::isfinite(threshold) || threshold > std::numeric_limits<double>::max()) {
             return std::unexpected(PlanningError::RouteOutOfRange);
         }
-        report.stopping_distance_m = static_cast<double>(distance);
-        if (constraints.horizon) {
-            const auto threshold = extension_distance(input, sample, *constraints.horizon, path);
-            if (!std::isfinite(threshold) || threshold > std::numeric_limits<double>::max()) {
-                return std::unexpected(PlanningError::RouteOutOfRange);
-            }
-            report.extension_distance_m = static_cast<double>(threshold);
-        }
+        report.extension_distance_m = static_cast<double>(threshold);
     }
 
     auto mandatory = execution.edges.size();
@@ -139,9 +136,7 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
             if (context->first_blocked_edge == visit.visit - 1 ||
                 (leg.swept && overlaps_any(*leg.swept, context->occupied))) blocked = true;
         }
-        const bool at_rest = index == 0 && sample.speed_mps == 0;
-        auto reason = position_check(input, visit, area, at_rest ? std::optional{0.} : report.stopping_distance_m,
-                                     constraints.exits);
+        auto reason = position_check(input, visit, area, constraints.exits);
         if (blocked) {
             reason = StopReason::BlockedPath;
             visit.arrival_at.reset();
@@ -155,8 +150,7 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
             // Старую границу внутри перекрёстка можно продлить до выхода. Повторно её не назначаем.
             const bool leaving = reason == StopReason::Junction;
             report.base_needs_review = reason != StopReason::Candidate && !leaving;
-            report.review_at = !leaving && execution.braking && sample.speed_mps
-                ? review_time(input, sample, visit.distance_m) : input.now;
+            report.review_at = leaving ? input.now : review_time(input, sample, visit.distance_m);
         }
         if (visit.visit > execution.base_end) {
             if (pending) {

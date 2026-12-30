@@ -37,15 +37,10 @@ bool EscapeSearch::clears(const WaitCycle& cycle, const std::string& id, const R
     for (const auto& wait : result_.waiting.dependencies) {
         if (wait.owner != id || !includes(cycle, wait.waiting.robot_id)) continue;
         if (reservations::intersects(wait.required, stop)) return false;
+        if (wait.reason != WaitReason::Section) continue;
         for (const auto& resource : wait.required.resources) {
             const auto* use = std::get_if<SectionUse>(&resource);
-            if (!use) continue;
-            if (wait.reason == WaitReason::Section && traffic_.sections.at(use->index).geometry.touches(stop.area)) {
-                return false;
-            }
-            const auto minimum = traffic_.definition(use->index).minimum_gap_m;
-            const auto extra = traffic_.additional_gap(minimum, id, wait.waiting.robot_id);
-            if (extra > 0 && stop.area.with_position_error(extra).overlaps(wait.required.area)) return false;
+            if (use && traffic_.sections.at(use->index).geometry.touches(stop.area)) return false;
         }
     }
     return true;
@@ -218,7 +213,7 @@ WaitCycle EscapeSearch::resolve(const std::vector<std::string>& members) {
         const auto it = traffic_.robots.find(id);
         if (it == traffic_.robots.end()) return cycle;
         const auto& robot = it->second;
-        if (!robot.report.accepted || robot.records.unbounded || !robot.report.stopping_distance_m) {
+        if (!robot.report.accepted || robot.records.unbounded || !robot.execution.surroundings) {
             cycle.action = CycleAction::InsufficientData;
             return cycle;
         }

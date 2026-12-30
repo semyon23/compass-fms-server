@@ -44,6 +44,7 @@ std::expected<MotionAssessment, PlanningError> forecast(const AssessmentInput& i
 struct ExitConstraints {
     std::string_view robot_id;
     std::span<const RequiredExit> exits;
+    double minimum_robot_gap_m{};
 };
 
 struct StopConstraints {

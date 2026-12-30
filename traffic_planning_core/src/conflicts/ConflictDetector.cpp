@@ -13,6 +13,7 @@ struct Use {
     std::span<const ResourceUse> resources;
     std::optional<TimeWindow> interval;
     bool delayed{};
+    double minimum_gap_m{};
 };
 
 ConflictVisit visit(const ReservationSpace& space, Protection protection) {
@@ -24,7 +25,7 @@ ConflictVisit visit(const ReservationSpace& space, Protection protection) {
 
 Use use(const ReservationSpace& space, Protection protection, std::optional<TimeWindow> interval,
         bool delayed = false) {
-    return {visit(space, protection), space.area, space.resources, interval, delayed};
+    return {visit(space, protection), space.area, space.resources, interval, delayed, space.minimum_gap_m};
 }
 
 std::vector<Use> uses(const std::string& id, const RobotReservations& robot, Milliseconds now,
@@ -55,7 +56,8 @@ std::vector<Use> uses(const std::string& id, const RobotReservations& robot, Mil
     }
     std::ranges::sort(owned, {}, &RequiredExit::visit);
     for (const auto* exit : owned) {
-        result.push_back({{Protection::RequiredExit, exit->visit}, exit->area, {}, protected_until_release});
+        result.push_back({{Protection::RequiredExit, exit->visit}, exit->area, {}, protected_until_release,
+                          false, exit->minimum_gap_m});
     }
     return result;
 }
@@ -113,7 +115,7 @@ void find_events(const Use& a, const Use& b, ConflictLink& link) {
             }
         }
     }
-    if (shared || !a.area.overlaps(b.area)) return;
+    if (shared || !a.area.overlaps(b.area, std::max(a.minimum_gap_m, b.minimum_gap_m))) return;
     const bool exit = a.point.protection == Protection::RequiredExit || b.point.protection == Protection::RequiredExit;
     event->kind = exit ? ConflictKind::RequiredExit : ConflictKind::Geometry;
     event->resource.reset();

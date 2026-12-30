@@ -209,9 +209,9 @@ TEST_CASE("An unrelated robot can extend during an unresolved exchange", "[deadl
     CHECK(plan.reservations.robots.at("R3").route->base_end == 0);
 }
 
-TEST_CASE("A blocked chain with unknown braking data requests verification before yielding", "[deadlock]") {
+TEST_CASE("A blocked chain with unknown surroundings requests verification before yielding", "[deadlock]") {
     auto fleet = exchange(with_pocket());
-    fleet.execution().braking.reset();
+    fleet.execution().surroundings.reset();
     const auto plan = coordinate(fleet).value();
     REQUIRE(plan.waiting.cycles.size() == 1);
     CHECK(plan.waiting.cycles[0].action == CycleAction::InsufficientData);

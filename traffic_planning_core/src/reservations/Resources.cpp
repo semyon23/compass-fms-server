@@ -34,19 +34,40 @@ Resources::Resources(const TransportNetwork& graph, const PlanningSnapshot& snap
     }
 }
 
-ReservationSpace Resources::space(std::size_t visit, const OccupiedArea& area) const {
-    ReservationSpace result{visit, area};
-    refresh_zones(result);
-    return result;
-}
-
-void Resources::refresh_zones(ReservationSpace& space) const {
+void Resources::refresh(ReservationSpace& space) const {
+    // Старые права сохраняем, а минимальный зазор проверяем с настройками текущего снимка.
+    space.minimum_gap_m = snapshot_.minimum_robot_gap_m;
+    for (const auto& resource : space.resources) {
+        if (const auto* use = std::get_if<SectionUse>(&resource)) {
+            space.minimum_gap_m = std::max(space.minimum_gap_m, graph_.sections.at(use->index).minimum_gap_m);
+        } else if (const auto* node = std::get_if<NodeUse>(&resource)) {
+            space.minimum_gap_m = std::max(space.minimum_gap_m, graph_.nodes.at(node->id).minimum_gap_m);
+        }
+    }
     std::erase_if(space.resources, [](const auto& use) { return std::holds_alternative<ConflictZoneUse>(use); });
     const auto previous = space.resources.size();
     for (const auto& [id, polygon] : snapshot_.conflict_zones) {
         if (space.area.touches(polygon)) space.resources.emplace_back(ConflictZoneUse{id});
     }
     std::ranges::rotate(space.resources, space.resources.begin() + previous);
+}
+
+void Resources::protect_overhangs(ReservationTable& table) const {
+    // После смены заказа хвост или палета могут оставаться на участке, которого уже нет в пути.
+    // Сохраняем его зазор в общей таблице до поиска маршрутов и проверки новых прав.
+    for (const auto& section : graph_.sections) {
+        if (section.minimum_gap_m <= snapshot_.minimum_robot_gap_m) continue;
+        for (auto& [id, records] : table.robots) {
+            if (!records.occupancy) continue;
+            auto& actual = records.occupancy->space;
+            if (actual.minimum_gap_m >= section.minimum_gap_m) continue;
+            const auto touches = [&](const SectionLane& link) {
+                const auto& lane = graph_.lanes[link.lane];
+                return touches_path(graph_, actual.area, graph_.edges.at(lane.edges.front()).edge);
+            };
+            if (std::ranges::any_of(section.lanes, touches)) actual.minimum_gap_m = section.minimum_gap_m;
+        }
+    }
 }
 
 SectionUse Resources::section(const NetworkEdge& edge) const {
@@ -68,14 +89,16 @@ void Resources::add_node(ReservationSpace& space, const ExecutionState& executio
 }
 
 ReservationSpace Resources::node(const ExecutionState& execution, std::size_t visit, const OccupiedArea& area) const {
-    auto result = space(visit, area);
+    ReservationSpace result{visit, area};
     add_node(result, execution, visit);
+    refresh(result);
     return result;
 }
 
 ReservationSpace Resources::node(const std::string& id, std::size_t visit, const OccupiedArea& area) const {
-    auto result = space(visit, area);
+    ReservationSpace result{visit, area};
     result.resources.emplace_back(NodeUse{id});
+    refresh(result);
     return result;
 }
 
@@ -84,14 +107,15 @@ ReservationSpace Resources::lane(const ExecutionState& execution, std::size_t ed
 }
 
 ReservationSpace Resources::lane(const NetworkEdge& edge, std::size_t visit, const OccupiedArea& area) const {
-    auto result = space(visit, area);
+    ReservationSpace result{visit, area};
     add_lane(result, edge);
+    refresh(result);
     return result;
 }
 
 ReservationSpace Resources::current(const ExecutionState& execution, const MotionObservation& sample,
                                     const OccupiedArea& area) const {
-    auto result = space(sample.visit, area);
+    ReservationSpace result{sample.visit, area};
     if (sample.edge_id) add_lane(result, graph_.edges.at(*sample.edge_id));
     // После прохода опорной точки ресурс остаётся занят до полного выхода хвоста.
     // Проверяем отдельные звенья, не замыкая ломаную хордой.
@@ -105,13 +129,15 @@ ReservationSpace Resources::current(const ExecutionState& execution, const Motio
         if (!touches_path(graph_, area, edge.edge)) break;
         add_lane(result, edge);
     }
+    refresh(result);
     return result;
 }
 
 ReservationSpace Resources::stationary(const RobotState& robot, const OccupiedArea& area) const {
-    auto result = space(0, area);
+    ReservationSpace result{0, area};
     result.resources.emplace_back(NodeUse{robot.node_id});
     if (robot.stationary->station_id) result.resources.emplace_back(StationUse{*robot.stationary->station_id});
+    refresh(result);
     return result;
 }
 

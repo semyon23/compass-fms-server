@@ -127,7 +127,8 @@ TEST_CASE("Stopping at the branch limit still checks the partial chain", "[pbs][
 
 TEST_CASE("A chain cannot use an unconfirmed departure to extend another base", "[pbs][departures][admission]") {
     auto fleet = departure_chain();
-    SECTION("only the front robot receives the full path") {
+    SECTION("only the front robot receives the full path even without a braking profile") {
+        fleet.snapshot.movements[2].timing->idle_braking.reset();
         const auto result = select_base(fleet);
         REQUIRE(result.plans.size() == 5);
         for (const auto& plan : result.plans) {
@@ -135,11 +136,16 @@ TEST_CASE("A chain cannot use an unconfirmed departure to extend another base", 
             CHECK(plan.base_end == (plan.robot_id == "R5" ? 4 : 2));
         }
     }
-    SECTION("no braking data for the middle robot") {
-        fleet.snapshot.movements[2].timing->idle_braking.reset();
+    SECTION("R3 cannot stop before R4 clears its starting point") {
+        auto& context = *fleet.snapshot.movements[2].timing->idle_surroundings;
+        context.no_stop_areas.push_back(rectangle(16., -1., 20., 1.));
         const auto result = select_base(fleet);
         REQUIRE(result.proposals.size() == 1);
-        CHECK(result.proposals.front().routes.size() == 2);
+        const auto& routes = result.proposals.front().routes;
+        REQUIRE(routes.size() == 3);
+        CHECK(routes.contains("R3"));
+        CHECK(routes.contains("R4"));
+        CHECK(routes.contains("R5"));
         REQUIRE(result.plans.size() == 5);
         for (const auto& plan : result.plans) {
             if (plan.robot_id == "R4" || plan.robot_id == "R5") CHECK(plan.decision == Decision::Start);

@@ -61,6 +61,7 @@ public:
     [[nodiscard]] const std::vector<Polygon>& physical() const { return physical_; }
     [[nodiscard]] double radius_m() const { return radius_; }
     [[nodiscard]] double padding_m() const { return padding_; }
+    [[nodiscard]] double clearance_m() const { return clearance_; }
     [[nodiscard]] double deviation_m() const { return deviation_; }
     [[nodiscard]] bool can_rotate_in_place() const { return can_rotate_; }
     [[nodiscard]] std::optional<double> height_m() const { return height_; }
@@ -70,6 +71,7 @@ private:
     std::vector<Polygon> physical_;
     double radius_{};
     double padding_{};
+    double clearance_{};
     double deviation_{};
     bool can_rotate_{};
     std::optional<double> height_{};
@@ -84,7 +86,8 @@ struct Projection {
 class OccupiedArea {
 public:
     [[nodiscard]] bool empty() const { return parts_.empty(); }
-    [[nodiscard]] bool overlaps(const OccupiedArea& other) const;
+    [[nodiscard]] double additional_gap_m(const OccupiedArea& other, double minimum_m) const;
+    [[nodiscard]] bool overlaps(const OccupiedArea& other, double minimum_gap_m = 0.) const;
     [[nodiscard]] bool touches(const Polygon& boundary) const;
     [[nodiscard]] Projection project(double axis_rad) const;
     [[nodiscard]] bool bounds_inside_square(Point center, double half_size_m) const;
@@ -102,6 +105,7 @@ private:
         bool operator==(const Part&) const = default;
     };
     std::vector<Part> parts_;
+    double clearance_{}; // Гарантированный зазор, уже включённый в каждую часть контура.
     friend std::expected<OccupiedArea, GeometryError> sweep(const Footprint&, Motion);
 };
 

@@ -1,5 +1,7 @@
 #include "reservations/Resources.hpp"
 
+#include <algorithm>
+
 namespace traffic_planning_core {
 namespace reservations {
 
@@ -13,14 +15,24 @@ Relation relation(const ResourceUse& a, const ResourceUse& b) {
     return a == b ? Relation::Shared : Relation::Separate;
 }
 
-bool intersects(const ReservationSpace& a, const ReservationSpace& b) {
+static bool shared_resource(const ReservationSpace& a, const ReservationSpace& b) {
     for (const auto& first : a.resources) {
         for (const auto& second : b.resources) {
             const auto match = relation(first, second);
             if (match != Relation::Separate && match != Relation::Following) return true;
         }
     }
-    return a.area.overlaps(b.area);
+    return false;
+}
+
+bool intersects(const ReservationSpace& a, const ReservationSpace& b) {
+    return shared_resource(a, b) || a.area.overlaps(b.area, std::max(a.minimum_gap_m, b.minimum_gap_m));
+}
+
+// Только для уже обнаруженного конфликта. Не подменяем занятость нехваткой зазора.
+bool spacing_only(const ReservationSpace& a, const ReservationSpace& b) {
+    if (a.minimum_gap_m == 0 && b.minimum_gap_m == 0) return false;
+    return !shared_resource(a, b) && !a.area.overlaps(b.area);
 }
 
 } // namespace reservations
@@ -42,12 +54,14 @@ std::optional<ReservationConflict> ReservationTable::blocker(const std::string& 
         if (records.unbounded) return ReservationConflict{owner, 0, space.visit, Protection::Unknown};
         if (owner == robot_id) continue;
         if (records.occupancy && intersects(space, records.occupancy->space)) {
-            return ReservationConflict{owner, records.occupancy->space.visit, space.visit, Protection::Occupied};
+            return ReservationConflict{owner, records.occupancy->space.visit, space.visit, Protection::Occupied,
+                                       reservations::spacing_only(space, records.occupancy->space)};
         }
         for (const auto& claim : records.committed) {
             if (intersects(space, claim.space)) {
                 const auto reason = claim.pending_command ? Protection::Pending : Protection::Committed;
-                return ReservationConflict{owner, claim.space.visit, space.visit, reason};
+                return ReservationConflict{owner, claim.space.visit, space.visit, reason,
+                                           reservations::spacing_only(space, claim.space)};
             }
         }
     }
@@ -65,7 +79,8 @@ std::vector<ReservationConflict> ReservationTable::forecasts(const std::string& 
         for (const auto& plan : records.planned) {
             if (plan.interval && !window.overlaps(*plan.interval)) continue;
             if (intersects(space, plan.space)) {
-                conflicts.push_back({owner, plan.space.visit, space.visit, Protection::Forecast});
+                conflicts.push_back({owner, plan.space.visit, space.visit, Protection::Forecast,
+                                     reservations::spacing_only(space, plan.space)});
             }
         }
     }
@@ -79,7 +94,8 @@ std::optional<reservations::BatchConflict> reservations::first_conflict(
         if (auto conflict = live.blocker(request.robot_id, request.space)) return BatchConflict{i, *conflict};
         for (const auto& earlier : requests.first(i)) {
             if (earlier.robot_id != request.robot_id && intersects(earlier.space, request.space)) {
-                return BatchConflict{i, {earlier.robot_id, earlier.space.visit, request.space.visit, Protection::Requested}};
+                return BatchConflict{i, {earlier.robot_id, earlier.space.visit, request.space.visit, Protection::Requested,
+                                         spacing_only(earlier.space, request.space)}};
             }
         }
     }

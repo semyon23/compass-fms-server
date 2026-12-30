@@ -64,11 +64,12 @@ void order_vehicles(Traffic& traffic, std::size_t index) {
         const auto wrap = i == ordered.size() ? *loop : 0.;
         const auto gap = wrap + section.positions.at(leader).minimum - section.positions.at(follower).maximum;
         FollowingGap pair{leader, follower, gap};
-        const auto robot = traffic.robots.find(follower);
-        if (robot != traffic.robots.end() && robot->second.report.stopping_distance_m &&
-            traffic.live.robots.at(leader).occupancy->confirmed) {
-            const auto extra = traffic.additional_gap(traffic.definition(index).minimum_gap_m, leader, follower);
-            pair.required_m = *robot->second.report.stopping_distance_m + extra;
+        const auto& first = *traffic.live.robots.at(leader).occupancy;
+        const auto& second = *traffic.live.robots.at(follower).occupancy;
+        if (first.confirmed && second.confirmed) {
+            const auto minimum = std::max({traffic.definition(index).minimum_gap_m,
+                                           first.space.minimum_gap_m, second.space.minimum_gap_m});
+            pair.required_m = first.space.area.additional_gap_m(second.space.area, minimum);
         }
         report.gaps.push_back(std::move(pair));
     }

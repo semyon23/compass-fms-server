@@ -67,6 +67,7 @@ std::expected<Footprint, GeometryError> make_footprint(const GeometryProfile& pr
     const auto& margins = profile.margins;
     // Максимальное смещение точки при ошибке курса равно длине хорды.
     const double angular = shape.radius_ * (2 * std::sin(margins.heading_rad / 2));
+    shape.clearance_ = margins.clearance_m;
     shape.padding_ = margins.position_m + margins.deviation_m + margins.clearance_m + angular;
     if (!std::isfinite(shape.radius_ + shape.padding_)) return std::unexpected(GeometryError::InvalidProfile);
     return shape;

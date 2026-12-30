@@ -4,6 +4,7 @@
 #include "geometry/Polygon.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 namespace traffic_planning_core::reservations {
@@ -203,9 +204,9 @@ std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& re
         records.unbounded = previous.unbounded;
         if (records.occupancy) {
             records.occupancy->confirmed = false;
-            resources.refresh_zones(records.occupancy->space);
+            resources.refresh(records.occupancy->space);
         }
-        for (auto& claim : records.committed) resources.refresh_zones(claim.space);
+        for (auto& claim : records.committed) resources.refresh(claim.space);
     }
     std::set<std::string> active;
     for (std::size_t i = 0; i < estimates.size(); ++i) {
@@ -227,10 +228,12 @@ std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& re
         if (!result) return std::unexpected(result.error());
     }
     for (const auto& exit : snapshot.required_exits) {
-        if (exit.area.empty() || !table.robots.contains(exit.robot_id)) {
+        if (exit.area.empty() || !std::isfinite(exit.minimum_gap_m) || exit.minimum_gap_m < 0 ||
+            !table.robots.contains(exit.robot_id)) {
             return std::unexpected(PlanningError::InvalidReservation);
         }
     }
+    resources.protect_overhangs(table);
     return table;
 }
 
@@ -241,21 +244,25 @@ std::optional<RequiredExit> return_after(const PlanningRequest& request, const E
 
     // Учитываем только известный возврат до первой разрешённой остановки за тупиком.
     OccupiedArea passage;
+    double minimum_gap = 0.;
     for (auto edge = end; edge < path.edges.size(); ++edge) {
         const auto& leg = geometry.legs.at(edge - start);
         if (!leg.swept || !leg.at_end) break;
         passage.append(*leg.swept);
         passage.append(*leg.at_end);
-        const auto& target = graph.edges.at(path.edges[edge]).edge.to;
+        const auto& link = graph.edges.at(path.edges[edge]);
+        const auto& target = link.edge.to;
+        minimum_gap = std::max(minimum_gap, graph.nodes.at(target).minimum_gap_m);
         if (!path.surroundings) continue;
         const auto reason = motion::holding_position(graph, target, *leg.at_end, *path.surroundings,
-                                                    {path.id.robot_id, request.snapshot.required_exits});
+                                                    {path.id.robot_id, request.snapshot.required_exits,
+                                                     request.snapshot.minimum_robot_gap_m});
         if (reason != StopReason::Candidate) continue;
         const auto& zones = request.snapshot.conflict_zones;
         if (std::ranges::none_of(zones, [&](const auto& zone) { return leg.at_end->touches(zone.second); })) break;
     }
     if (passage.empty()) return {};
-    return RequiredExit{path.id.robot_id, end + 1, std::move(passage)};
+    return RequiredExit{path.id.robot_id, end + 1, std::move(passage), minimum_gap};
 }
 
 std::optional<ReservationConflict> first_blocker(const ReservationTable& table, const std::string& robot_id) {

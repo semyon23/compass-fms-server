@@ -41,6 +41,7 @@ struct ReservationSpace {
     std::size_t visit{}; // Для проезда — индекс посещения в конце ребра.
     OccupiedArea area;
     std::vector<ResourceUse> resources{};
+    double minimum_gap_m{}; // Большее из минимума снимка и требований задействованных участков.
     bool operator==(const ReservationSpace&) const = default;
 };
 
@@ -109,6 +110,7 @@ struct ReservationConflict {
     std::size_t owner_visit{};
     std::size_t requested_visit{};
     Protection protection{};
+    bool spacing_only{}; // Контуры и ресурсы свободны, но не выдержан зазор.
     bool operator==(const ReservationConflict&) const = default;
 };
 

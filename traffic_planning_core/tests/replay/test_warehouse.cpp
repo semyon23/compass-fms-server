@@ -95,6 +95,21 @@ TEST_CASE("A stale robot is not erased to allow a fresh robot to enter the corri
     }
 }
 
+TEST_CASE("A 502 rejects the recorded observation just past its configured age limit", "[replay][gap]") {
+    const auto env = prepare_warehouse();
+    const auto& cut = frame("A-502");
+    // This historical State is 12,002 ms old. These limits test the boundary, not a deployment setting.
+    const auto expired = calculate(env, restore(cut, 12001ms)).value();
+    const auto& held = decision(expired, "amr-06");
+    CHECK(held.decision == Decision::InsufficientData);
+    CHECK(held.required.empty());
+    CHECK(held.base_end == held.previous_end);
+    const auto accepted = calculate(env, restore(cut, 12002ms)).value();
+    const auto& granted = decision(accepted, "amr-06");
+    CHECK(granted.decision == Decision::Extend);
+    CHECK(granted.base_end > granted.previous_end);
+}
+
 TEST_CASE("A 503 does not borrow a later MQTT observation to fill an inconsistent position", "[replay]") {
     const auto snapshot = restore(frame("A-503"), 15s);
     REQUIRE_FALSE(snapshot.executions.at(0).observation);
@@ -183,7 +198,7 @@ TEST_CASE("A 194 needs an executable exit to rely on the leading robot", "[wareh
     const auto env = prepare_warehouse();
     auto snapshot = simultaneous_start(env);
     SECTION("no departure request") { snapshot.movements.pop_back(); }
-    SECTION("no braking data for the first grant") { snapshot.movements.back().timing->idle_braking.reset(); }
+    SECTION("unknown surroundings for the first grant") { snapshot.movements.back().timing->idle_surroundings.reset(); }
     SECTION("the leader cannot clear the shared area in time") { snapshot.robots.back().max_speed_mps = 0.06; }
     const auto result = calculate(env, snapshot).value();
     const auto& follower = decision(result, "R6");

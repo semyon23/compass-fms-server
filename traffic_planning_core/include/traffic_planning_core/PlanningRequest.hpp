@@ -15,7 +15,7 @@ namespace traffic_planning_core {
 struct RoutingWindow {
     Milliseconds latest_arrival{}; // Включительно, по монотонной шкале снимка.
     std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
-    std::optional<BrakingProfile> idle_braking{}; // Для первого допуска со стоянки.
+    std::optional<BrakingProfile> idle_braking{}; // Только для расчёта срока продления после старта.
     double idle_position_tolerance_m{}; // Допуск будущего исполнения при старте со стоянки.
 };
 
@@ -49,6 +49,7 @@ struct PlanningSnapshot {
     std::vector<ExecutionId> retired{}; // Control подтвердил прекращение всех прав этого исполнения.
     std::vector<RequiredExit> required_exits{}; // Известные манёвры выезда в этом снимке.
     std::map<std::string, Reconciliation, std::less<>> recovery{}; // Изменения статуса сверки журнала Control.
+    double minimum_robot_gap_m{}; // Общий минимум FMS между габаритами с грузом.
 };
 
 struct GroupSearchOptions {

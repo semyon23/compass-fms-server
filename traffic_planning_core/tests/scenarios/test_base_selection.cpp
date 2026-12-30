@@ -209,7 +209,6 @@ TEST_CASE("The next review uses the selected stop and the age of the same observ
 
 TEST_CASE("An unsafe issued stop is a distinct Control incident", "[admission]") {
     MotionFixture fleet;
-    SECTION("unsafe braking") { fleet.on_edge(0, {4.9, 0}); }
     SECTION("conflict zone") { fleet.snapshot.conflict_zones["gate"] = rectangle(4, -1, 6, 1); }
     SECTION("blocked prefix") { fleet.context().first_blocked_edge = 0; }
     SECTION("obstructed return") { fleet.context().required_exits.push_back(location(5).area); }
@@ -224,8 +223,6 @@ TEST_CASE("An unsafe issued stop is a distinct Control incident", "[admission]")
 
 TEST_CASE("Uncertain motion never supplies an extension", "[admission]") {
     MotionFixture fleet;
-    SECTION("no speed") { fleet.sample().speed_mps.reset(); }
-    SECTION("no braking") { fleet.execution().braking.reset(); }
     SECTION("no surroundings") { fleet.execution().surroundings.reset(); }
     SECTION("no observation") { fleet.execution().observation.reset(); }
     SECTION("no localization") { fleet.sample().localized = false; }

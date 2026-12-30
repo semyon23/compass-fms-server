@@ -80,7 +80,8 @@ Availability Calendar::availability(const ReservationSpace& space) const {
         const auto leaving = departure(id, robot);
         if (robot.occupancy && intersects(space, robot.occupancy->space)) {
             blocked.push_back({now_, leaving ? leaving : observed_exit(robot)});
-            result.dependencies.push_back({id, robot.occupancy->space.visit, space.visit, Protection::Occupied});
+            result.dependencies.push_back({id, robot.occupancy->space.visit, space.visit, Protection::Occupied,
+                                           spacing_only(space, robot.occupancy->space)});
         }
         for (std::size_t i = 0; i < robot.committed.size(); ++i) {
             const auto& claim = robot.committed[i];
@@ -89,7 +90,7 @@ Availability Calendar::availability(const ReservationSpace& space) const {
                 ? leaving : predicted_exit(robot, i);
             blocked.push_back({now_, exit});
             const auto kind = claim.pending_command ? Protection::Pending : Protection::Committed;
-            result.dependencies.push_back({id, claim.space.visit, space.visit, kind});
+            result.dependencies.push_back({id, claim.space.visit, space.visit, kind, spacing_only(space, claim.space)});
         }
         for (const auto& plan : robot.planned) {
             if (leaving && departure_node(plan.space, robot)) continue;

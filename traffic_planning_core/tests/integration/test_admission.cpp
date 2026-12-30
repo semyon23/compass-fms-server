@@ -38,7 +38,7 @@ TEST_CASE("Base selection is explicit and never installs a proposed extension", 
     CHECK(select_base(fleet).plans == result.plans);
 }
 
-TEST_CASE("Starting a parked robot needs an assigned target and a braking profile", "[admission]") {
+TEST_CASE("Starting a parked robot needs an assigned target and confirmed surroundings", "[admission]") {
     SippFixture fleet;
     start_from_rest(fleet, "D");
     SECTION("ready") {
@@ -58,8 +58,8 @@ TEST_CASE("Starting a parked robot needs an assigned target and a braking profil
     }
     SECTION("missing braking") {
         fleet.snapshot.movements.front().timing->idle_braking.reset();
-        CHECK(choice(fleet).decision == Decision::InsufficientData);
-        CHECK(choice(fleet).required.empty());
+        CHECK(choice(fleet).decision == Decision::Start);
+        CHECK(choice(fleet).base_end == 3);
     }
     SECTION("passive robot") {
         fleet.snapshot.movements.clear();

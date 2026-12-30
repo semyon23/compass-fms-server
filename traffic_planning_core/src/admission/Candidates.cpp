@@ -21,7 +21,7 @@ const WaitCycle* cycle_for(const WaitReport& waiting, const std::string& id) {
     return it == waiting.cycles.end() ? nullptr : &*it;
 }
 
-// Временное исполнение нужно только для общей проверки геометрии и торможения.
+// Временное исполнение нужно только для общей проверки пути и условий выдачи.
 // Оно не попадает в состояние, выдачу или идентификаторы исполнения Control.
 ExecutionState departure(const PlanningSnapshot& snapshot, const MovementRequest& job,
                          const RobotState& robot, const StationaryObservation& parked) {
@@ -88,7 +88,7 @@ void propose(Candidates& batch, const MovementRequest& job, const GroupProposal&
         plan.origin = robot.node_id;
         const auto& occupancy = live.robots.at(id).occupancy;
         if (after.empty()) return;
-        if (!job.timing->idle_braking || !occupancy || !occupancy->confirmed || !occupancy->stationary) {
+        if (!occupancy || !occupancy->confirmed || !occupancy->stationary) {
             plan.problem = PlanningError::InsufficientData;
             plan.reason = FlowReason::InsufficientData;
             return;

@@ -42,35 +42,31 @@ TEST_CASE("A clear route has one candidate per legal stop beyond the issued pref
     CHECK(fleet.plan()->plans.empty());
 }
 
-TEST_CASE("Braking accounts for age reaction acceleration deceleration and reserve", "[motion][stop]") {
+TEST_CASE("Only the review time depends on the legacy braking profile", "[motion][stop]") {
     MotionFixture fleet;
     fleet.on_edge(0, {2, 0});
     fleet.sample().observed_at = 3900ms;
     CHECK(fleet.assess().review_at == 4400ms);
     fleet.execution().max_observation_age = 5s;
     const auto report = fleet.assess();
-    REQUIRE(report.stopping_distance_m);
-    CHECK(*report.stopping_distance_m == Catch::Approx(0.9));
+    CHECK(report.furthest_stop == 3);
     REQUIRE(report.review_at);
     CHECK(*report.review_at <= 5800ms);
     CHECK(*report.review_at >= 5799ms);
     fleet.execution().braking->possible_acceleration_mps2 = 1;
-    CHECK(*fleet.assess().stopping_distance_m == Catch::Approx(1.29));
+    CHECK(fleet.assess().visits == report.visits);
     CHECK(fleet.assess().review_at < report.review_at);
     fleet.on_edge(0, {4, 0});
     const auto late = fleet.assess();
-    CHECK(late.visits.front().stop == StopReason::InsufficientDistance);
-    CHECK(late.base_needs_review);
+    CHECK_FALSE(late.base_needs_review);
     CHECK(late.review_at == fleet.snapshot.now);
-    CHECK_FALSE(late.furthest_stop);
+    CHECK(late.furthest_stop == 3);
     CHECK(fleet.execution().base_end == 1);
 }
 
-TEST_CASE("Unknown speed braking or surroundings cannot prove a future stop", "[motion][stop]") {
+TEST_CASE("Unknown surroundings cannot prove a future stop", "[motion][stop]") {
     MotionFixture fleet;
-    SECTION("unknown speed") { fleet.sample().speed_mps.reset(); }
-    SECTION("missing braking") { fleet.execution().braking.reset(); }
-    SECTION("missing surroundings") { fleet.execution().surroundings.reset(); }
+    fleet.execution().surroundings.reset();
     const auto report = fleet.assess();
     CHECK_FALSE(report.furthest_stop);
     CHECK(report.travel_time == 15s);
@@ -89,12 +85,15 @@ TEST_CASE("A route without geometry only provides a time estimate", "[motion][st
     CHECK(report.base_needs_review);
 }
 
-TEST_CASE("A stationary robot can hold its confirmed position without claiming an extension", "[motion][stop]") {
+TEST_CASE("A confirmed position can be assessed without speed or braking data", "[motion][stop]") {
     MotionFixture fleet(timed_path(), 0);
     fleet.execution().braking.reset();
-    CHECK(fleet.assess().furthest_stop == 0);
+    CHECK(fleet.assess().furthest_stop == 3);
     fleet.sample().speed_mps.reset();
-    CHECK_FALSE(fleet.assess().furthest_stop);
+    CHECK(fleet.assess().furthest_stop == 3);
+    CHECK(fleet.plan()->plans.empty());
+    fleet.execution().base_end = 1;
+    CHECK(fleet.assess().review_at == fleet.sample().observed_at + fleet.execution().max_observation_age);
 }
 
 TEST_CASE("A stop prohibition does not close a through path", "[motion][stop]") {

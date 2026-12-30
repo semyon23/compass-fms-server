@@ -64,6 +64,7 @@ struct RequiredExit {
     std::string robot_id;
     std::size_t visit{};
     OccupiedArea area;
+    double minimum_gap_m{}; // Требование участка на пути выезда.
     bool operator==(const RequiredExit&) const = default;
 };
 
@@ -105,7 +106,7 @@ enum class MotionIssue {
 };
 
 enum class StopReason {
-    Candidate, AlreadyIssued, Transit, StopForbidden, InsufficientData, InsufficientDistance,
+    Candidate, AlreadyIssued, Transit, StopForbidden, InsufficientData,
     ConflictArea, RequiredExit, BlockedPath, Operation, PendingCommand, Interrupted, Junction
 };
 
@@ -128,7 +129,6 @@ struct MotionAssessment {
     std::optional<Milliseconds> travel_time{}; // Только движение.
     std::optional<Milliseconds> arrival_at{};
     std::optional<Milliseconds> completion_at{}; // Включает операции в конечном узле.
-    std::optional<double> stopping_distance_m{};
     std::optional<Milliseconds> review_at{};
     std::vector<VisitForecast> visits{};
     std::optional<std::size_t> furthest_stop{}; // Кандидат, не команда и не резерв.

@@ -34,6 +34,7 @@ struct NetworkNode {
     std::size_t component{}; // Слабая связность по открытым направлениям.
     std::vector<std::size_t> incoming_transitions{};
     std::vector<std::size_t> outgoing_transitions{};
+    double minimum_gap_m{}; // На границе участков сохраняем более строгое требование.
     bool junction{}; // Узел слияния или пересечения разрешённых манёвров.
     std::vector<std::size_t> crossing_paths{}; // Потенциальные помехи для остановки.
     std::set<std::size_t> approach_sections{}; // Свои участки перед узлом и после него.

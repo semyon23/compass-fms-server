@@ -13,7 +13,9 @@ void blockers(const PlanningResult& result, const Passage& passage, const Reserv
     for (const auto& [id, records] : result.reservations.robots) {
         if (id == passage.robot_id || causes.contains(id)) continue;
         if (records.occupancy && reservations::intersects(space, records.occupancy->space)) {
-            causes.emplace(id, WaitDependency{passage, id, records.occupancy->space.visit, WaitReason::Occupied, space});
+            const auto reason = reservations::spacing_only(space, records.occupancy->space)
+                ? WaitReason::Spacing : WaitReason::Occupied;
+            causes.emplace(id, WaitDependency{passage, id, records.occupancy->space.visit, reason, space});
             continue;
         }
         for (const auto& claim : records.committed) {
@@ -71,7 +73,7 @@ Causes first_obstacle(const PlanningRequest& request, const PlanningResult& resu
             section_limits(result, passage, space, causes);
         } else if (!limit.through || space.visit > *limit.through) {
             for (const auto& exit : request.snapshot.required_exits) {
-                if (exit.robot_id == id || !space.area.overlaps(exit.area)) continue;
+                if (exit.robot_id == id || !space.area.overlaps(exit.area, std::max(space.minimum_gap_m, exit.minimum_gap_m))) continue;
                 causes.try_emplace(exit.robot_id, WaitDependency{passage, exit.robot_id, exit.visit,
                                                                 WaitReason::RequiredExit, space});
             }
@@ -105,7 +107,7 @@ std::vector<ClearPath> clearance_requests(const PlanningRequest& request, const 
     std::vector<ClearPath> requests;
     const auto& movements = request.snapshot.movements;
     for (const auto& wait : result.waiting.dependencies) {
-        if (wait.reason != WaitReason::Occupied) continue;
+        if (wait.reason != WaitReason::Occupied && wait.reason != WaitReason::Spacing) continue;
         const auto& owner = result.reservations.robots.at(wait.owner);
         if (owner.unbounded || !owner.occupancy || !owner.occupancy->confirmed || !owner.occupancy->stationary) continue;
         const auto goal = std::ranges::find(movements, wait.owner, &MovementRequest::robot_id);

@@ -80,12 +80,16 @@ RobotPlan propose(const Review& review, const reservations::Resources& resources
     return plan;
 }
 
+bool obstructs(const RequiredExit& exit, const ReservationSpace& space) {
+    return exit.area.overlaps(space.area, std::max(exit.minimum_gap_m, space.minimum_gap_m));
+}
+
 std::optional<std::string> obstructed_return(const RequiredExit& exit, const ReservationTable& live) {
     for (const auto& [id, records] : live.robots) {
         if (id == exit.robot_id) continue;
-        if (records.occupancy && exit.area.overlaps(records.occupancy->space.area)) return id;
+        if (records.occupancy && obstructs(exit, records.occupancy->space)) return id;
         for (const auto& right : records.committed) {
-            if (exit.area.overlaps(right.space.area)) return id;
+            if (obstructs(exit, right.space)) return id;
         }
     }
     return {};
@@ -101,7 +105,7 @@ bool keep_exits(const ReservationTable& live, const std::map<std::string, RobotP
         }
         for (const auto& [id, other] : plans) {
             if (id == owner || other.required.empty()) continue;
-            if (plan.return_exit->area.overlaps(other.required.back().area)) {
+            if (obstructs(*plan.return_exit, other.required.back())) {
                 batch.limit(id, other.base_end - 1, FlowReason::RequiredExit, owner);
                 return false;
             }
@@ -137,7 +141,8 @@ bool verify(const Review& review, Candidates& batch) {
     // Проверяем объединение новых прав поверх исходных. Любое подмножество только убирает требования.
     if (const auto blocked = reservations::first_conflict(review.live, rights)) {
         const auto& item = rights[blocked->index];
-        batch.limit(item.robot_id, item.space.visit - 1, FlowReason::Occupied, blocked->conflict.owner);
+        const auto reason = blocked->conflict.spacing_only ? FlowReason::Spacing : FlowReason::Occupied;
+        batch.limit(item.robot_id, item.space.visit - 1, reason, blocked->conflict.owner);
         return false;
     }
     batch.plans = std::move(plans);
