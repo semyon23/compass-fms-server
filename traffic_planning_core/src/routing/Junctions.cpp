@@ -49,7 +49,6 @@ void add_passages(const SearchSpace& space, std::span<CrossingPath> paths) {
 
 struct Approach {
     std::set<double> directions;
-    std::set<std::size_t> sections;
     bool incoming{};
     bool outgoing{};
 };
@@ -71,7 +70,7 @@ struct Bounds {
 
 using Approaches = std::map<std::string, Approach>;
 
-std::vector<Bounds> catalogue(const TransportNetwork& graph, Approaches& approaches) {
+std::vector<Bounds> catalogue(TransportNetwork& graph, Approaches& approaches) {
     std::vector<std::size_t> section(graph.lanes.size());
     for (std::size_t i = 0; i < graph.sections.size(); ++i) {
         for (const auto& use : graph.sections[i].lanes) section[use.lane] = i;
@@ -88,8 +87,9 @@ std::vector<Bounds> catalogue(const TransportNetwork& graph, Approaches& approac
         from.outgoing = to.incoming = true;
         from.directions.insert(arm_direction(graph, first.edge, link.from));
         to.directions.insert(arm_direction(graph, last.edge, link.to));
-        from.sections.insert(section[first.lane]);
-        to.sections.insert(section[last.lane]);
+        graph.nodes.at(link.from).approach_sections.insert(section[first.lane]);
+        graph.nodes.at(link.to).approach_sections.insert(section[last.lane]);
+        graph.crossing_paths[i].section = section[first.lane];
         bounds.push_back({i, area.project(0.), area.project(std::numbers::pi / 2), section[first.lane]});
     }
     std::ranges::sort(bounds, {}, [](const auto& b) { return b.x.minimum; });
@@ -137,17 +137,11 @@ void find_conflicts(TransportNetwork& graph, const std::vector<Bounds>& bounds) 
     }
 }
 
-bool crosses_approach(const NetworkNode& node, const CrossingPath& path) {
-    return std::ranges::any_of(path.conflicts, [&](auto other) {
-        return std::ranges::find(node.incoming_transitions, other) != node.incoming_transitions.end() ||
-               std::ranges::find(node.outgoing_transitions, other) != node.outgoing_transitions.end();
-    });
-}
-
 void index_stops(TransportNetwork& graph, const Approaches& approaches,
                  const std::vector<Bounds>& bounds, double radius) {
     std::multimap<double, NetworkNode*> stops;
-    double reach = radius;
+    // Держим запас для допусков исполнения в индексе. Точное решение всегда принимает геометрия.
+    double reach = 2 * radius;
     for (const auto& [id, arm] : approaches) {
         auto& node = graph.nodes.at(id);
         if (!node.allows_stop() || node.junction) continue;
@@ -157,16 +151,14 @@ void index_stops(TransportNetwork& graph, const Approaches& approaches,
         reach = std::max(reach, radius + extra);
         stops.emplace(node.point.position.x, &node);
     }
+    graph.indexed_stop_radius_m = reach;
     for (const auto& path : bounds) {
-        const auto& link = graph.transitions[path.index];
         const auto end = stops.upper_bound(path.x.maximum + reach);
         for (auto it = stops.lower_bound(path.x.minimum - reach); it != end; ++it) {
             auto& target = *it->second;
             const auto& point = target.point;
             if (point.position.y < path.y.minimum - reach || point.position.y > path.y.maximum + reach) continue;
-            if (point.id == link.from || point.id == link.to) continue;
-            if (approaches.at(point.id).sections.contains(path.section) &&
-                !crosses_approach(target, graph.crossing_paths[path.index])) continue;
+            if (!graph.is_crossing_path(target, path.index)) continue;
             target.crossing_paths.push_back(path.index);
         }
     }
@@ -206,6 +198,7 @@ void prepare_junctions(TransportNetwork& graph, const GeometryProfiles& profiles
     for (auto& [id, node] : graph.nodes) {
         node.junction = false;
         node.crossing_paths.clear();
+        node.approach_sections.clear();
     }
     double radius = 0;
     const auto add = [&](const GeometryProfile& profile, const GeometryState& state) {

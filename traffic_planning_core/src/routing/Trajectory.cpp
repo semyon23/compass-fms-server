@@ -161,17 +161,17 @@ double entry_heading(const TransportNetwork& graph, const Edge& edge) {
     return orientation(edge, tangent(from, to));
 }
 
-std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node,
-                                                    double position_tolerance_m) {
-    auto area = occupy(*space.footprint, pose);
+std::expected<OccupiedArea, GeometryError> SearchSpace::stop_area(const Node& node, double heading_rad) const {
+    auto area = occupy(*footprint, {node.position, heading_rad});
     if (!area) return std::unexpected(area.error());
     const auto& tolerance = node.position_tolerance;
     const double node_tolerance = tolerance ? std::max(tolerance->a, tolerance->b) : 0.;
+    // Оба допуска отсчитываются от одного узла. Защищаем весь диапазон без двойного запаса.
     const double position = std::max(node_tolerance, position_tolerance_m);
     const auto angle = std::min(node.heading_tolerance.value_or(0), std::numbers::pi);
-    const auto extra = position + space.footprint->radius_m() * (2 * std::sin(angle / 2));
+    const auto extra = position + footprint->radius_m() * (2 * std::sin(angle / 2));
     if (!std::isfinite(extra)) return std::unexpected(GeometryError::InvalidPose);
-    return area->with_position_error(extra);
+    return std::move(*area).with_position_error(extra);
 }
 
 std::expected<motion::Leg, PlanningError> SearchSpace::leg(const NetworkEdge& record, Pose start,
@@ -181,7 +181,7 @@ std::expected<motion::Leg, PlanningError> SearchSpace::leg(const NetworkEdge& re
         Trajectory trajectory(*this, start);
         auto swept = trajectory.follow(record, offset);
         if (!swept) return std::unexpected(swept.error());
-        auto end = stop_area(*this, trajectory.pose(), graph.nodes.at(record.edge.to).point);
+        auto end = stop_area(graph.nodes.at(record.edge.to).point, trajectory.pose().heading_rad);
         if (!end) return std::unexpected(PlanningError::InvalidGeometry);
         result.speed_mps = zone_limit(*this, *swept);
         result.swept = std::move(*swept);
@@ -195,7 +195,7 @@ std::expected<motion::Leg, PlanningError> SearchSpace::leg(const NetworkEdge& re
 
 std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion::AssessmentInput& input,
     const motion::Progress& progress, const GeometryProfile* profile) {
-    const auto space = robot_space(input.graph, input.robot, profile);
+    const auto space = robot_space(input.graph, input.robot, profile, input.execution.position_tolerance_m);
     if (!space) return std::unexpected(space.error());
     const auto& sample = progress.sample;
     const auto& node = input.graph.nodes.at(sample.node_id).point;
@@ -203,11 +203,11 @@ std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion:
     motion::RemainingPath path;
     if (space->footprint) {
         // Без координат сохраняем весь допуск, в котором принимаем позу у этого узла.
-        const auto actual = sample.position
+        auto actual = sample.position
             ? occupy(*space->footprint, start)
-            : stop_area(*space, start, node, input.execution.position_tolerance_m);
+            : space->stop_area(node, start.heading_rad);
         if (!actual) return std::unexpected(PlanningError::InvalidGeometry);
-        path.current = *actual;
+        path.current = std::move(*actual);
     }
     for (auto i = sample.visit; i < input.execution.edges.size(); ++i) {
         const auto& record = input.graph.edges.at(input.execution.edges[i]);
@@ -238,10 +238,6 @@ std::expected<Traversal, PlanningError> SearchSpace::traverse(const std::string&
             limits.push_back(speed);
             geometry.edges.push_back(std::move(*area));
         }
-        auto end = occupy(*footprint, motion.pose());
-        if (!end) return std::unexpected(PlanningError::InvalidGeometry);
-        if (zone_limit(*this, *end) == 0) return std::unexpected(PlanningError::NoRoute);
-        geometry.at_goal = std::move(*end);
         result.heading_rad = motion.pose().heading_rad;
     }
     auto metrics = measure(edges, limits);

@@ -15,6 +15,7 @@ std::expected<RouteEstimate, PlanningError> evaluate(const TransportNetwork& gra
                                                      const RobotState& robot,
                                                      const std::string& goal,
                                                      std::optional<std::size_t> max_expansions,
-                                                     const GeometryProfile* profile);
+                                                     const GeometryProfile* profile,
+                                                     double position_tolerance_m);
 
 } // namespace traffic_planning_core::routing

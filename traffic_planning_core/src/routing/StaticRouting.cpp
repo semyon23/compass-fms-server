@@ -16,13 +16,17 @@ bool valid_speed(double speed) {
 } // namespace
 
 std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& graph,
-    const RobotState& robot, const GeometryProfile* profile) {
+    const RobotState& robot, const GeometryProfile* profile, double position_tolerance_m) {
+    if (!std::isfinite(position_tolerance_m) || position_tolerance_m < 0) {
+        return std::unexpected(PlanningError::InvalidMotionLimits);
+    }
     if (!graph.nodes.contains(robot.node_id)) return std::unexpected(PlanningError::UnknownStart);
     const auto load_limit = robot.load_speed_limit_mps.value_or(robot.max_speed_mps);
     if (!valid_speed(robot.max_speed_mps) || !valid_speed(load_limit)) {
         return std::unexpected(PlanningError::InvalidSpeedLimit);
     }
     SearchSpace space{graph, std::min(robot.max_speed_mps, load_limit), {}};
+    space.position_tolerance_m = position_tolerance_m;
     if (profile) {
         const auto& state = *robot.geometry;
         auto shape = make_footprint(*profile, state);
@@ -72,6 +76,12 @@ std::expected<RouteEstimate, PlanningError> describe(const SearchSpace& space, c
     }
     RouteEstimate result;
     result.geometry = std::move(traversal->geometry);
+    if (result.geometry) {
+        const auto& goal = edges.empty() ? start : space.graph.edges.at(edges.back()).edge.to;
+        auto area = space.stop_area(space.graph.nodes.at(goal).point, traversal->heading_rad);
+        if (!area) return std::unexpected(PlanningError::InvalidGeometry);
+        result.geometry->at_goal = std::move(*area);
+    }
     result.travel_time = duration;
     result.length_m = static_cast<double>(metrics.length_m);
     result.penalty_seconds = static_cast<double>(metrics.penalty);
@@ -120,8 +130,9 @@ std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::stri
 std::expected<RouteEstimate, PlanningError> evaluate(const TransportNetwork& graph, const RobotState& robot,
                                                      const std::string& goal,
                                                      std::optional<std::size_t> max_expansions,
-                                                     const GeometryProfile* profile) {
-    auto space = robot_space(graph, robot, profile);
+                                                     const GeometryProfile* profile,
+                                                     double position_tolerance_m) {
+    auto space = robot_space(graph, robot, profile, position_tolerance_m);
     if (!space) return std::unexpected(space.error());
     if (auto result = set_goals(*space, goal); !result) return std::unexpected(result.error());
     auto prefix = forced_exit(graph, robot);

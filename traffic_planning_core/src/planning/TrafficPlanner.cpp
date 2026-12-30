@@ -364,7 +364,13 @@ TrafficPlanner::evaluate_route(const PlanningRequest& original, const MovementRe
                                                       annotated.snapshot.required_exits, {&trial, 1});
         return route;
     }
-    return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions, input->profile);
+    const auto& paths = request.snapshot.executions;
+    const auto path = std::ranges::find_if(paths, [&](const auto& item) {
+        return item.id.robot_id == candidate.robot_id;
+    });
+    const auto tolerance = path == paths.end() ? 0. : path->position_tolerance_m;
+    return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions,
+                             input->profile, tolerance);
 }
 
 std::expected<PlanningState, PlanningError>

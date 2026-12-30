@@ -65,7 +65,32 @@ static long double distance_to_segment(Point p, Point a, Point b) {
     return std::hypot(x - t * dx, y - t * dy);
 }
 
+namespace {
+
+// Расстояние между проекциями — нижняя граница расстояния между контурами.
+struct Bounds {
+    Point low;
+    Point high;
+
+    explicit Bounds(const Polygon& contour) : low(contour.front()), high(low) {
+        for (const auto& point : contour) {
+            low.x = std::min(low.x, point.x);
+            low.y = std::min(low.y, point.y);
+            high.x = std::max(high.x, point.x);
+            high.y = std::max(high.y, point.y);
+        }
+    }
+
+    bool farther_than(const Bounds& other, double margin) const {
+        return low.x - other.high.x > margin || other.low.x - high.x > margin ||
+               low.y - other.high.y > margin || other.low.y - high.y > margin;
+    }
+};
+
+} // namespace
+
 bool within_distance(const Polygon& first, const Polygon& second, double margin) {
+    if (Bounds(first).farther_than(Bounds(second), margin)) return false;
     if (touches_polygon(first.front(), first.front(), second) ||
         touches_polygon(second.front(), second.front(), first)) return true;
     Point a = first.back();

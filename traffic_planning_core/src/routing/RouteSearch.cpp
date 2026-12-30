@@ -96,10 +96,10 @@ std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& spac
 
 std::expected<bool, PlanningError> SearchSpace::can_finish(const NetworkNode& node, double heading_rad) const {
     if (!goals.contains(node.point.id)) return false;
-    if (!footprint || node.crossing_paths.empty()) return true;
-    const auto stop = stop_area(*this, {node.point.position, heading_rad}, node.point);
+    if (!footprint) return true;
+    const auto stop = stop_area(node.point, heading_rad);
     if (!stop) return std::unexpected(PlanningError::InvalidGeometry);
-    return !graph.obstructs_crossing(node, *stop);
+    return motion::holding_position(graph, node.point.id, *stop, {}, {}) == StopReason::Candidate;
 }
 
 std::expected<EdgeIds, PlanningError> a_star(const SearchSpace& space, const std::string& start,

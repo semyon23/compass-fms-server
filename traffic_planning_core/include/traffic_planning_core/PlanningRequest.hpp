@@ -16,6 +16,7 @@ struct RoutingWindow {
     Milliseconds latest_arrival{}; // Включительно, по монотонной шкале снимка.
     std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
     std::optional<BrakingProfile> idle_braking{}; // Для первого допуска со стоянки.
+    double idle_position_tolerance_m{}; // Допуск будущего исполнения при старте со стоянки.
 };
 
 struct MovementRequest {

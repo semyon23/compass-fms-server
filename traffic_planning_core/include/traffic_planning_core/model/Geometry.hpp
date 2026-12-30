@@ -87,7 +87,9 @@ public:
     [[nodiscard]] bool overlaps(const OccupiedArea& other) const;
     [[nodiscard]] bool touches(const Polygon& boundary) const;
     [[nodiscard]] Projection project(double axis_rad) const;
-    [[nodiscard]] OccupiedArea with_position_error(double radius_m) const;
+    [[nodiscard]] bool bounds_inside_square(Point center, double half_size_m) const;
+    [[nodiscard]] OccupiedArea with_position_error(double radius_m) const &;
+    [[nodiscard]] OccupiedArea with_position_error(double radius_m) &&;
     void append(OccupiedArea other);
     bool operator==(const OccupiedArea&) const = default;
 

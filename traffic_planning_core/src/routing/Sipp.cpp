@@ -134,11 +134,8 @@ Milliseconds last_in(const TimeWindow& window, Milliseconds deadline) {
 
 std::expected<Label, PlanningError> initial(const TimedSearch& search) {
     const auto& start = search.start;
-    const auto& node = search.space.graph.nodes.at(start.node).point;
-    const auto area = stop_area(search.space, start.pose, node);
-    if (!area) return std::unexpected(PlanningError::InvalidGeometry);
-    if (conflicts_with(*area, start.context.occupied)) return std::unexpected(PlanningError::StartBlocked);
-    auto origin = position(search, start.node, start.pose, start.incoming, start.visit, *area);
+    if (conflicts_with(start.area, start.context.occupied)) return std::unexpected(PlanningError::StartBlocked);
+    auto origin = position(search, start.node, start.pose, start.incoming, start.visit, start.area);
     for (const auto& window : search.calendar.availability(origin.space).free) {
         if (window.begin > start.time || (window.end && start.time >= *window.end)) continue;
         const auto last = origin.can_wait ? last_in(window, search.deadline) : start.time;

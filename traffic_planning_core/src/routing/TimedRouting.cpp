@@ -23,10 +23,13 @@ std::expected<TimedStart, PlanningError> departure(const ExecutionState& executi
     }
     const auto& node = graph.nodes.at(base.node_id).point;
     const auto incoming = end == 0 ? robot.incoming_edge_id : std::optional{execution.edges[end - 1]};
-    Pose pose{node.position, *robot.geometry->heading_rad};
-    if (sample.visit == end) pose.position = sample.position.value_or(node.position);
-    else pose.heading_rad = estimate.path.legs.at(end - sample.visit - 1).heading_rad;
-    TimedStart start{base.node_id, pose, incoming, end, *base.departure_at, *execution.surroundings};
+    const auto* last = sample.visit == end ? nullptr : &estimate.path.legs.at(end - sample.visit - 1);
+    const auto& area = last ? last->at_end : estimate.path.current;
+    if (!area) return std::unexpected(PlanningError::InsufficientData);
+    const Pose pose = last ? Pose{node.position, last->heading_rad}
+                           : Pose{sample.position.value_or(node.position), *robot.geometry->heading_rad};
+    TimedStart start{base.node_id, pose, incoming, end, *base.departure_at, *execution.surroundings,
+                     *area, execution.position_tolerance_m};
     if (auto blocked = start.context.first_blocked_edge; blocked && *blocked >= end) {
         start.closed_edge = execution.edges.at(*blocked);
     }
@@ -35,14 +38,17 @@ std::expected<TimedStart, PlanningError> departure(const ExecutionState& executi
 
 std::expected<TimedStart, PlanningError> origin(const PlanningRequest& request, const MovementRequest& candidate,
     const RobotState& robot, const RobotReservations& records, std::span<const reservations::Estimate> estimates) {
-    if (!records.occupancy || !records.occupancy->confirmed || records.unbounded || !robot.geometry) {
+    if (!records.occupancy || !records.occupancy->confirmed || records.unbounded ||
+        !robot.geometry || !robot.geometry->heading_rad) {
         return std::unexpected(PlanningError::InsufficientData);
     }
     const auto& snapshot = request.snapshot;
     for (std::size_t i = 0; i < snapshot.executions.size(); ++i) {
         const auto& execution = snapshot.executions[i];
         if (execution.id.robot_id == robot.robot_id) {
-            if (candidate.timing->idle_surroundings) return std::unexpected(PlanningError::InvalidExecution);
+            if (candidate.timing->idle_surroundings || candidate.timing->idle_position_tolerance_m != 0.) {
+                return std::unexpected(PlanningError::InvalidExecution);
+            }
             return departure(execution, estimates[i], records, robot, request.environment.network());
         }
     }
@@ -57,7 +63,8 @@ std::expected<TimedStart, PlanningError> origin(const PlanningRequest& request, 
     // Стоянка вне узла не задаёт траекторию возврата на граф.
     if (robot.stationary->position != node.position) return std::unexpected(PlanningError::InvalidArrival);
     return TimedStart{robot.node_id, {robot.stationary->position, *robot.geometry->heading_rad},
-                      robot.incoming_edge_id, 0, snapshot.now, *context};
+                      robot.incoming_edge_id, 0, snapshot.now, *context, records.occupancy->space.area,
+                      candidate.timing->idle_position_tolerance_m};
 }
 
 } // namespace
@@ -69,17 +76,17 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
     if (deadline < request.snapshot.now || deadline == Milliseconds::max()) {
         return std::unexpected(PlanningError::InvalidTimeWindow);
     }
+    for (const auto& [id, records] : table.robots) {
+        if (records.unbounded) return std::unexpected(PlanningError::InsufficientData);
+    }
     const auto& graph = request.environment.network();
-    auto space = robot_space(graph, robot, profile);
+    const auto start = origin(request, candidate, robot, table.robots.at(robot.robot_id), estimates);
+    if (!start) return std::unexpected(start.error());
+    auto space = robot_space(graph, robot, profile, start->position_tolerance_m);
     if (!space) return std::unexpected(space.error());
     if (!space->footprint) return std::unexpected(PlanningError::InsufficientData);
     space->objective = options.objective;
     if (auto result = set_goals(*space, candidate.goal_id); !result) return std::unexpected(result.error());
-    for (const auto& [id, records] : table.robots) {
-        if (records.unbounded) return std::unexpected(PlanningError::InsufficientData);
-    }
-    const auto start = origin(request, candidate, robot, table.robots.at(robot.robot_id), estimates);
-    if (!start) return std::unexpected(start.error());
     if (start->time > deadline) return std::unexpected(PlanningError::NoRouteWithinWindow);
     if (robot.stationary) {
         if (auto check = forced_exit(graph, robot); !check) return std::unexpected(check.error());

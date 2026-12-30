@@ -32,6 +32,7 @@ ExecutionState departure(const PlanningSnapshot& snapshot, const MovementRequest
                                          parked.position, 0., MotionStatus::Ready, true, true};
     path.max_observation_age = parked.max_age;
     path.braking = job.timing->idle_braking;
+    path.position_tolerance_m = job.timing->idle_position_tolerance_m;
     path.surroundings = job.timing->idle_surroundings;
     if (parked.station_id) path.station_visits.emplace(0, *parked.station_id);
     return path;

@@ -53,6 +53,7 @@ add_executable(traffic_planning_core_tests
     scenarios/test_conflict_groups.cpp
     scenarios/test_geometry_routes.cpp
     scenarios/test_motion_stops.cpp
+    scenarios/test_stop_envelope.cpp
     scenarios/test_reserved_routes.cpp
     scenarios/test_sipp_routes.cpp
     scenarios/test_sipp_reference.cpp

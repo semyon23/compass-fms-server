@@ -37,6 +37,9 @@ struct SearchSpace {
     std::optional<double> device_height_m{};
     double initial_heading_rad{};
     Objective objective{Objective::MapCost};
+    double position_tolerance_m{};
+
+    [[nodiscard]] std::expected<OccupiedArea, GeometryError> stop_area(const Node& node, double heading_rad) const;
 
     [[nodiscard]] std::expected<motion::Leg, PlanningError> leg(const NetworkEdge& edge, Pose start,
         std::optional<double> offset = {}) const;
@@ -50,12 +53,10 @@ struct SearchSpace {
 };
 
 std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& graph,
-    const RobotState& robot, const GeometryProfile* profile);
+    const RobotState& robot, const GeometryProfile* profile, double position_tolerance_m);
 std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal);
 std::expected<EdgeIds, PlanningError> forced_exit(const TransportNetwork& graph, const RobotState& robot);
 double entry_heading(const TransportNetwork& graph, const Edge& edge);
-std::expected<OccupiedArea, GeometryError> stop_area(const SearchSpace& space, Pose pose, const Node& node,
-                                                    double position_tolerance_m = 0.);
 
 class SearchBudget {
 public:

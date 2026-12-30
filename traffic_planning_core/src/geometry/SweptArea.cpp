@@ -117,15 +117,26 @@ Projection OccupiedArea::project(double axis_rad) const {
     return result;
 }
 
-OccupiedArea OccupiedArea::with_position_error(double radius_m) const {
-    auto enlarged = *this;
+bool OccupiedArea::bounds_inside_square(Point center, double half_size_m) const {
+    // Описанные окружности уже включают запас. Выход за квадрат требует точной проверки.
+    return std::ranges::all_of(parts_, [&](const Part& part) {
+        const double room = half_size_m - part.radius;
+        return std::abs(part.center.x - center.x) <= room && std::abs(part.center.y - center.y) <= room;
+    });
+}
+
+OccupiedArea OccupiedArea::with_position_error(double radius_m) const & {
+    return OccupiedArea(*this).with_position_error(radius_m);
+}
+
+OccupiedArea OccupiedArea::with_position_error(double radius_m) && {
     if (radius_m > 0) {
-        for (auto& part : enlarged.parts_) {
+        for (auto& part : parts_) {
             part.radius += radius_m;
             part.padding += radius_m;
         }
     }
-    return enlarged;
+    return std::move(*this);
 }
 
 void OccupiedArea::append(OccupiedArea other) {

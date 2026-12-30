@@ -151,5 +151,35 @@ TEST_CASE("Invalid shapes margins poses and loads produce explicit errors", "[ge
     CHECK_FALSE(valid_profile(profile));
 }
 
+TEST_CASE("Stop bounds include the displacement and padding of every contour", "[geometry][stop]") {
+    const auto body = make_footprint(vehicle(), empty_robot()).value();
+    const auto pose = Pose{{3., 1.}, 0.};
+    const auto measured = occupy(body, pose).value();
+    const auto protected_stop = measured.with_position_error(.2);
+    CHECK(protected_stop == occupy(body, pose).value().with_position_error(.2));
+    CHECK(measured.bounds_inside_square(pose.position, .51));
+    CHECK_FALSE(protected_stop.bounds_inside_square(pose.position, .51));
+    CHECK(protected_stop.bounds_inside_square(pose.position, .71));
+    CHECK_FALSE(protected_stop.bounds_inside_square({3., .9}, .71));
+    auto combined = measured;
+    combined.append(occupy(body, {{3.25, 1.}, 0.}).value());
+    CHECK_FALSE(combined.bounds_inside_square(pose.position, .71));
+}
+
+TEST_CASE("Stop padding keeps contact and resolves diagonal gaps by the actual contours", "[geometry][stop]") {
+    auto profile = vehicle();
+    profile.body = {rectangle(-.5, -.5, .5, .5)};
+    const auto body = make_footprint(profile, empty_robot()).value();
+    const auto stop = occupy(body, {{0., 0.}, 0.}).value().with_position_error(.125);
+    const auto neighbour = [&](double x, double y) {
+        return occupy(body, {{x, y}, 0.}).value();
+    };
+    CHECK(stop.overlaps(neighbour(1.125, 0.)));
+    CHECK(neighbour(0., -1.125).overlaps(stop));
+    CHECK_FALSE(stop.overlaps(neighbour(1.126, 0.)));
+    CHECK(stop.overlaps(neighbour(1.0625, 1.0625)));
+    CHECK_FALSE(stop.overlaps(neighbour(1.09375, 1.09375)));
+}
+
 } // namespace
 } // namespace traffic_planning_core::test

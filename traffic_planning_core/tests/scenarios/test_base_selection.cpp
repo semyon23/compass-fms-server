@@ -123,24 +123,35 @@ TEST_CASE("Losing exact coordinates at C cannot create clearance behind a pallet
     fleet.accept();
     fleet.tick(4200ms);
     fleet.sample().position = Point{4.16, 0};
+    // An exact leader position leaves only 1 cm for a follower allowed to stop 2 cm beyond B.
+    const auto held = choice(fleet, "R2");
+    CHECK(held.base_end == 0);
+    CHECK(held.blocker == "R1");
+    fleet.accept();
+    fleet.tick(4300ms);
+    fleet.sample().position = Point{4.175, 0};
     CHECK(choice(fleet, "R2").base_end == 1);
 }
 
 TEST_CASE("Node and execution tolerances bound the same missing position", "[admission][following]") {
-    const auto base_with_tolerance = [](double tolerance) {
+    const auto base_with_tolerance = [](double node_radius, double follower_radius) {
         auto map = corridor();
         map.nodes[2].position.x = 4.18;
-        map.nodes[2].position_tolerance = PositionTolerance{tolerance, 0.01, 0.};
+        map.nodes[2].position_tolerance = PositionTolerance{node_radius, 0.01, 0.};
         FlowFixture fleet(map);
         fleet.route("R1", 1, 2);
         fleet.route("R2", 0, 1, 0);
+        fleet.snapshot.executions.at(1).position_tolerance_m = follower_radius;
         fleet.at_node(1);
         fleet.robot().geometry = loaded_robot();
         return choice(fleet, "R2").base_end;
     };
-    // The nominal gap is 3 cm and the execution tolerance is 2 cm.
-    CHECK(base_with_tolerance(0.04) == 0);
-    CHECK(base_with_tolerance(0.02) == 1);
+    // The leader consumes max(node radius, 2 cm) of the nominal 3 cm gap.
+    CHECK(base_with_tolerance(.04, 0.) == 0);
+    CHECK(base_with_tolerance(.02, 0.) == 1);
+    // The follower's own arrival range consumes the remaining space independently.
+    CHECK(base_with_tolerance(.02, .02) == 0);
+    CHECK(base_with_tolerance(.02, .005) == 1);
 }
 
 TEST_CASE("The last eligible stop before an obstacle wins without shortening the old base", "[admission]") {

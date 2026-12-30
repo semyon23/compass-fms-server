@@ -14,6 +14,8 @@ struct TimedStart {
     std::size_t visit{};
     Milliseconds time{};
     const StopContext& context;
+    const OccupiedArea& area; // Фактическая занятость либо уже проверенный конец выданной base.
+    double position_tolerance_m{};
     std::optional<std::string> closed_edge{};
 };
 
