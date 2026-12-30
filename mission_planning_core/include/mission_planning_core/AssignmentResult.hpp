@@ -3,15 +3,49 @@
 #include "mission_planning_core/PairEstimate.hpp"
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace mission_planning_core {
 
-struct CandidateSet {
-    SnapshotId source;
-    std::vector<Candidate> candidates;
-    std::vector<PairConstraint> exclusions;
+enum class ExclusionReason {
+    RequestedRobotMissing,
+    Busy,
+    Charging,
+    Unavailable,
+    UnknownAvailability,
+    MissingStart,
+    MissionTypeNotAllowed,
+    PairRestricted,
+    MissingEquipment,
+    UnsupportedAction,
+    StationAccess,
+    StationAction,
+    TransferInterfaceMismatch,
+    NoLoadDevice,
+    NoFreePosition,
+    PositionUnavailable,
+    MissingLoad,
+    DuplicateLoad,
+    LoadMismatch,
+    UnsupportedLoadType,
+    LoadDimensions,
+    HandlingRange,
+    RobotMassLimit,
+    ProfileMassLimit,
+    StationMassLimit,
+    InvalidLoadData
+};
+
+struct CandidateExclusion {
+    std::string mission_id;
+    std::string robot_id;
+    ExclusionReason reason;
+    std::string detail;
+    std::optional<std::size_t> step_index;
+
+    bool operator==(const CandidateExclusion&) const = default;
 };
 
 enum class WaitReason {
@@ -42,6 +76,13 @@ struct MissingLoadMass {
     std::size_t operation_index{};
 
     bool operator==(const MissingLoadMass&) const = default;
+};
+
+struct CandidateSet {
+    SnapshotId source;
+    std::vector<Candidate> candidates;
+    std::vector<CandidateExclusion> exclusions;
+    std::vector<MissingLoadMass> missing_masses;
 };
 
 struct AssignmentResult {

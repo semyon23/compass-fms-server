@@ -1,20 +1,12 @@
 #include "mission_planning_core/MissionPlanner.hpp"
 
 #include "Validation.hpp"
+#include "candidates/CandidateFilter.hpp"
+
+#include <algorithm>
 
 namespace mission_planning_core {
 namespace {
-
-std::expected<CandidateSet, PlanningError>
-prepare(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates) {
-    if (const auto valid = planning::validate(snapshot, estimates); !valid)
-        return std::unexpected(valid.error());
-
-    // До подключения фильтра не выдаём непроверенные пары за допустимые.
-    if (!snapshot.missions.empty() && !snapshot.robots.empty())
-        return std::unexpected(PlanningError::SelectionUnavailable);
-    return CandidateSet{snapshot.id, {}, {}};
-}
 
 std::vector<MissingLoadMass> missing_masses(const AssignmentSnapshot& snapshot) {
     std::vector<MissingLoadMass> missing;
@@ -27,6 +19,7 @@ std::vector<MissingLoadMass> missing_masses(const AssignmentSnapshot& snapshot) 
             }
         }
     }
+    std::ranges::stable_sort(missing, {}, &MissingLoadMass::mission_id);
     return missing;
 }
 
@@ -34,17 +27,26 @@ std::vector<MissingLoadMass> missing_masses(const AssignmentSnapshot& snapshot) 
 
 std::expected<CandidateSet, PlanningError>
 MissionPlanner::prepare_candidates(const AssignmentSnapshot& snapshot) const {
-    return prepare(snapshot, {});
+    if (const auto valid = planning::validate(snapshot, {}); !valid)
+        return std::unexpected(valid.error());
+
+    auto result = candidates::CandidateFilter{}.prepare(snapshot);
+    result.missing_masses = missing_masses(snapshot);
+    return result;
 }
 
 std::expected<AssignmentResult, PlanningError>
 MissionPlanner::assign(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates,
                        const PlanningOptions&) const {
-    const auto prepared = prepare(snapshot, estimates);
-    if (!prepared) return std::unexpected(prepared.error());
+    if (const auto valid = planning::validate(snapshot, estimates); !valid)
+        return std::unexpected(valid.error());
+
+    // Допуск к оценке маршрута ещё не назначает исполнителя.
+    if (!snapshot.missions.empty() && !snapshot.robots.empty())
+        return std::unexpected(PlanningError::SelectionUnavailable);
 
     AssignmentResult result;
-    result.source = prepared->source;
+    result.source = snapshot.id;
     result.missing_masses = missing_masses(snapshot);
     for (const auto& mission : snapshot.missions) {
         const auto reason = mission.requested_robot_id ? WaitReason::RequestedRobotUnavailable

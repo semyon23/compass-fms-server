@@ -10,6 +10,8 @@ struct Dimensions {
     double length_m{};
     double width_m{};
     double height_m{};
+
+    bool operator==(const Dimensions&) const = default;
 };
 
 enum class MassCheck { MissingMass, NoLimit, WithinLimit, ExceedsLimit, InvalidValue };
@@ -44,6 +46,11 @@ struct ActionSignature {
     std::vector<std::string> parameter_keys;
 };
 
+struct TransferInterface {
+    std::string method;
+    std::string side;
+};
+
 struct RobotCapabilities {
     std::string robot_class;
     std::vector<std::string> equipment;
@@ -51,6 +58,7 @@ struct RobotCapabilities {
     std::vector<std::string> load_positions; // Пусто — нет грузозахвата.
     std::optional<double> max_load_mass_kg;
     std::vector<LoadProfile> load_profiles;
+    std::vector<TransferInterface> transfers;
 };
 
 struct StationRequirements {
@@ -61,6 +69,10 @@ struct StationRequirements {
     std::optional<double> transfer_height_m;
     std::optional<std::string> transfer_method;
     std::optional<std::string> transfer_side;
+    std::optional<double> transfer_depth_m;
+    // Control разворачивает группы. Пустой список запрещает доступ, отсутствие снимает ограничение.
+    std::optional<std::vector<std::string>> allowed_robot_ids;
+    std::vector<std::string> allowed_robot_classes;
 };
 
 struct Arrival {

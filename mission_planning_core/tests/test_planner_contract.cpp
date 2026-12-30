@@ -215,7 +215,10 @@ TEST_CASE("Two distinct approaches are valid inputs but never imply a verified a
 
     const MissionPlanner planner;
     const auto unavailable = std::unexpected(PlanningError::SelectionUnavailable);
-    CHECK(planner.prepare_candidates(snapshot) == unavailable);
+    const auto prepared = planner.prepare_candidates(snapshot).value();
+    CHECK(prepared.source == snapshot.id);
+    CHECK(prepared.candidates == std::vector<Candidate>{approach(snapshot).candidate, estimates.back().candidate});
+    CHECK(prepared.exclusions.empty());
     CHECK(planner.assign(snapshot, estimates) == unavailable);
 }
 
