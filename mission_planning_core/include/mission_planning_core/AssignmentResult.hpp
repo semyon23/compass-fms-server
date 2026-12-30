@@ -58,7 +58,10 @@ enum class WaitReason {
     NoPathInWindow,
     HigherPriority,
     TimeLimit,
-    RobotAssignedElsewhere
+    RobotAssignedElsewhere,
+    NoCompatibleSlot,
+    NoFreeSlot,
+    SlotAssignedElsewhere
 };
 
 struct WaitingMission {
@@ -82,12 +85,13 @@ struct MissingLoadMass {
     bool operator==(const MissingLoadMass&) const = default;
 };
 
-enum class QueueTier { Critical, Protected, High, Normal, Low };
+enum class QueueTier { Critical, Protected, High, Normal, Low, Charging, Parking };
 
 // Сравнивается до стоимости назначения. Возраст влияет на ранг только внутри защиты.
 struct QueueRank {
     QueueTier tier;
     std::optional<QueueTime> protected_queued_at;
+    std::size_t charging_rank{}; // Только для распределения зарядных мест.
 
     auto operator<=>(const QueueRank&) const = default;
 };

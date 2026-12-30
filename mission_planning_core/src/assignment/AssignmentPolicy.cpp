@@ -40,27 +40,27 @@ Cost rank_unit(std::span<const estimation::RouteOption> routes, const Cost& time
 
 } // namespace
 
-AssignmentPolicy::AssignmentPolicy(std::span<const QueueEntry> queue, std::size_t robot_count,
+AssignmentPolicy::AssignmentPolicy(std::span<const QueueEntry> queue, std::size_t resource_count,
                                    std::span<const estimation::RouteOption> routes)
-    : distance_exponent_(common_exponent(routes)), mission_costs_(queue.size()), robot_units_(queue.size()) {
-    // От младших разрядов к старшим — ID роботов, выбранные заявки, метры, время, ранги.
+    : distance_exponent_(common_exponent(routes)), mission_costs_(queue.size()), resource_units_(queue.size()) {
+    // От младших разрядов к старшим — ID робота или места, выбранные заявки, метры, время, ранги.
     // Каждый следующий разряд превосходит весь возможный разброс младших в группе.
-    Cost robot_space = 1;
-    for (auto& unit : robot_units_ | std::views::reverse) {
-        unit = robot_space;
-        robot_space *= robot_count;
+    Cost resource_space = 1;
+    for (auto& unit : resource_units_ | std::views::reverse) {
+        unit = resource_space;
+        resource_space *= resource_count;
     }
-    distance_unit_ = robot_space << queue.size();
+    distance_unit_ = resource_space << queue.size();
     const auto farthest = std::ranges::max_element(routes, {}, [](const auto& route) {
         return route.best_case().empty_distance_m;
     });
-    const auto limit = std::min(queue.size(), robot_count);
+    const auto limit = std::min(queue.size(), resource_count);
     const Cost distance_bound = distance_units(farthest->best_case().empty_distance_m, distance_exponent_) * limit;
     time_unit_ = (distance_bound + 1) * distance_unit_;
 
     // За каждый ранг считаем число назначений. Индекс внутри ранга решает только полное равенство.
     Cost rank_reward = rank_unit(routes, time_unit_, limit);
-    Cost tie_reward = robot_space;
+    Cost tie_reward = resource_space;
     for (auto remaining = queue.size(); remaining > 0; --remaining) {
         const auto i = remaining - 1;
         mission_costs_[i] = rank_reward + tie_reward;
@@ -77,10 +77,10 @@ const AssignmentPolicy::Cost& AssignmentPolicy::mission_cost(std::size_t mission
     return mission_costs_[mission];
 }
 
-AssignmentPolicy::Cost AssignmentPolicy::route_cost(std::size_t mission, std::size_t robot,
+AssignmentPolicy::Cost AssignmentPolicy::route_cost(std::size_t mission, std::size_t resource,
                                                      const ApproachCost& route) const {
     const auto distance = distance_units(route.empty_distance_m, distance_exponent_);
-    return route.time.count() * time_unit_ + distance * distance_unit_ + robot * robot_units_[mission];
+    return route.time.count() * time_unit_ + distance * distance_unit_ + resource * resource_units_[mission];
 }
 
 } // namespace mission_planning_core::assignment

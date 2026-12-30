@@ -15,6 +15,7 @@ using Routes = std::vector<estimation::RouteOption>;
 // В снимке поиска нет ссылок на входные данные, таймера или состояния Control.
 struct SearchState {
     SnapshotId source;
+    AssignmentResource resource{};
     std::vector<QueueEntry> queue;
     Routes routes;
     Network network{0};
@@ -44,39 +45,40 @@ bool same_problem(const SearchState& previous, const SnapshotId& source, std::sp
     return true;
 }
 
-Index robot_ordinals(const Routes& routes, TimeBudget budget) {
-    Index robots;
+Index resource_ordinals(const SearchState& state, TimeBudget budget) {
+    const auto& routes = state.routes;
+    Index resources;
     for (std::size_t i = 0; i < routes.size(); ++i) {
         budget.check_periodically(i);
-        robots.try_emplace(routes[i].candidate.robot_id);
+        resources.try_emplace(resource_id(routes[i].candidate, state.resource));
     }
     std::size_t ordinal = 0;
-    for (auto& [id, index] : robots) index = ordinal++;
-    return robots;
+    for (auto& [id, index] : resources) index = ordinal++;
+    return resources;
 }
 
 void build_network(SearchState& state, TimeBudget budget) {
-    const auto robots = robot_ordinals(state.routes, budget);
-    const auto robot_start = state.queue.size();
-    const AssignmentPolicy policy(state.queue, robots.size(), state.routes);
+    const auto resources = resource_ordinals(state, budget);
+    const auto resource_start = state.queue.size();
+    const AssignmentPolicy policy(state.queue, resources.size(), state.routes);
     Index missions;
     for (std::size_t m = 0; m < state.queue.size(); ++m) missions.emplace(state.queue[m].mission_id, m);
 
     if (state.edges.empty()) {
-        state.start = robot_start + robots.size();
+        state.start = resource_start + resources.size();
         state.network = Network(state.start + 2);
         for (std::size_t m = 0; m < state.queue.size(); ++m)
             state.network.add_edge(state.start, m, 1, policy.mission_cost(m));
-        for (std::size_t r = 0; r < robots.size(); ++r)
-            state.network.add_edge(robot_start + r, state.start + 1, 1, 0);
+        for (std::size_t r = 0; r < resources.size(); ++r)
+            state.network.add_edge(resource_start + r, state.start + 1, 1, 0);
     }
     state.edges.reserve(state.routes.size());
     for (std::size_t i = state.edges.size(); i < state.routes.size(); ++i) {
         budget.check_periodically(i);
         const auto& route = state.routes[i];
         const auto m = missions.at(route.candidate.mission_id);
-        const auto r = robots.at(route.candidate.robot_id);
-        state.edges.push_back(state.network.add_edge(m, robot_start + r, 1,
+        const auto r = resources.at(resource_id(route.candidate, state.resource));
+        state.edges.push_back(state.network.add_edge(m, resource_start + r, 1,
                                                      policy.route_cost(m, r, route.best_case())));
     }
 }
@@ -102,11 +104,12 @@ Routes AssignmentSolver::solve(std::span<const QueueEntry> queue, Routes routes)
     if (routes.empty()) return {};
 
     SearchState state;
-    if (previous_ && same_problem(*previous_, source_, queue, routes, budget_)) {
+    if (previous_ && previous_->resource == resource_ && same_problem(*previous_, source_, queue, routes, budget_)) {
         // Ответ прошлого цикла остаётся неизменным, даже если его используют повторно.
         state = *previous_;
     } else {
         state.source = source_;
+        state.resource = resource_;
         state.queue.assign(queue.begin(), queue.end());
         state.routes = std::move(routes);
     }

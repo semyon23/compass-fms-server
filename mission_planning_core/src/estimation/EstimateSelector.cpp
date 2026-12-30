@@ -27,11 +27,11 @@ auto approach_key(const RouteOption& route) {
     return std::tuple{cost.time, cost.empty_distance_m, std::string_view(route.candidate.arrival_node_id)};
 }
 
-void consider(MissionRoutes& mission, RouteOption route) {
-    const auto id = route.candidate.robot_id;
-    const auto current = mission.by_robot.find(id);
-    if (current == mission.by_robot.end()) {
-        mission.by_robot.emplace(id, std::move(route));
+void consider(MissionRoutes& mission, RouteOption route, AssignmentResource resource) {
+    const auto id = resource_id(route.candidate, resource);
+    const auto current = mission.by_resource.find(id);
+    if (current == mission.by_resource.end()) {
+        mission.by_resource.emplace(id, std::move(route));
     } else if (approach_key(route) < approach_key(current->second)) {
         current->second = std::move(route);
     }
@@ -41,9 +41,9 @@ void collect_approach(EstimateBatch& batch, const Candidate& candidate, const Pa
     auto& mission = batch.missions.at(candidate.mission_id);
     const auto* value = estimate ? &estimate->value : nullptr;
     if (const auto* cost = std::get_if<ApproachCost>(value))
-        return consider(mission, {candidate, *cost});
+        return consider(mission, {candidate, *cost}, batch.resource);
     if (const auto* bound = std::get_if<ApproachLowerBound>(value))
-        return consider(mission, {candidate, *bound});
+        return consider(mission, {candidate, *bound}, batch.resource);
 
     const auto* issue = std::get_if<EstimateIssue>(value);
     if (issue && *issue == EstimateIssue::TemporarilyBlocked) {
@@ -64,10 +64,10 @@ std::vector<RouteOption> EstimateBatch::best_approaches(std::span<const QueueEnt
                                                        TimeBudget budget) const {
     std::vector<RouteOption> routes;
     std::size_t count = 0;
-    for (const auto& entry : group) count += missions.at(entry.mission_id).by_robot.size();
+    for (const auto& entry : group) count += missions.at(entry.mission_id).by_resource.size();
     routes.reserve(count);
     for (const auto& entry : group) {
-        for (const auto& [robot, route] : missions.at(entry.mission_id).by_robot) {
+        for (const auto& [resource_id, route] : missions.at(entry.mission_id).by_resource) {
             budget.check_periodically(routes.size());
             routes.push_back(route);
         }
@@ -75,19 +75,24 @@ std::vector<RouteOption> EstimateBatch::best_approaches(std::span<const QueueEnt
     return routes;
 }
 
-EstimateBatch EstimateSelector::collect(const AssignmentSnapshot& snapshot, const CandidateSet& prepared,
+EstimateBatch EstimateSelector::collect(const AssignmentProblem& problem,
                                          std::span<const PairEstimate> estimates, TimeBudget budget) const {
-    EstimateBatch batch;
-    for (const auto& entry : prepared.queue)
-        batch.missions.emplace(entry.mission_id, MissionRoutes{entry.rank, WaitReason::NoAvailableRobot, {}});
-    for (const auto& mission : snapshot.missions)
-        if (mission.requested_robot_id)
-            batch.missions.at(mission.mission_id).unavailable = WaitReason::RequestedRobotUnavailable;
+    const auto& prepared = problem.prepared;
+    EstimateBatch batch{problem.resource, {}, {}};
+    for (const auto& entry : prepared.queue) {
+        const auto reason = problem.unavailable.at(entry.mission_id);
+        batch.missions.emplace(entry.mission_id, MissionRoutes{entry.rank, reason, {}});
+    }
 
     const auto matched = match_estimates(prepared.candidates, estimates, budget);
     for (std::size_t i = 0; i < prepared.candidates.size(); ++i) {
         budget.check_periodically(i);
         collect_approach(batch, prepared.candidates[i], matched[i]);
+    }
+    if (batch.resource == AssignmentResource::Slot) {
+        std::ranges::stable_sort(batch.missing, {}, [&](const Candidate& pair) {
+            return std::pair{batch.missions.at(pair.mission_id).rank, std::string_view(pair.robot_id)};
+        });
     }
     return batch;
 }
@@ -110,7 +115,7 @@ std::vector<Candidate> EstimateSelector::refinements(const EstimateBatch& batch,
     // Порядок уточнения не меняет приоритет для последующего назначения.
     std::ranges::stable_sort(needed, {}, [&](const Candidate& candidate) {
         const auto& mission = batch.missions.at(candidate.mission_id);
-        return std::pair{mission.rank, mission.by_robot.size()};
+        return std::pair{mission.rank, mission.by_resource.size()};
     });
     return needed;
 }

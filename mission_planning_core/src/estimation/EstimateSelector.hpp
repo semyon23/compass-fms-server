@@ -2,7 +2,7 @@
 
 #include "RouteOption.hpp"
 #include "TimeBudget.hpp"
-#include "mission_planning_core/AssignmentResult.hpp"
+#include "model/AssignmentProblem.hpp"
 
 #include <map>
 #include <span>
@@ -12,10 +12,11 @@ namespace mission_planning_core::estimation {
 struct MissionRoutes {
     QueueRank rank;
     WaitReason unavailable;
-    std::map<std::string, RouteOption> by_robot;
+    std::map<std::string, RouteOption> by_resource;
 };
 
 struct EstimateBatch {
+    AssignmentResource resource;
     std::map<std::string, MissionRoutes> missions;
     std::vector<Candidate> missing;
 
@@ -25,7 +26,7 @@ struct EstimateBatch {
 
 class EstimateSelector {
 public:
-    [[nodiscard]] EstimateBatch collect(const AssignmentSnapshot& snapshot, const CandidateSet& prepared,
+    [[nodiscard]] EstimateBatch collect(const AssignmentProblem& problem,
                                         std::span<const PairEstimate> estimates, TimeBudget budget) const;
 
     [[nodiscard]] std::vector<Candidate> refinements(const EstimateBatch& batch,

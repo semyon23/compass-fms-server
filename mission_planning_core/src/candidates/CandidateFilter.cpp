@@ -1,5 +1,6 @@
 #include "CandidateFilter.hpp"
 
+#include "Access.hpp"
 #include "Cargo.hpp"
 
 #include <algorithm>
@@ -25,41 +26,18 @@ Restrictions restrictions(const AssignmentSnapshot& snapshot, TimeBudget budget)
     return index;
 }
 
-bool includes_all(const std::vector<std::string>& available, const std::vector<std::string>& required) {
-    return std::ranges::all_of(required, [&](const auto& item) {
-        return std::ranges::contains(available, item);
-    });
-}
-
 std::optional<Rejection> eligibility(const RobotSnapshot& robot, const MissionRequest& job,
                                      const Restrictions& excluded) {
-    const auto unavailable = [&](Reason reason) {
-        return Rejection{reason, {}, robot.unavailability_reason};
-    };
-    switch (robot.availability) {
-        case Availability::Unknown: return unavailable(Reason::UnknownAvailability);
-        case Availability::Busy: return unavailable(Reason::Busy);
-        case Availability::Charging: return unavailable(Reason::Charging);
-        case Availability::Unavailable: return unavailable(Reason::Unavailable);
-        case Availability::Ready: break;
-        default: return unavailable(Reason::UnknownAvailability);
+    if (const auto denied = robot_denial(robot, job.type)) {
+        if (*denied == Reason::MissingStart) return Rejection{*denied};
+        return Rejection{*denied, {}, robot.unavailability_reason};
     }
-    if (!robot.start_node_id || robot.start_node_id->empty()) return Rejection{Reason::MissingStart};
-    if (!std::ranges::contains(robot.allowed_mission_types, job.type))
-        return unavailable(Reason::MissionTypeNotAllowed);
     if (const auto it = excluded.find({job.mission_id, robot.robot_id}); it != excluded.end())
         return Rejection{Reason::PairRestricted, {}, std::string(it->second)};
     for (const auto& required : job.requirements.required_equipment)
         if (!std::ranges::contains(robot.capabilities.equipment, required))
             return Rejection{Reason::MissingEquipment, {}, required};
     return {};
-}
-
-bool supports(const RobotCapabilities& robot, const ActionSignature& action) {
-    return std::ranges::any_of(robot.actions, [&](const auto& offered) {
-        return offered.type == action.type && offered.scope == action.scope &&
-               includes_all(offered.parameter_keys, action.parameter_keys);
-    });
 }
 
 std::vector<ActionSignature> actions_for(const MissionStep& step) {
@@ -70,30 +48,6 @@ std::vector<ActionSignature> actions_for(const MissionStep& step) {
             actions.push_back({type, ActionScope::Node, {}});
     }
     return actions;
-}
-
-std::optional<Reason> station_denial(const RobotSnapshot& robot, const StationRequirements& station,
-                                     const std::vector<ActionSignature>& actions) {
-    const auto& capabilities = robot.capabilities;
-    if (station.allowed_robot_ids && !std::ranges::contains(*station.allowed_robot_ids, robot.robot_id))
-        return Reason::StationAccess;
-    if (!station.allowed_robot_classes.empty() &&
-        !std::ranges::contains(station.allowed_robot_classes, capabilities.robot_class))
-        return Reason::StationAccess;
-    if (!includes_all(capabilities.equipment, station.required_equipment))
-        return Reason::MissingEquipment;
-    if (!station.allowed_actions.empty()) {
-        for (const auto& action : actions)
-            if (!std::ranges::contains(station.allowed_actions, action.type)) return Reason::StationAction;
-    }
-    if (station.transfer_method || station.transfer_side) {
-        const auto compatible = [&](const TransferInterface& device) {
-            return (!station.transfer_method || device.method == *station.transfer_method) &&
-                   (!station.transfer_side || device.side == *station.transfer_side);
-        };
-        if (!std::ranges::any_of(capabilities.transfers, compatible)) return Reason::TransferInterfaceMismatch;
-    }
-    return {};
 }
 
 std::expected<Approaches, Rejection>

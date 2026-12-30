@@ -2,7 +2,7 @@
 
 #include "TimeBudget.hpp"
 #include "estimation/RouteOption.hpp"
-#include "mission_planning_core/AssignmentResult.hpp"
+#include "model/AssignmentProblem.hpp"
 
 #include <span>
 #include <utility>
@@ -11,8 +11,9 @@ namespace mission_planning_core::assignment {
 
 class AssignmentSolver {
 public:
-    AssignmentSolver(const SnapshotId& source, TimeBudget budget, AssignmentCheckpoint previous)
-        : source_(source), budget_(budget), previous_(std::move(previous)) {}
+    AssignmentSolver(const SnapshotId& source, AssignmentResource resource, TimeBudget budget,
+                     AssignmentCheckpoint previous)
+        : source_(source), resource_(resource), budget_(budget), previous_(std::move(previous)) {}
 
     // Для каждой допустимой пары передаётся лучший подъезд по текущим оценкам.
     [[nodiscard]] std::vector<estimation::RouteOption>
@@ -22,6 +23,7 @@ public:
 
 private:
     const SnapshotId& source_;
+    AssignmentResource resource_;
     TimeBudget budget_;
     AssignmentCheckpoint previous_;
     AssignmentCheckpoint interrupted_;

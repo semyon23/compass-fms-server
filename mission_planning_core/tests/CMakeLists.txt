@@ -13,6 +13,8 @@ add_executable(mission_planning_core_tests
     test_estimation.cpp
     test_estimation_reference.cpp
     test_time_budget.cpp
+    test_slots.cpp
+    test_slots_reference.cpp
 )
 target_link_libraries(mission_planning_core_tests PRIVATE
     mission_planning_core::mission_planning_core

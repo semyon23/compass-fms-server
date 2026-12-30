@@ -7,10 +7,12 @@ find_package(Boost REQUIRED COMPONENTS headers)
 
 add_library(mission_planning_core STATIC
     src/algorithms/MinCostMaxFlow.cpp
+    src/allocation/SlotAllocator.cpp
     src/assignment/AssignmentPlan.cpp
     src/assignment/AssignmentPolicy.cpp
     src/assignment/AssignmentSolver.cpp
     src/assignment/PartialAssignment.cpp
+    src/candidates/Access.cpp
     src/candidates/CandidateFilter.cpp
     src/candidates/Cargo.cpp
     src/candidates/LoadCompatibility.cpp

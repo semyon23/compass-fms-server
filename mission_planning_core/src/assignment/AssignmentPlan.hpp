@@ -1,13 +1,13 @@
 #pragma once
 
 #include "TimeBudget.hpp"
-#include "mission_planning_core/AssignmentResult.hpp"
+#include "model/AssignmentProblem.hpp"
 
 #include <span>
 
 namespace mission_planning_core::assignment {
 
-[[nodiscard]] AssignmentResult plan(const AssignmentSnapshot& snapshot, const CandidateSet& prepared,
+[[nodiscard]] AssignmentResult plan(const AssignmentProblem& problem,
                                     std::span<const PairEstimate> estimates, TimeBudget budget,
                                     AssignmentCheckpoint checkpoint);
 

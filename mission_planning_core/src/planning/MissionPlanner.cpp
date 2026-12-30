@@ -2,6 +2,7 @@
 
 #include "TimeBudget.hpp"
 #include "Validation.hpp"
+#include "allocation/SlotAllocator.hpp"
 #include "assignment/AssignmentPlan.hpp"
 #include "candidates/CandidateFilter.hpp"
 #include "priority/QueuePolicy.hpp"
@@ -37,13 +38,31 @@ CandidateSet prepare(const AssignmentSnapshot& snapshot, const PlanningOptions& 
     return result;
 }
 
-AssignmentResult deferred(const AssignmentSnapshot& snapshot) {
+AssignmentProblem mission_problem(const AssignmentSnapshot& snapshot, const PlanningOptions& options) {
+    AssignmentProblem problem{AssignmentResource::Robot, prepare(snapshot, options), {}, {}};
+    const TimeBudget budget(options.time_limit_reached);
+    for (const auto& mission : snapshot.missions) {
+        const auto reason = mission.requested_robot_id ? WaitReason::RequestedRobotUnavailable
+                                                       : WaitReason::NoAvailableRobot;
+        problem.unavailable.emplace(mission.mission_id, reason);
+        for (const auto& step : mission.requirements.steps) {
+            for (const auto& arrival : step.arrivals) {
+                budget.check_periodically(problem.destinations.size());
+                problem.destinations.push_back({mission.mission_id, step.target_id, arrival.node_id});
+            }
+        }
+    }
+    return problem;
+}
+
+template<class Request>
+AssignmentResult deferred(const SnapshotId& source, const std::vector<Request>& requests,
+                          std::string Request::* id) {
     AssignmentResult result;
-    result.source = snapshot.id;
+    result.source = source;
     result.status = AssignmentStatus::Partial;
-    result.missing_masses = missing_masses(snapshot);
-    for (const auto& mission : snapshot.missions)
-        result.waiting.push_back({mission.mission_id, WaitReason::TimeLimit});
+    for (const auto& request : requests)
+        result.waiting.push_back({request.*id, WaitReason::TimeLimit});
     std::ranges::sort(result.waiting, {}, &WaitingMission::mission_id);
     return result;
 }
@@ -78,10 +97,23 @@ MissionPlanner::assign(const AssignmentSnapshot& snapshot, std::span<const PairE
     if (const auto valid = planning::validate(snapshot, estimates, options); !valid)
         return std::unexpected(valid.error());
 
-    return assignment::plan(snapshot, prepare(snapshot, options), estimates,
+    return assignment::plan(mission_problem(snapshot, options), estimates,
                             TimeBudget(options.time_limit_reached), std::move(checkpoint));
 } catch (const TimeLimitReached&) {
-    return deferred(snapshot);
+    auto result = deferred(snapshot.id, snapshot.missions, &MissionRequest::mission_id);
+    result.missing_masses = missing_masses(snapshot);
+    return result;
+}
+
+std::expected<AssignmentResult, PlanningError>
+MissionPlanner::allocate_slots(const SlotSnapshot& snapshot, std::span<const PairEstimate> estimates,
+                               const PlanningOptions& options, AssignmentCheckpoint checkpoint) const try {
+    const TimeBudget budget(options.time_limit_reached);
+    const auto problem = allocation::SlotAllocator{}.prepare(snapshot, estimates, budget);
+    if (!problem) return std::unexpected(problem.error());
+    return assignment::plan(*problem, estimates, budget, std::move(checkpoint));
+} catch (const TimeLimitReached&) {
+    return deferred(snapshot.id, snapshot.requests, &SlotRequest::request_id);
 }
 
 std::expected<QueueReview, PlanningError>

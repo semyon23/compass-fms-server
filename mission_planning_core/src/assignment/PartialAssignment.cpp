@@ -38,16 +38,17 @@ private:
 };
 
 bool active(const estimation::MissionRoutes& routes) {
-    return !routes.by_robot.empty() || routes.unavailable == WaitReason::MissingEstimate;
+    return !routes.by_resource.empty() || routes.unavailable == WaitReason::MissingEstimate;
 }
 
 } // namespace
 
 std::vector<AssignmentGroup>
-independent_groups(const AssignmentSnapshot& snapshot, std::span<const QueueEntry> queue,
+independent_groups(const AssignmentProblem& problem,
                    const estimation::EstimateBatch& batch, TimeBudget budget) {
+    const auto& queue = problem.prepared.queue;
     Dependencies links(queue.size());
-    Index missions, robots, targets, nodes;
+    Index missions, resources, targets, nodes;
     std::size_t visited = 0;
     for (std::size_t i = 0; i < queue.size(); ++i) {
         budget.check_periodically(i);
@@ -55,29 +56,24 @@ independent_groups(const AssignmentSnapshot& snapshot, std::span<const QueueEntr
         const auto& routes = batch.missions.at(id);
         if (!active(routes)) continue;
         missions.emplace(id, i);
-        for (const auto& [robot, route] : routes.by_robot) {
+        for (const auto& [resource, route] : routes.by_resource) {
             budget.check_periodically(visited++);
-            links.share(robots, robot, i);
+            links.share(resources, resource, i);
         }
     }
-    // Отсутствие оценки не доказывает, что робот свободен для другой заявки.
+    // Отсутствие оценки не исключает конкуренцию за исполнителя или место.
     for (const auto& pending : batch.missing) {
         budget.check_periodically(visited++);
-        links.share(robots, pending.robot_id, missions.at(pending.mission_id));
+        links.share(resources, resource_id(pending, problem.resource), missions.at(pending.mission_id));
     }
 
     // Две разные цели могут использовать один физический подъезд, в том числе на следующем шаге.
-    for (const auto& mission : snapshot.missions) {
+    for (const auto& destination : problem.destinations) {
         budget.check_periodically(visited++);
-        const auto it = missions.find(mission.mission_id);
+        const auto it = missions.find(destination.mission_id);
         if (it == missions.end()) continue;
-        for (const auto& step : mission.requirements.steps) {
-            links.share(targets, step.target_id, it->second);
-            for (const auto& arrival : step.arrivals) {
-                budget.check_periodically(visited++);
-                links.share(nodes, arrival.node_id, it->second);
-            }
-        }
+        links.share(targets, destination.target_id, it->second);
+        links.share(nodes, destination.arrival_node_id, it->second);
     }
 
     std::vector<AssignmentGroup> groups;

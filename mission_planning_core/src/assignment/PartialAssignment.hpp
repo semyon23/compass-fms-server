@@ -11,7 +11,7 @@ struct AssignmentGroup {
 
 // Группа может быть опубликована только целиком, после проверки всех выбранных подъездов.
 [[nodiscard]] std::vector<AssignmentGroup>
-independent_groups(const AssignmentSnapshot& snapshot, std::span<const QueueEntry> queue,
+independent_groups(const AssignmentProblem& problem,
                    const estimation::EstimateBatch& batch, TimeBudget budget);
 
 } // namespace mission_planning_core::assignment

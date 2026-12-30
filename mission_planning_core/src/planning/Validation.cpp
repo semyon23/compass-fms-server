@@ -1,10 +1,7 @@
 #include "Validation.hpp"
 
-#include "TimeBudget.hpp"
-
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -18,13 +15,28 @@ struct SnapshotIndex {
 };
 
 bool valid_target(const MissionStep& step) {
-    if (step.target_id.empty() || step.arrivals.empty()) return false;
+    return !step.target_id.empty() && valid_arrivals(step.arrivals);
+}
+
+} // namespace
+
+bool valid_arrivals(std::span<const Arrival> arrivals) {
+    if (arrivals.empty()) return false;
     std::unordered_set<std::string_view> nodes;
-    for (const auto& arrival : step.arrivals) {
+    for (const auto& arrival : arrivals) {
         if (arrival.node_id.empty() || !nodes.insert(arrival.node_id).second) return false;
     }
     return true;
 }
+
+bool valid_load_positions(const RobotSnapshot& robot) {
+    std::unordered_set<std::string_view> positions;
+    for (const auto& position : robot.capabilities.load_positions)
+        if (position.empty() || !positions.insert(position).second) return false;
+    return true;
+}
+
+namespace {
 
 std::expected<SnapshotIndex, PlanningError> index_snapshot(const AssignmentSnapshot& snapshot, TimeBudget budget) {
     if (snapshot.id.map_id.empty()) return std::unexpected(PlanningError::MissingMapId);
@@ -35,11 +47,7 @@ std::expected<SnapshotIndex, PlanningError> index_snapshot(const AssignmentSnaps
         if (robot.robot_id.empty()) return std::unexpected(PlanningError::MissingRobotId);
         if (!index.robots.insert(robot.robot_id).second)
             return std::unexpected(PlanningError::DuplicateRobotId);
-        std::unordered_set<std::string_view> positions;
-        for (const auto& position : robot.capabilities.load_positions) {
-            if (position.empty() || !positions.insert(position).second)
-                return std::unexpected(PlanningError::InvalidLoadPosition);
-        }
+        if (!valid_load_positions(robot)) return std::unexpected(PlanningError::InvalidLoadPosition);
     }
     for (const auto& mission : snapshot.missions) {
         budget.check_periodically(index.first_targets.size());
@@ -67,6 +75,8 @@ bool references_first_target(const SnapshotIndex& index, const Candidate& candid
     return std::ranges::contains(target->second->arrivals, candidate.arrival_node_id, &Arrival::node_id);
 }
 
+} // namespace
+
 bool valid_cost(const PairEstimate& estimate) {
     if (const auto* bound = std::get_if<ApproachLowerBound>(&estimate.value))
         return bound->time.count() >= 0;
@@ -75,8 +85,6 @@ bool valid_cost(const PairEstimate& estimate) {
                cost->empty_distance_m >= 0;
     return true;
 }
-
-} // namespace
 
 std::expected<void, PlanningError>
 validate(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates,
@@ -95,17 +103,9 @@ validate(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estim
             return std::unexpected(PlanningError::InvalidConstraint);
     }
 
-    std::set<Candidate> seen;
-    for (const auto& estimate : estimates) {
-        budget.check_periodically(seen.size());
-        if (estimate.source != snapshot.id) return std::unexpected(PlanningError::SnapshotMismatch);
-        if (!references_first_target(*index, estimate.candidate))
-            return std::unexpected(PlanningError::UnknownCandidate);
-        if (!seen.insert(estimate.candidate).second)
-            return std::unexpected(PlanningError::DuplicateEstimate);
-        if (!valid_cost(estimate)) return std::unexpected(PlanningError::InvalidEstimate);
-    }
-    return {};
+    return validate_estimates(snapshot.id, estimates, budget, [&](const Candidate& candidate) {
+        return references_first_target(*index, candidate);
+    });
 }
 
 } // namespace mission_planning_core::planning

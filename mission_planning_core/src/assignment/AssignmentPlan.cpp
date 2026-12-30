@@ -15,16 +15,18 @@ using Owners = std::map<std::string_view, QueueRank>;
 using Routes = std::vector<estimation::RouteOption>;
 
 WaitReason waiting_reason(const estimation::MissionRoutes& mission, const Owners& owners,
-                          AssignmentStatus status) {
-    if (mission.by_robot.empty() && mission.unavailable != WaitReason::MissingEstimate)
+                          AssignmentStatus status, AssignmentResource resource) {
+    if (mission.by_resource.empty() && mission.unavailable != WaitReason::MissingEstimate)
         return mission.unavailable;
     if (status == AssignmentStatus::NeedsEstimates) return WaitReason::MissingEstimate;
-    if (mission.by_robot.empty()) return WaitReason::TimeLimit;
-    for (const auto& [robot, route] : mission.by_robot) {
+    if (mission.by_resource.empty()) return WaitReason::TimeLimit;
+    for (const auto& [resource_id, route] : mission.by_resource) {
         // В решённой группе все кандидаты оставшейся заявки уже назначены.
-        const auto owner = owners.find(robot);
+        const auto owner = owners.find(resource_id);
         if (owner == owners.end()) return WaitReason::TimeLimit;
-        if (owner->second >= mission.rank) return WaitReason::RobotAssignedElsewhere;
+        if (owner->second >= mission.rank)
+            return resource == AssignmentResource::Robot ? WaitReason::RobotAssignedElsewhere
+                                                         : WaitReason::SlotAssignedElsewhere;
     }
     return WaitReason::HigherPriority;
 }
@@ -34,7 +36,7 @@ std::vector<WaitingMission> waiting_missions(const estimation::EstimateBatch& ba
     Owners owners;
     for (const auto& assignment : result.assignments) {
         const auto& pair = assignment.candidate;
-        owners.emplace(pair.robot_id, batch.missions.at(pair.mission_id).rank);
+        owners.emplace(resource_id(pair, batch.resource), batch.missions.at(pair.mission_id).rank);
     }
     std::vector<WaitingMission> waiting;
     auto assigned = result.assignments.begin();
@@ -42,7 +44,7 @@ std::vector<WaitingMission> waiting_missions(const estimation::EstimateBatch& ba
         if (assigned != result.assignments.end() && assigned->candidate.mission_id == id)
             ++assigned;
         else
-            waiting.push_back({id, waiting_reason(mission, owners, result.status)});
+            waiting.push_back({id, waiting_reason(mission, owners, result.status, batch.resource)});
     }
     return waiting;
 }
@@ -71,18 +73,19 @@ void record_group(const Routes& selected, Routes& pending, AssignmentResult& res
 
 } // namespace
 
-AssignmentResult plan(const AssignmentSnapshot& snapshot, const CandidateSet& prepared,
+AssignmentResult plan(const AssignmentProblem& problem,
                       std::span<const PairEstimate> estimates, TimeBudget budget,
                       AssignmentCheckpoint checkpoint) {
+    const auto& prepared = problem.prepared;
     const estimation::EstimateSelector selector;
-    auto batch = selector.collect(snapshot, prepared, estimates, budget);
+    auto batch = selector.collect(problem, estimates, budget);
     AssignmentResult result;
     result.source = prepared.source;
     result.missing_masses = prepared.missing_masses;
     Routes pending;
-    AssignmentSolver solver(snapshot.id, budget, std::move(checkpoint));
+    AssignmentSolver solver(prepared.source, problem.resource, budget, std::move(checkpoint));
     try {
-        for (const auto& group : independent_groups(snapshot, prepared.queue, batch, budget)) {
+        for (const auto& group : independent_groups(problem, batch, budget)) {
             budget.check();
             if (group.missing_initial) continue;
             auto routes = batch.best_approaches(group.queue, budget);
