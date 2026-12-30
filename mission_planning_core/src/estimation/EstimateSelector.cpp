@@ -10,9 +10,11 @@ namespace {
 
 // Оценка сама по себе не даёт допуск. Сопоставляем её с конкретным подъездом после фильтра.
 std::vector<const PairEstimate*> match_estimates(std::span<const Candidate> candidates,
-                                                std::span<const PairEstimate> estimates) {
+                                                std::span<const PairEstimate> estimates, TimeBudget budget) {
     std::vector<const PairEstimate*> matched(candidates.size());
+    std::size_t checked = 0;
     for (const auto& estimate : estimates) {
+        budget.check_periodically(checked++);
         const auto it = std::ranges::lower_bound(candidates, estimate.candidate);
         if (it != candidates.end() && *it == estimate.candidate)
             matched[it - candidates.begin()] = &estimate;
@@ -58,15 +60,23 @@ void collect_approach(EstimateBatch& batch, const Candidate& candidate, const Pa
 
 } // namespace
 
-std::vector<RouteOption> EstimateBatch::best_approaches() const {
+std::vector<RouteOption> EstimateBatch::best_approaches(std::span<const QueueEntry> group,
+                                                       TimeBudget budget) const {
     std::vector<RouteOption> routes;
-    for (const auto& [id, mission] : missions)
-        for (const auto& [robot, route] : mission.by_robot) routes.push_back(route);
+    std::size_t count = 0;
+    for (const auto& entry : group) count += missions.at(entry.mission_id).by_robot.size();
+    routes.reserve(count);
+    for (const auto& entry : group) {
+        for (const auto& [robot, route] : missions.at(entry.mission_id).by_robot) {
+            budget.check_periodically(routes.size());
+            routes.push_back(route);
+        }
+    }
     return routes;
 }
 
 EstimateBatch EstimateSelector::collect(const AssignmentSnapshot& snapshot, const CandidateSet& prepared,
-                                         std::span<const PairEstimate> estimates) const {
+                                         std::span<const PairEstimate> estimates, TimeBudget budget) const {
     EstimateBatch batch;
     for (const auto& entry : prepared.queue)
         batch.missions.emplace(entry.mission_id, MissionRoutes{entry.rank, WaitReason::NoAvailableRobot, {}});
@@ -74,9 +84,11 @@ EstimateBatch EstimateSelector::collect(const AssignmentSnapshot& snapshot, cons
         if (mission.requested_robot_id)
             batch.missions.at(mission.mission_id).unavailable = WaitReason::RequestedRobotUnavailable;
 
-    const auto matched = match_estimates(prepared.candidates, estimates);
-    for (std::size_t i = 0; i < prepared.candidates.size(); ++i)
+    const auto matched = match_estimates(prepared.candidates, estimates, budget);
+    for (std::size_t i = 0; i < prepared.candidates.size(); ++i) {
+        budget.check_periodically(i);
         collect_approach(batch, prepared.candidates[i], matched[i]);
+    }
     return batch;
 }
 

@@ -14,9 +14,11 @@ namespace {
 using Reason = ExclusionReason;
 using Restrictions = std::map<std::pair<std::string_view, std::string_view>, std::string_view>;
 
-Restrictions restrictions(const AssignmentSnapshot& snapshot) {
+Restrictions restrictions(const AssignmentSnapshot& snapshot, TimeBudget budget) {
     Restrictions index;
+    std::size_t checked = 0;
     for (const auto& rule : snapshot.pair_constraints) {
+        budget.check_periodically(checked++);
         auto [it, inserted] = index.try_emplace({rule.mission_id, rule.robot_id}, rule.reason);
         if (!inserted && rule.reason < it->second) it->second = rule.reason;
     }
@@ -118,11 +120,12 @@ step_approaches(const RobotSnapshot& robot, const MissionStep& step, std::size_t
 }
 
 std::optional<Rejection> collect_approaches(const RobotSnapshot& robot, const MissionRequest& job,
-                                            std::vector<Candidate>& candidates) {
+                                            std::vector<Candidate>& candidates, TimeBudget budget) {
     const auto& steps = job.requirements.steps;
     std::vector<Approaches> approaches;
     approaches.reserve(steps.size());
     for (std::size_t i = 0; i < steps.size(); ++i) {
+        if (i != 0) budget.check_periodically(i);
         auto allowed = step_approaches(robot, steps[i], i);
         if (!allowed) return allowed.error();
         approaches.push_back(std::move(*allowed));
@@ -130,8 +133,10 @@ std::optional<Rejection> collect_approaches(const RobotSnapshot& robot, const Mi
 
     const auto before = candidates.size();
     std::optional<Rejection> denied;
+    std::size_t visited = 0;
     for (const auto* first : approaches.front()) {
-        if (auto failure = check_cargo(robot, job.requirements, *first, approaches)) {
+        budget.check_periodically(++visited);
+        if (auto failure = check_cargo(robot, job.requirements, *first, approaches, budget)) {
             if (!denied) denied = std::move(failure);
             continue;
         }
@@ -142,9 +147,9 @@ std::optional<Rejection> collect_approaches(const RobotSnapshot& robot, const Mi
 }
 
 void consider(const MissionRequest& job, const RobotSnapshot& robot, const Restrictions& excluded,
-              CandidateSet& result) {
+              CandidateSet& result, TimeBudget budget) {
     auto failure = eligibility(robot, job, excluded);
-    if (!failure) failure = collect_approaches(robot, job, result.candidates);
+    if (!failure) failure = collect_approaches(robot, job, result.candidates, budget);
     if (failure) {
         result.exclusions.push_back({job.mission_id, robot.robot_id, failure->reason,
                                      std::move(failure->detail), failure->step_index});
@@ -153,13 +158,18 @@ void consider(const MissionRequest& job, const RobotSnapshot& robot, const Restr
 
 } // namespace
 
-CandidateSet CandidateFilter::prepare(const AssignmentSnapshot& snapshot) const {
+CandidateSet CandidateFilter::prepare(const AssignmentSnapshot& snapshot, TimeBudget budget) const {
     CandidateSet result;
     result.source = snapshot.id;
-    const auto excluded = restrictions(snapshot);
+    const auto excluded = restrictions(snapshot, budget);
     for (const auto& job : snapshot.missions) {
+        budget.check();
         if (!job.requested_robot_id) {
-            for (const auto& robot : snapshot.robots) consider(job, robot, excluded, result);
+            std::size_t checked = 0;
+            for (const auto& robot : snapshot.robots) {
+                budget.check_periodically(checked++);
+                consider(job, robot, excluded, result, budget);
+            }
             continue;
         }
         const auto robot = std::ranges::find(snapshot.robots, *job.requested_robot_id, &RobotSnapshot::robot_id);
@@ -167,10 +177,12 @@ CandidateSet CandidateFilter::prepare(const AssignmentSnapshot& snapshot) const 
             result.exclusions.push_back({job.mission_id, *job.requested_robot_id,
                                          Reason::RequestedRobotMissing, {}, {}});
         } else {
-            consider(job, *robot, excluded, result);
+            consider(job, *robot, excluded, result, budget);
         }
     }
+    budget.check();
     std::ranges::sort(result.candidates);
+    budget.check();
     std::ranges::sort(result.exclusions, {}, [](const auto& item) {
         return std::tie(item.mission_id, item.robot_id);
     });

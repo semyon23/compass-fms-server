@@ -33,7 +33,7 @@ std::optional<Vertex> closest(const std::vector<Label>& labels) {
 
 } // namespace
 
-MinCostMaxFlow::MinCostMaxFlow(std::size_t vertex_count) : outgoing_(vertex_count) {}
+MinCostMaxFlow::MinCostMaxFlow(std::size_t vertex_count) : outgoing_(vertex_count), potential_(vertex_count) {}
 
 MinCostMaxFlow::Edge MinCostMaxFlow::add_edge(Vertex from, Vertex to, std::size_t capacity, Cost cost) {
     assert(from < outgoing_.size() && to < outgoing_.size() && cost >= 0);
@@ -50,17 +50,20 @@ std::size_t MinCostMaxFlow::flow(Edge edge) const {
 }
 
 std::vector<MinCostMaxFlow::Edge>
-MinCostMaxFlow::shortest_path(Vertex source, Vertex sink, std::vector<Cost>& potential) const {
+MinCostMaxFlow::shortest_path(Vertex source, Vertex sink, TimeBudget budget) {
     std::vector<Label> labels(outgoing_.size());
     labels[source].distance = 0;
+    std::size_t visited = 0;
     while (const auto u = closest(labels)) {
+        budget.check();
         labels[*u].settled = true;
-        const Cost offset = *labels[*u].distance + potential[*u];
+        const Cost offset = *labels[*u].distance + potential_[*u];
         for (const auto edge : outgoing_[*u]) {
+            budget.check_periodically(visited++);
             const auto& arc = arcs_[edge];
             auto& next = labels[arc.to];
             if (!arc.residual || next.settled) continue;
-            Cost distance = offset + arc.cost - potential[arc.to];
+            Cost distance = offset + arc.cost - potential_[arc.to];
             if (next.distance && *next.distance <= distance) continue;
             next.distance = std::move(distance);
             next.incoming = edge;
@@ -70,7 +73,7 @@ MinCostMaxFlow::shortest_path(Vertex source, Vertex sink, std::vector<Cost>& pot
 
     // После пересчёта приведённая стоимость доступных дуг остаётся неотрицательной.
     for (Vertex v = 0; v < labels.size(); ++v)
-        if (labels[v].distance) potential[v] += *labels[v].distance;
+        if (labels[v].distance) potential_[v] += *labels[v].distance;
 
     std::vector<Edge> path;
     for (Vertex v = sink; v != source; ) {
@@ -90,11 +93,12 @@ void MinCostMaxFlow::augment(const std::vector<Edge>& path) {
     }
 }
 
-void MinCostMaxFlow::solve(Vertex source, Vertex sink) {
+void MinCostMaxFlow::solve(Vertex source, Vertex sink, TimeBudget budget) {
     assert(source < outgoing_.size() && sink < outgoing_.size() && source != sink);
-    std::vector<Cost> potential(outgoing_.size());
+    // Потенциалы и остаточные ёмкости меняются вместе, без прерывания между ними.
     for (;;) {
-        const auto path = shortest_path(source, sink, potential);
+        budget.check();
+        const auto path = shortest_path(source, sink, budget);
         if (path.empty()) return;
         augment(path);
     }

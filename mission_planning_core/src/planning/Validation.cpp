@@ -1,5 +1,7 @@
 #include "Validation.hpp"
 
+#include "TimeBudget.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -24,11 +26,12 @@ bool valid_target(const MissionStep& step) {
     return true;
 }
 
-std::expected<SnapshotIndex, PlanningError> index_snapshot(const AssignmentSnapshot& snapshot) {
+std::expected<SnapshotIndex, PlanningError> index_snapshot(const AssignmentSnapshot& snapshot, TimeBudget budget) {
     if (snapshot.id.map_id.empty()) return std::unexpected(PlanningError::MissingMapId);
 
     SnapshotIndex index;
     for (const auto& robot : snapshot.robots) {
+        budget.check_periodically(index.robots.size());
         if (robot.robot_id.empty()) return std::unexpected(PlanningError::MissingRobotId);
         if (!index.robots.insert(robot.robot_id).second)
             return std::unexpected(PlanningError::DuplicateRobotId);
@@ -39,6 +42,7 @@ std::expected<SnapshotIndex, PlanningError> index_snapshot(const AssignmentSnaps
         }
     }
     for (const auto& mission : snapshot.missions) {
+        budget.check_periodically(index.first_targets.size());
         if (mission.mission_id.empty()) return std::unexpected(PlanningError::MissingMissionId);
         if (mission.queued_at > snapshot.calculation_time)
             return std::unexpected(PlanningError::InvalidQueueTime);
@@ -79,9 +83,13 @@ validate(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estim
          const PlanningOptions& options) {
     if (options.protection_after_wait.count() < 0)
         return std::unexpected(PlanningError::InvalidProtectionThreshold);
-    const auto index = index_snapshot(snapshot);
+    const TimeBudget budget(options.time_limit_reached);
+    budget.check();
+    const auto index = index_snapshot(snapshot, budget);
     if (!index) return std::unexpected(index.error());
+    std::size_t checked = 0;
     for (const auto& constraint : snapshot.pair_constraints) {
+        budget.check_periodically(checked++);
         if (!index->robots.contains(constraint.robot_id) ||
             !index->first_targets.contains(constraint.mission_id) || constraint.reason.empty())
             return std::unexpected(PlanningError::InvalidConstraint);
@@ -89,6 +97,7 @@ validate(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estim
 
     std::set<Candidate> seen;
     for (const auto& estimate : estimates) {
+        budget.check_periodically(seen.size());
         if (estimate.source != snapshot.id) return std::unexpected(PlanningError::SnapshotMismatch);
         if (!references_first_target(*index, estimate.candidate))
             return std::unexpected(PlanningError::UnknownCandidate);

@@ -60,6 +60,7 @@ std::optional<Reason> mass_denial(const Manifest& aboard, const Load& load,
 struct Devices {
     const RobotCapabilities& robot;
     std::vector<std::size_t> groups;
+    TimeBudget budget;
 };
 
 Transition pick(const Manifest& aboard, const Load& load, const Devices& devices,
@@ -157,7 +158,9 @@ Transition at_station(const Alternatives& before, const MissionStep& step,
     for (const auto& op : step.load_operations) {
         Alternatives next;
         std::optional<Reason> failure;
+        std::size_t checked = 0;
         for (const auto& aboard : states) {
+            devices.budget.check_periodically(checked++);
             auto options = op.action == LoadAction::Pick
                 ? pick(aboard, op.load, devices, station)
                 : drop(aboard, op.load, devices.robot, station);
@@ -176,14 +179,14 @@ Transition at_station(const Alternatives& before, const MissionStep& step,
 } // namespace
 
 std::optional<Rejection> check_cargo(const RobotSnapshot& robot, const MissionRequirements& mission,
-                                     const Arrival& first, std::span<const Approaches> approaches) {
+                                     const Arrival& first, std::span<const Approaches> approaches, TimeBudget budget) {
     const auto& steps = mission.steps;
     if (robot.current_loads.empty() && std::ranges::all_of(steps, [](const auto& step) {
             return step.load_operations.empty();
         }))
         return {};
 
-    const Devices devices{robot.capabilities, position_groups(robot.capabilities, mission)};
+    const Devices devices{robot.capabilities, position_groups(robot.capabilities, mission), budget};
     auto initial = initial_manifest(devices, robot.current_loads);
     if (!initial) return Rejection{initial.error()};
     Alternatives states;
@@ -193,6 +196,7 @@ std::optional<Rejection> check_cargo(const RobotSnapshot& robot, const MissionRe
         Alternatives next;
         std::optional<Rejection> failure;
         for (const auto* arrival : approaches[i]) {
+            budget.check();
             if (i == 0 && arrival != &first) continue;
             auto options = at_station(states, steps[i], devices, arrival->station);
             if (!options) {

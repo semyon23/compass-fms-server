@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TimeBudget.hpp"
+
 #include <boost/multiprecision/cpp_int.hpp>
 
 #include <cstddef>
@@ -17,7 +19,7 @@ public:
     explicit MinCostMaxFlow(std::size_t vertex_count);
 
     Edge add_edge(Vertex from, Vertex to, std::size_t capacity, Cost cost);
-    void solve(Vertex source, Vertex sink);
+    void solve(Vertex source, Vertex sink, TimeBudget budget);
     [[nodiscard]] std::size_t flow(Edge edge) const;
 
 private:
@@ -28,11 +30,12 @@ private:
     };
 
     [[nodiscard]] std::vector<Edge>
-    shortest_path(Vertex source, Vertex sink, std::vector<Cost>& potential) const;
+    shortest_path(Vertex source, Vertex sink, TimeBudget budget);
     void augment(const std::vector<Edge>& path);
 
     std::vector<Arc> arcs_;
     std::vector<std::vector<Edge>> outgoing_;
+    std::vector<Cost> potential_;
 };
 
 } // namespace mission_planning_core::algorithms

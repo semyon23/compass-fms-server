@@ -4,6 +4,7 @@
 
 #include <compare>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -126,6 +127,19 @@ struct QueueReview {
     bool operator==(const QueueReview&) const = default;
 };
 
+namespace assignment {
+struct SearchState;
+}
+
+// Control может вернуть непрозрачный снимок прерванного поиска в следующем цикле.
+using AssignmentCheckpoint = std::shared_ptr<const assignment::SearchState>;
+
+// Если время закончилось во время внешнего запроса, повторный расчёт уже не нужен.
+struct TimeLimitFallback {
+    std::vector<Assignment> assignments;
+    std::vector<WaitingMission> waiting;
+};
+
 struct AssignmentResult {
     SnapshotId source;
     AssignmentStatus status{AssignmentStatus::Complete};
@@ -134,6 +148,11 @@ struct AssignmentResult {
     std::vector<WaitingMission> waiting;
     std::vector<MissingLoadMass> missing_masses; // По операциям исходного снимка, без дублей по роботам.
     EstimateRequest estimate_request{EstimateRequest::None}; // Один вид запроса для всего estimates_needed.
+    std::optional<TimeLimitFallback> on_time_limit{}; // Только при NeedsEstimates, для того же снимка.
+
+    AssignmentCheckpoint checkpoint{}; // Только для возобновления. Не даёт права назначать робота.
+
+    [[nodiscard]] AssignmentResult finish_at_time_limit() &&;
 };
 
 } // namespace mission_planning_core

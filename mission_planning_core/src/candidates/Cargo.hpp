@@ -1,5 +1,6 @@
 #pragma once
 
+#include "TimeBudget.hpp"
 #include "mission_planning_core/AssignmentResult.hpp"
 
 #include <optional>
@@ -19,6 +20,6 @@ struct Rejection {
 // Проверяем, есть ли продолжение с выбранного первого подъезда через все грузовые операции.
 [[nodiscard]] std::optional<Rejection>
 check_cargo(const RobotSnapshot& robot, const MissionRequirements& mission,
-            const Arrival& first, std::span<const Approaches> approaches);
+            const Arrival& first, std::span<const Approaches> approaches, TimeBudget budget);
 
 } // namespace mission_planning_core::candidates

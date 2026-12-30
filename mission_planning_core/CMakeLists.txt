@@ -10,6 +10,7 @@ add_library(mission_planning_core STATIC
     src/assignment/AssignmentPlan.cpp
     src/assignment/AssignmentPolicy.cpp
     src/assignment/AssignmentSolver.cpp
+    src/assignment/PartialAssignment.cpp
     src/candidates/CandidateFilter.cpp
     src/candidates/Cargo.cpp
     src/candidates/LoadCompatibility.cpp

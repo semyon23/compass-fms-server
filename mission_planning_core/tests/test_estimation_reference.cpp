@@ -1,5 +1,6 @@
 #include "AssignmentCase.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
@@ -150,6 +151,64 @@ TEST_CASE("A delayed first approach needs just one extra route in the synthetic 
     REQUIRE(run.result.assignments.size() == static_cast<std::size_t>(jobs));
     CHECK(run.result.assignments.front().candidate.robot_id == "R" + std::to_string(jobs + 1));
     compare_with_full(run.result, full.solve());
+}
+
+TEST_CASE("Independent components agree with a single flow on all three by three graphs",
+          "[budget][reference]") {
+    AssignmentCase joined(3, 3);
+    joined.mission(1).priority = MissionPriority::Critical;
+    joined.mission(3).confirmed_skips = 2;
+    auto split = joined;
+    for (auto& mission : split.snapshot.missions) {
+        auto& step = mission.requirements.steps.front();
+        step.target_id = "station-" + mission.mission_id;
+        step.arrivals.front().node_id = "node-" + mission.mission_id;
+    }
+
+    std::size_t nonempty_partial = 0;
+    for (int mask = 0; mask < 512; ++mask) {
+        CAPTURE(mask);
+        joined.estimates.clear();
+        split.estimates.clear();
+        for (int m = 1; m <= 3; ++m) {
+            for (int r = 1; r <= 3; ++r) {
+                const int bit = 3 * (m - 1) + r - 1;
+                auto& route = joined.route(m, r, (1 + (m + r) % 3) * 1s, (r * m) % 3);
+                if (!(mask & (1 << bit))) route.value = EstimateIssue::NoPathInWindow;
+                const auto& step = split.mission(m).requirements.steps.front();
+                auto& separate = split.route(m, r, 0ms, 0, step.arrivals.front().node_id);
+                separate.candidate.target_id = step.target_id;
+                separate.value = route.value;
+            }
+        }
+        // Одна общая цель заставляет решать задачу единым потоком с теми же ценами.
+        const auto reference = joined.solve();
+        const auto complete = split.solve();
+        REQUIRE(pairs(complete) == pairs(reference));
+        REQUIRE(complete.waiting.size() == reference.waiting.size());
+        for (std::size_t i = 0; i < reference.waiting.size(); ++i) {
+            CHECK(complete.waiting[i].mission_id == reference.waiting[i].mission_id);
+            CHECK(complete.waiting[i].reason == reference.waiting[i].reason);
+        }
+
+        for (auto& route : split.estimates) {
+            if (!std::holds_alternative<ApproachCost>(route.value)) continue;
+            const auto original = route.value;
+            route.value = ApproachLowerBound{0ms};
+            const auto result = split.solve().finish_at_time_limit();
+            route.value = original;
+            if (result.status == AssignmentStatus::Partial && !result.assignments.empty())
+                ++nonempty_partial;
+            REQUIRE(result.estimates_needed.empty());
+            for (const auto& assigned : result.assignments) {
+                const auto it = std::ranges::find(complete.assignments, assigned.candidate, &Assignment::candidate);
+                REQUIRE(it != complete.assignments.end());
+                CHECK(it->approach.time == assigned.approach.time);
+                CHECK(it->approach.empty_distance_m == assigned.approach.empty_distance_m);
+            }
+        }
+    }
+    CHECK(nonempty_partial > 0);
 }
 
 } // namespace

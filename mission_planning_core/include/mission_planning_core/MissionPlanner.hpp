@@ -25,7 +25,8 @@ enum class PlanningError {
     InvalidQueueTime,
     InvalidPriority,
     InvalidProtectionThreshold,
-    InvalidConfirmation
+    InvalidConfirmation,
+    TimeLimit
 };
 
 class MissionPlanner {
@@ -35,7 +36,7 @@ public:
 
     [[nodiscard]] std::expected<AssignmentResult, PlanningError>
     assign(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates = {},
-           const PlanningOptions& options = {}) const;
+           const PlanningOptions& options = {}, AssignmentCheckpoint checkpoint = {}) const;
 
     // Control передаёт исходный снимок и только состоявшиеся назначения. История остаётся в Control.
     [[nodiscard]] std::expected<QueueReview, PlanningError>
