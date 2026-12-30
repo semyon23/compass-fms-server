@@ -167,6 +167,50 @@ TEST_CASE("A mandatory exit and its removal wake the affected extension", "[sele
     CHECK(released.plans.front().base_end == 1);
 }
 
+TEST_CASE("A retained return can move another robot's first safe stop to the next node", "[selective]") {
+    FlowFixture fleet({.nodes = {{"A", {0, 0}}, {"T", {5, 0}}, {"C", {-5, 0}}, {"P", {-10, 0}},
+                                 {"X", {0, 2}}, {"Y", {12, 2}}},
+                       .edges = {{"at", "A", "T"}, {"ta", "T", "A"}, {"ac", "A", "C"}, {"pc", "P", "C"},
+                                 {"xy", "X", "Y"}, {"yx", "Y", "X"}}});
+    fleet.set_path("R1", "A", {"at", "ta", "ac"}, 1);
+    fleet.set_path("R2", "X", {"xy", "yx"}, 1);
+    fleet.set_path("R3", "P", {"pc"}, 0);
+
+    fleet.at_node(1);
+    auto& second = fleet.snapshot.executions[1];
+    second.observation->visit = 1;
+    second.observation->node_id = fleet.snapshot.robots[1].node_id = "Y";
+    for (auto i : {0, 1}) {
+        auto& current = fleet.snapshot.executions[i];
+        current.operations.push_back({"unload", 1, {}, 0ms});
+        current.observation->status = MotionStatus::Operating;
+    }
+    fleet.accept();
+    // Снятие прогноза R2 не освобождает выезд из Y. При зазоре 2 м он мешает R1 остановиться в A.
+    second.edges.resize(1);
+
+    SECTION("C remains available when there is room to stop at A") {
+        CHECK(compare_reviews(fleet).plans.at(2).base_end == 1);
+    }
+    SECTION("C stays protected across feedback and loss of both forecasts") {
+        fleet.snapshot.minimum_robot_gap_m = 2.;
+        const auto result = compare_reviews(fleet);
+        REQUIRE(result.waiting.cycles.empty());
+        CHECK(result.flow.limits.at("R3").reason == FlowReason::RequiredExit);
+        CHECK(result.plans.at(2).reason == FlowReason::RequiredExit);
+        CHECK(result.plans.at(2).required.empty());
+
+        complete(fleet, result, NotIssued);
+        const auto repeated = compare_reviews(fleet);
+        CHECK(repeated.plans.at(2).reason == FlowReason::RequiredExit);
+        complete(fleet, repeated, NotIssued);
+        fleet.execution().edges.resize(1);
+        const auto removed = compare_reviews(fleet);
+        CHECK(removed.plans.at(2).base_end == 0);
+        CHECK(removed.plans.at(2).reason == FlowReason::RequiredExit);
+    }
+}
+
 TEST_CASE("A new load, status or command changes only the relevant review", "[selective]") {
     auto fleet = waiting_fleet();
     auto& path = fleet.snapshot.executions[3];

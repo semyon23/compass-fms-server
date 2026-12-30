@@ -2,6 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <limits>
+
 namespace traffic_planning_core::test {
 namespace {
 
@@ -86,6 +89,39 @@ TEST_CASE("Removing a forecast during the same step cannot erase the protected r
     REQUIRE(plan.waiting.returns.size() == 1);
     CHECK(plan.flow.limits.at("R2").through == 0);
     CHECK(plan.waiting.returns == fleet.state.returns);
+}
+
+TEST_CASE("A malformed stored return is rejected before resolving affected stops", "[deadlock]") {
+    auto fleet = dead_end();
+    fleet.accept();
+    REQUIRE(fleet.state.returns.size() == 1);
+    auto& saved = fleet.state.returns.front();
+    SECTION("non-finite gap") { saved.minimum_gap_m = std::numeric_limits<double>::quiet_NaN(); }
+    SECTION("negative gap") { saved.minimum_gap_m = -1.; }
+    SECTION("missing area") { saved.area = {}; }
+    const auto result = fleet.plan();
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == PlanningError::InvalidReservation);
+}
+
+TEST_CASE("A chain of protected returns reaches the last affected stop regardless of input order", "[deadlock]") {
+    SippFixture fleet({.nodes = {{"X", {0, 2}}, {"Y", {12, 2}}, {"A", {0, 0}}, {"T", {5, 0}},
+                                 {"C", {-5, 0}}, {"P", {-5, -2}}, {"Z", {-5, -8}}, {"Q", {-10, -2}}},
+                       .edges = {{"xy", "X", "Y"}, {"yx", "Y", "X"}, {"at", "A", "T"}, {"ta", "T", "A"},
+                                 {"ac", "A", "C"}, {"pz", "P", "Z"}, {"zp", "Z", "P"}, {"pq", "P", "Q"}}});
+    fleet.snapshot.minimum_robot_gap_m = 2.;
+    fleet.set_path("R1", "X", {"xy", "yx"}, 1);
+    fleet.set_path("R2", "A", {"at", "ta", "ac"}, 1);
+    fleet.set_path("R3", "P", {"pz", "zp", "pq"}, 1);
+    // X исключает остановку в A. Продление защиты до C исключает остановку в P.
+    const auto plan = fleet.plan().value();
+    REQUIRE(plan.waiting.returns.size() == 3);
+    const auto& last = plan.waiting.returns.back();
+    REQUIRE(last.robot_id == "R3");
+    CHECK(last.area.overlaps(location(-10, -2).area));
+
+    std::ranges::reverse(fleet.snapshot.executions);
+    CHECK(fleet.plan().value().waiting.returns == plan.waiting.returns);
 }
 
 TEST_CASE("Discarding an inferred return does not install it in planning state", "[deadlock]") {

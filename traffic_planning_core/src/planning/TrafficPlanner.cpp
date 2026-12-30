@@ -170,6 +170,25 @@ struct FleetAssessment {
                 original.max_route_expansions, original.group_search, original.admission};
     }
 
+    void protect_returns(const PlanningRequest& request) {
+        auto& returns = result.waiting.returns;
+        returns = deadlocks::known_returns(request, estimates, result.reservations);
+        if (returns.empty()) return;
+
+        annotated = request.snapshot;
+        auto& exits = annotated->required_exits;
+        // Чужой выезд может сдвинуть первую допустимую остановку только дальше по пути.
+        // Уточняем защиту до совпадения границ на конечных маршрутах всех участников.
+        for (;;) {
+            exits.resize(request.snapshot.required_exits.size());
+            exits.insert(exits.end(), returns.begin(), returns.end());
+            if (returns.size() == 1) return;
+            auto next = deadlocks::known_returns(input(request), estimates, result.reservations);
+            if (next == returns) return;
+            returns = std::move(next);
+        }
+    }
+
     void publish_motion() {
         for (auto& estimate : estimates) result.motion.push_back(std::move(estimate.report));
     }
@@ -177,7 +196,8 @@ struct FleetAssessment {
 
 std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest& request) {
     FleetAssessment fleet{{request.snapshot.id, {}}, {}};
-    auto& [result, estimates, annotated] = fleet;
+    auto& result = fleet.result;
+    auto& estimates = fleet.estimates;
     result.based_on = request.state.last_applied;
     result.now = request.snapshot.now;
     std::set<std::string> seen;
@@ -192,12 +212,7 @@ std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest
     if (!table) return std::unexpected(table.error());
     result.reservations = std::move(*table);
     if (auto valid = state::reconcile(request, result); !valid) return std::unexpected(valid.error());
-    result.waiting.returns = deadlocks::known_returns(request, estimates, result.reservations);
-    if (!result.waiting.returns.empty()) {
-        annotated = request.snapshot;
-        auto& exits = annotated->required_exits;
-        exits.insert(exits.end(), result.waiting.returns.begin(), result.waiting.returns.end());
-    }
+    fleet.protect_returns(request);
     const auto input = fleet.input(request);
     for (std::size_t i = 0; i < estimates.size(); ++i) {
         auto checked = assess_execution(input, input.snapshot.executions[i], estimates[i], result);

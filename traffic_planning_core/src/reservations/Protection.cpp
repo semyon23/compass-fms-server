@@ -228,9 +228,14 @@ std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& re
         auto result = protect_stationary(table.robots[robot.robot_id], request, resources, robot);
         if (!result) return std::unexpected(result.error());
     }
+    const auto valid_exit = [](const RequiredExit& exit) {
+        return !exit.area.empty() && std::isfinite(exit.minimum_gap_m) && exit.minimum_gap_m >= 0;
+    };
+    if (!std::ranges::all_of(request.state.returns, valid_exit)) {
+        return std::unexpected(PlanningError::InvalidReservation);
+    }
     for (const auto& exit : snapshot.required_exits) {
-        if (exit.area.empty() || !std::isfinite(exit.minimum_gap_m) || exit.minimum_gap_m < 0 ||
-            !table.robots.contains(exit.robot_id)) {
+        if (!valid_exit(exit) || !table.robots.contains(exit.robot_id)) {
             return std::unexpected(PlanningError::InvalidReservation);
         }
     }
