@@ -21,6 +21,7 @@ add_executable(traffic_planning_core_tests
     integration/test_admission.cpp
     integration/test_command_feedback.cpp
     integration/test_cycle_recovery.cpp
+    integration/test_reconnection.cpp
     scenarios/test_delivery.cpp
     scenarios/test_base_selection.cpp
     scenarios/test_base_horizon.cpp

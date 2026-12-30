@@ -54,6 +54,7 @@ add_library(traffic_planning_core STATIC
     src/state/PassageQueue.cpp
     src/state/CommandFeedback.cpp
     src/state/PlanningCycle.cpp
+    src/state/Reconnection.cpp
 )
 add_library(traffic_planning_core::traffic_planning_core ALIAS traffic_planning_core)
 target_compile_features(traffic_planning_core PUBLIC cxx_std_23)

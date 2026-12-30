@@ -2,6 +2,7 @@
 #include "motion/Continuation.hpp"
 #include "reservations/Resources.hpp"
 #include "geometry/Polygon.hpp"
+#include "state/Reconnection.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -139,7 +140,7 @@ std::expected<void, PlanningError> protect_execution(RobotReservations& records,
 
 std::expected<void, PlanningError> protect_stationary(RobotReservations& records, const PlanningRequest& request,
                                                       const Resources& resources, const RobotState& robot) {
-    if (!robot.stationary) return {};
+    if (!robot.stationary || !state::confirmed_parking(request, robot.robot_id, *robot.stationary)) return {};
     auto fact = *robot.stationary;
     const auto& graph = request.environment.network();
     const auto now = request.snapshot.now;

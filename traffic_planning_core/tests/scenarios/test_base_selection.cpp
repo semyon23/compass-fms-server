@@ -95,6 +95,7 @@ TEST_CASE("A forecast or an unusable pose cannot release B or the way through it
     SECTION("lost localization") { fleet.sample().localized = false; }
     SECTION("disconnected") { fleet.sample().connected = false; }
     SECTION("repeated sequence") { --fleet.sample().sequence; }
+    const bool lost_connection = fleet.execution().observation && !fleet.sample().connected;
     const auto held = choice(fleet, "R2");
     CHECK(held.base_end == 0);
     CHECK(held.required.empty());
@@ -102,6 +103,11 @@ TEST_CASE("A forecast or an unusable pose cannot release B or the way through it
     fleet.execution().observation = fresh;
     fleet.tick(13s);
     fleet.at_node(1);
+    if (lost_connection) {
+        CHECK(choice(fleet, "R2").base_end == 0);
+        const auto loss = fleet.state.connection_losses.at("R1");
+        fleet.snapshot.reconnections["R1"] = {loss.snapshot, fleet.sample().sequence};
+    }
     CHECK(choice(fleet, "R2").base_end == 1);
 }
 

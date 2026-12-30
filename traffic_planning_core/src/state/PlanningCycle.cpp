@@ -7,27 +7,6 @@
 
 namespace traffic_planning_core::state {
 
-std::expected<void, PlanningError> reconcile(const PlanningRequest& request, PlanningResult& result) {
-    auto& unresolved = result.unreconciled;
-    unresolved = request.state.unreconciled;
-    for (const auto& [id, status] : request.snapshot.recovery) {
-        if (id.empty()) return std::unexpected(PlanningError::UnknownRobot);
-        if (status == Reconciliation::MissingHistory) {
-            unresolved.insert(id);
-            continue;
-        }
-        const auto robot = result.reservations.robots.find(id);
-        if (status != Reconciliation::Verified || robot == result.reservations.robots.end() ||
-            robot->second.unbounded || !robot->second.occupancy || !robot->second.occupancy->confirmed) {
-            return std::unexpected(PlanningError::UnreconciledExecution);
-        }
-        unresolved.erase(id);
-    }
-    // Потерянная запись журнала может скрывать команду за пределами последней позы.
-    for (const auto& id : unresolved) result.reservations.robots[id].unbounded = true;
-    return {};
-}
-
 Milliseconds review_time(const PlanningResult& result) {
     constexpr Milliseconds interval{200};
     auto next = std::min(result.now, Milliseconds::max() - interval) + interval;
@@ -88,6 +67,7 @@ std::expected<PlanningState, PlanningError> apply(const PlanningState& prior, co
     next.flow = result.flow.memory;
     next.returns = result.waiting.returns;
     next.unreconciled = result.unreconciled;
+    next.connection_losses = result.connection_losses;
     if (!record_progress(prior, next, result)) return mismatch;
     if (auto recorded = record_commands(next, result, feedback); !recorded) return std::unexpected(recorded.error());
     if (auto updated = update_queue(next.queue, result, feedback); !updated) return std::unexpected(updated.error());

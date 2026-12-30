@@ -78,6 +78,8 @@ TEST_CASE("Late confirmation changes protection without implying physical cleara
     fleet.sample().connected = true;
     fleet.at_node(3);
     fleet.advance(6s);
+    const auto loss = fleet.state.connection_losses.at("R1");
+    fleet.snapshot.reconnections["R1"] = {loss.snapshot, fleet.sample().sequence};
     fleet.accept();
     CHECK_FALSE(fleet.state.reservations.blocker("R2", location(5)));
     CHECK(fleet.state.reservations.blocker("R2", location(12))->protection == Protection::Occupied);

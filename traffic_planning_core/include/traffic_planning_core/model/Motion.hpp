@@ -30,6 +30,14 @@ struct ExecutionId {
 
 enum class MotionStatus { Moving, Ready, Operating, Waiting, Interrupted };
 
+struct ConnectionLoss {
+    std::uint64_t snapshot{};
+    Milliseconds at{};
+    bool operator==(const ConnectionLoss&) const = default;
+};
+
+using ConnectionLosses = std::map<std::string, ConnectionLoss, std::less<>>;
+
 struct MotionObservation {
     ExecutionId execution;
     std::uint64_t sequence{};
@@ -94,7 +102,7 @@ struct ExecutionState {
 
 enum class MotionIssue {
     None, MissingObservation, Disconnected, Unlocalized, WrongExecution, StaleObservation,
-    InvalidObservation, UncertainPosition, RegressingProgress, OutsideBase
+    InvalidObservation, UncertainPosition, RegressingProgress, OutsideBase, AwaitingReconnection
 };
 
 enum class StopReason {

@@ -6,6 +6,7 @@
 #include "coordination/deadlocks/Returns.hpp"
 #include "coordination/flow/Review.hpp"
 #include "state/PlanningCycle.hpp"
+#include "state/Reconnection.hpp"
 #include "network/NetworkBuilder.hpp"
 #include "routing/StaticRouting.hpp"
 #include "routing/Junctions.hpp"
@@ -85,7 +86,11 @@ std::expected<reservations::Estimate, PlanningError> estimate(const PlanningRequ
     if (!robot) return std::unexpected(robot.error());
     const motion::AssessmentInput input{request.environment.network(), execution, robot->robot, request.snapshot.now};
     if (auto valid = motion::validate_execution(input); !valid) return std::unexpected(valid.error());
-    const auto progress = motion::locate(input, request.state);
+    auto progress = motion::locate(input, request.state);
+    if (progress) {
+        const auto issue = state::check_reconnection(request, progress->sample);
+        if (issue != MotionIssue::None) progress = std::unexpected(issue);
+    }
     if (!progress) {
         MotionAssessment unknown;
         unknown.execution = execution.id;

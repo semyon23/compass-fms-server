@@ -36,7 +36,13 @@ struct RobotState {
     std::optional<StationaryObservation> stationary{}; // Подтверждённая стоянка без исполняемого пути.
 };
 
-enum class Reconciliation { MissingHistory, Verified };
+enum class Reconciliation { MissingHistory, Verified, Disconnected };
+
+// Control проверил конкретный ответ на запрос после последнего разрыва и сверил исполнение.
+struct ReconnectConfirmation {
+    std::uint64_t disconnect_snapshot;
+    std::uint64_t observation_sequence;
+};
 
 struct PlanningSnapshot {
     SnapshotId id;
@@ -47,8 +53,9 @@ struct PlanningSnapshot {
     std::map<std::string, Polygon, std::less<>> conflict_zones{};
     std::vector<ExecutionId> retired{}; // Control подтвердил прекращение всех прав этого исполнения.
     std::vector<RequiredExit> required_exits{}; // Известные манёвры выезда в этом снимке.
-    std::map<std::string, Reconciliation, std::less<>> recovery{}; // Изменения статуса сверки журнала Control.
+    std::map<std::string, Reconciliation, std::less<>> recovery{}; // События связи и сверки журнала Control.
     double minimum_robot_gap_m{}; // Общий минимум FMS между габаритами с грузом.
+    std::map<std::string, ReconnectConfirmation, std::less<>> reconnections{};
 };
 
 struct GroupSearchOptions {

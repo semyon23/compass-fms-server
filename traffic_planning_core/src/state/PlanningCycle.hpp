@@ -7,7 +7,6 @@
 
 namespace traffic_planning_core::state {
 
-std::expected<void, PlanningError> reconcile(const PlanningRequest& request, PlanningResult& result);
 Milliseconds review_time(const PlanningResult& result);
 std::expected<PlanningState, PlanningError> apply(const PlanningState& prior, const PlanningResult& result,
                                                  const ExecutionFeedback& feedback);

@@ -171,6 +171,7 @@ struct PlanningResult {
     WaitReport waiting{};
     Milliseconds review_at{};
     std::set<std::string> unreconciled{};
+    ConnectionLosses connection_losses{};
 };
 
 } // namespace traffic_planning_core
