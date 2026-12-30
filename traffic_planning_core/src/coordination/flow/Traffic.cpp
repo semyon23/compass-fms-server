@@ -5,6 +5,17 @@
 
 namespace traffic_planning_core::flow {
 
+bool conflict_zone(const ReservationSpace& space) {
+    return std::ranges::any_of(space.resources, [](const auto& use) {
+        return std::holds_alternative<ConflictZoneUse>(use);
+    });
+}
+
+bool Participant::can_hold(const ReservationSpace& space) const {
+    const auto& visits = report.visits;
+    return visits.at(space.visit - visits.front().visit).stop == StopReason::Candidate && !conflict_zone(space);
+}
+
 bool Participant::pending() const {
     return execution.command_pending || (records.route && records.route->pending);
 }
@@ -48,25 +59,7 @@ Traffic::Traffic(const PlanningRequest& input, const PlanningResult& result)
         }
         for (const auto& claim : records.committed) collect_rights(id, claim.space, false);
     }
-    for (const auto& [id, robot] : robots) {
-        const auto& path = robot.execution;
-        if (!robot.ready() || path.base_end >= path.edges.size()) continue;
-        if (robot.proposal && !robot.follows_route(path.base_end)) continue;
-        // Ранний запрос робота сам по себе не закрывает встречное движение.
-        const auto& review = robot.report.base_review;
-        if (review && !review->threshold_reached && !review->last_chance() && !robot.must_clear_junction()) continue;
-        collect_demand(robot, path.base_end);
-
-        // Боковая заявка касается и подхода, и общего участка сразу за слиянием.
-        const auto& edge = path.edges[path.base_end];
-        const auto& node = request.environment.network().edges.at(edge).edge.to;
-        const auto merge = junctions.find(node);
-        const auto after = path.base_end + 1;
-        if (merge == junctions.end() || after >= path.edges.size()) continue;
-        const auto next = use(path.edges[after]).index;
-        if (next != use(edge).index && std::ranges::find(merge->second, next) != merge->second.end() &&
-            robot.follows_route(after)) collect_demand(robot, after);
-    }
+    for (auto& [id, robot] : robots) collect_requests(robot, result);
     for (std::size_t i = 0; i < sections.size(); ++i) decide_direction(*this, i);
 }
 
@@ -168,22 +161,6 @@ void Traffic::retain_tail(const std::string& id, const OccupiedArea& area) {
             if (const auto* use = std::get_if<SectionUse>(&resource)) retain(use->index, use->forward);
         }
     }
-}
-
-void Traffic::collect_demand(const Participant& robot, std::size_t edge_index) {
-    const auto& path = robot.execution;
-    const auto& id = path.id.robot_id;
-    // Очередь образуется у ближайшего входа. Далёкое продолжение не закрывает встречное движение.
-    const auto& edge = path.edges[edge_index];
-    const auto next = use(edge);
-    auto& section = sections[next.index];
-    if (section.rights.contains(id)) return;
-    const CorridorEntry entry{id, path.id.order_id, path.id.step_id, edge_index + 1, edge};
-    const auto& history = request.state.flow.waiting_since;
-    const auto it = history.find(entry);
-    const auto since = it == history.end() ? request.snapshot.now : it->second;
-    section.demands.push_back({entry, next.forward, since, robot.priority()});
-    review.memory.waiting_since.emplace(entry, since);
 }
 
 } // namespace traffic_planning_core::flow

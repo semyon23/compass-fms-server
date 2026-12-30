@@ -44,6 +44,9 @@ void section_limits(const PlanningResult& result, const Passage& passage, const 
         const auto* use = std::get_if<SectionUse>(&resource);
         if (!use) continue;
         const auto& section = result.flow.sections.at(use->index);
+        // Остановка перед въездом может быть за несколько рёбер от встречного участка.
+        // Попутные на подходе не причина ожидания. Ищем встречные права дальше по пути.
+        if (limit.reason == FlowReason::Opposing && section.forward == use->forward) continue;
         for (const auto& id : section.holders) {
             if (id == passage.robot_id || causes.contains(id)) continue;
             const auto& records = result.reservations.robots.at(id);

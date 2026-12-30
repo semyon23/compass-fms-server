@@ -14,10 +14,12 @@ struct Participant {
     const RobotReservations& records;
     const MovementRequest* movement{};
     const RouteEstimate* proposal{};
+    std::optional<std::size_t> approach_end{};
 
     bool pending() const;
     bool ready() const;
     bool must_clear_junction() const;
+    bool can_hold(const ReservationSpace& space) const;
     bool follows_route(std::size_t edge) const;
     bool scheduled_wait(std::size_t edge) const;
     MissionPriority priority() const;
@@ -59,9 +61,10 @@ private:
     std::optional<SectionUse> return_at_tip(const std::string& id) const;
     void collect_rights(const std::string& id, const ReservationSpace& space, bool occupied);
     void retain_tail(const std::string& id, const OccupiedArea& area);
-    void collect_demand(const Participant& robot, std::size_t edge);
+    void collect_requests(Participant& robot, const PlanningResult& result);
 };
 
+bool conflict_zone(const ReservationSpace& space);
 void decide_direction(Traffic& traffic, std::size_t index);
 
 } // namespace traffic_planning_core::flow

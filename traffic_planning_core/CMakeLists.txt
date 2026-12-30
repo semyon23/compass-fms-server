@@ -21,6 +21,7 @@ add_library(traffic_planning_core STATIC
     src/coordination/deadlocks/Resolution.cpp
     src/coordination/deadlocks/Returns.cpp
     src/coordination/deadlocks/WaitGraph.cpp
+    src/coordination/flow/Approach.cpp
     src/coordination/flow/Direction.cpp
     src/coordination/flow/Review.cpp
     src/coordination/flow/SectionGeometry.cpp

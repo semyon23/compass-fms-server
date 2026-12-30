@@ -44,6 +44,7 @@ add_executable(traffic_planning_core_tests
     scenarios/test_following.cpp
     scenarios/test_robot_gap.cpp
     scenarios/test_corridor_flow.cpp
+    scenarios/test_corridor_entry.cpp
     scenarios/test_escape.cpp
     scenarios/test_dead_end.cpp
     scenarios/test_pbs_routes.cpp

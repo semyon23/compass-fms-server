@@ -57,12 +57,6 @@ std::optional<Obstacle> check_edge(const Traffic& traffic, const Participant& ro
     return {};
 }
 
-bool conflict_zone(const ReservationSpace& space) {
-    return std::ranges::any_of(space.resources, [](const auto& use) {
-        return std::holds_alternative<ConflictZoneUse>(use);
-    });
-}
-
 bool approaches_crossing(const TransportNetwork& graph, const ExecutionState& path,
                          const ReservationSpace& lane) {
     if (conflict_zone(lane)) return true;
@@ -162,8 +156,12 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, cons
             limit.blocker = stop->owner;
             break;
         }
+        if (robot.approach_end && space.visit > *robot.approach_end) {
+            limit.reason = FlowReason::Opposing;
+            break;
+        }
         if (lane) continue;
-        if (visit.stop != StopReason::Candidate || conflict_zone(space)) {
+        if (!robot.can_hold(space)) {
             limit.reason = visit.stop == StopReason::RequiredExit ? FlowReason::RequiredExit : FlowReason::NoStop;
             continue;
         }

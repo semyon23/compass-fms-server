@@ -50,7 +50,7 @@ TEST_CASE("A ready opposing request closes new entries while incumbents can stil
     CHECK(flow.limits.at("West").reason == FlowReason::Opposing);
 }
 
-TEST_CASE("An opposing approach starts waiting only when its base needs extending", "[flow][horizon]") {
+TEST_CASE("An opposing approach starts waiting only at the confirmed entrance", "[flow][horizon]") {
     auto map = corridor();
     map.nodes.back().position = {60, 0}; // L to K is a 30 m approach outside the main corridor.
     FlowFixture fleet(map);
@@ -78,18 +78,28 @@ TEST_CASE("An opposing approach starts waiting only when its base needs extendin
         CHECK(choice(fleet, "West", policy).required.empty());
     }
 
-    SECTION("a verified approach closes the gate and keeps its original turn") {
+    SECTION("an edge observation inside the threshold is not an arrival") {
         fleet.tick(32s);
         fleet.moving(2, 31., 1.);
         const auto near = select_base(fleet, policy);
-        CHECK(near.flow.sections[0].phase == FlowPhase::Draining);
-        CHECK(near.flow.memory.next_direction.at(0) == false);
-        CHECK(near.flow.memory.waiting_since.at(entry) == 32s);
-        CHECK(choice(fleet, "Rear", policy).base_end == 0);
+        REQUIRE(near.motion.back().base_review->threshold_reached);
+        CHECK(near.flow.sections[0].phase == FlowPhase::Forward);
+        CHECK_FALSE(near.flow.memory.waiting_since.contains(entry));
+        CHECK(choice(fleet, "Rear", policy).base_end == 3);
         complete(fleet, near, CommandOutcome::NotIssued);
-        fleet.tick(32200ms);
-        fleet.moving(2, 30.9, .5);
-        CHECK(select_base(fleet, policy).flow.memory.waiting_since.at(entry) == 32s);
+
+        fleet.tick(33s);
+        auto& state = *fleet.snapshot.executions.back().observation;
+        state.visit = 1;
+        state.node_id = fleet.snapshot.robots.back().node_id = "K";
+        state.edge_id.reset();
+        state.position.reset();
+        state.speed_mps.reset();
+        const auto arrived = select_base(fleet, policy);
+        CHECK(arrived.flow.sections[0].phase == FlowPhase::Draining);
+        CHECK(arrived.flow.memory.next_direction.at(0) == false);
+        CHECK(arrived.flow.memory.waiting_since.at(entry) == 33s);
+        CHECK(choice(fleet, "Rear", policy).base_end == 0);
     }
 
     SECTION("a pending entrance is protected even on a distant approach") {
