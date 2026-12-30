@@ -4,7 +4,7 @@
 #include "traffic_planning_core/model/PlanningIds.hpp"
 #include "traffic_planning_core/model/Reservations.hpp"
 #include "traffic_planning_core/model/Priority.hpp"
-#include "traffic_planning_core/model/Flow.hpp"
+#include "traffic_planning_core/model/BaseDependencies.hpp"
 
 #include <map>
 #include <optional>
@@ -30,6 +30,8 @@ struct PlanningState {
     std::map<std::string, CommandHistory, std::less<>> commands{};
     std::set<std::string> unreconciled{};
     ConnectionLosses connection_losses{};
+    std::optional<BaseDependencies> base_dependencies{};
+    std::optional<Milliseconds> control_review_at{};
     // Номер границы для ещё не выполненного запроса из observations того же исполнения.
     std::map<std::string, std::size_t, std::less<>> requested_base_ends{};
 

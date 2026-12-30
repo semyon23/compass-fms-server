@@ -15,7 +15,12 @@ std::optional<RequiredExit> return_after(const PlanningRequest& request, const E
 std::expected<ReservationTable, PlanningError> collect(const PlanningRequest& request,
                                                        std::span<const Estimate> estimates);
 
-std::optional<ReservationConflict> first_blocker(const ReservationTable& table, const std::string& robot_id);
+struct FirstBlocker {
+    ReservationConflict conflict;
+    std::optional<std::size_t> planned_index;
+};
+
+std::optional<FirstBlocker> first_blocker(const ReservationTable& table, const std::string& robot_id);
 
 void update_intervals(RobotReservations& records, const MotionAssessment& report, Milliseconds now);
 

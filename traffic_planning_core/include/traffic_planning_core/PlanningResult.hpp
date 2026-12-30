@@ -2,7 +2,7 @@
 
 #include "traffic_planning_core/model/PlanningIds.hpp"
 #include "traffic_planning_core/model/Priority.hpp"
-#include "traffic_planning_core/model/Flow.hpp"
+#include "traffic_planning_core/model/BaseDependencies.hpp"
 #include "traffic_planning_core/model/Waiting.hpp"
 #include "traffic_planning_core/model/Geometry.hpp"
 #include "traffic_planning_core/model/Conflicts.hpp"
@@ -172,6 +172,8 @@ struct PlanningResult {
     Milliseconds review_at{};
     std::set<std::string> unreconciled{};
     ConnectionLosses connection_losses{};
+    std::optional<BaseDependencies> base_dependencies{};
+    std::set<std::string, std::less<>> base_checks{}; // Участники, для которых заново выбирали границу.
 };
 
 } // namespace traffic_planning_core

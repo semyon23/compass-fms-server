@@ -7,7 +7,7 @@
 
 namespace traffic_planning_core::state {
 
-Milliseconds review_time(const PlanningResult& result);
+Milliseconds review_time(const PlanningState& prior, const PlanningResult& result);
 std::expected<PlanningState, PlanningError> apply(const PlanningState& prior, const PlanningResult& result,
                                                  const ExecutionFeedback& feedback);
 

@@ -1,5 +1,5 @@
 #include "coordination/flow/Review.hpp"
-#include "coordination/flow/Trial.hpp"
+#include "coordination/flow/BaseChecks.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -17,19 +17,14 @@ using Entries = std::map<std::size_t, Entry>;
 
 std::optional<Obstacle> gate(const Traffic& traffic, Entries& path, const std::string& id,
                              std::size_t index, Entry entry) {
-    const auto& section = traffic.sections[index];
-    const auto& report = traffic.review.sections[index];
-    const auto& limit = traffic.definition(index);
-    if (report.phase == FlowPhase::Blocked) return Obstacle{FlowReason::InconsistentFlow};
-    if (report.forward && entry.forward != report.forward) return Obstacle{FlowReason::Opposing};
+    const auto access = access_to(traffic, id, index);
+    if (access.phase == FlowPhase::Blocked) return Obstacle{FlowReason::InconsistentFlow};
+    if (access.forward && entry.forward != access.forward) return Obstacle{FlowReason::Opposing};
     const auto [it, first] = path.emplace(index, entry);
     if (!first && it->second.forward != entry.forward) return Obstacle{FlowReason::Opposing};
-    if (section.rights.contains(id) || section.lateral.contains(id)) return {};
-    if (report.phase == FlowPhase::Draining || !section.lateral.empty()) return Obstacle{FlowReason::Draining};
-    const auto count = report.holders.size() + report.entries.size();
-    if ((limit.mode == TrafficMode::Exclusive && count) || (limit.max_robots && count >= *limit.max_robots)) {
-        return Obstacle{FlowReason::Capacity};
-    }
+    if (access.holds || access.lateral) return {};
+    if (access.phase == FlowPhase::Draining || access.merging) return Obstacle{FlowReason::Draining};
+    if (access.full) return Obstacle{FlowReason::Capacity};
     return {};
 }
 
@@ -113,7 +108,6 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, cons
     const auto& execution = robot.execution;
     const auto& id = execution.id.robot_id;
     const auto base = execution.base_end;
-    if (const auto stop = check_current(traffic, trial, robot)) return {base, {}, stop->reason, stop->owner};
     if (robot.pending()) return {base, base, FlowReason::PendingCommand};
     const auto ceiling = ceilings.find(id);
     if (ceiling != ceilings.end() && ceiling->second.through == base) return ceiling->second;
@@ -212,14 +206,30 @@ Order order(const Traffic& traffic, const Participant& robot) {
 } // namespace
 
 FlowReview review(const PlanningRequest& request, const PlanningResult& result, const FlowLimits& ceilings,
-                  const Manoeuvres& manoeuvres) {
+                  const Manoeuvres& manoeuvres, BaseChecks* checks) {
     Traffic traffic(request, result);
     Trial trial(traffic);
     std::vector<std::pair<Order, const Participant*>> chain;
     for (const auto& [id, robot] : traffic.robots) chain.emplace_back(order(traffic, robot), &robot);
     std::ranges::sort(chain, {}, [](const auto& item) -> const auto& { return item.first; });
     for (const auto& [key, robot] : chain) {
-        traffic.review.limits.emplace(robot->execution.id.robot_id, examine(traffic, trial, *robot, ceilings, manoeuvres));
+        const auto& id = robot->execution.id.robot_id;
+        auto& limit = traffic.review.limits[id];
+        // Существующие права и взаимное положение проверяем даже при неизменной заявке.
+        if (const auto stop = check_current(traffic, trial, *robot)) {
+            limit = {robot->execution.base_end, {}, stop->reason, stop->owner};
+            if (checks) checks->checked(id);
+            continue;
+        }
+        const bool eligible = checks && !ceilings.contains(id) && !manoeuvres.contains(id);
+        const auto* previous = eligible ? checks->previous(traffic, *robot, result, trial) : nullptr;
+        if (previous) {
+            limit = previous->limit;
+        } else {
+            if (checks) checks->checked(id);
+            limit = examine(traffic, trial, *robot, ceilings, manoeuvres);
+        }
+        if (eligible) checks->remember(traffic, *robot, result, trial, limit);
     }
     return std::move(traffic.review);
 }

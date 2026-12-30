@@ -14,6 +14,22 @@ std::optional<Obstacle> Trial::check(const std::string& id, const ReservationSpa
     return {};
 }
 
+bool Trial::affects_extension(const Participant& robot) const {
+    if (proposed_.empty()) return false;
+    const auto& planned = robot.records.planned;
+    // Первое фактическое препятствие проверено на всём снимке. Пробный пакет
+    // может помешать раньше, но не может освободить это место.
+    const auto end = robot.report.blocked_space.value_or(planned.size());
+    for (std::size_t i = 0; i < end; ++i) {
+        const auto& space = planned[i].space;
+        if (space.visit <= robot.execution.base_end) continue;
+        for (const auto& claim : proposed_) {
+            if (claim.owner != robot.execution.id.robot_id && reservations::intersects(space, claim.space)) return true;
+        }
+    }
+    return false;
+}
+
 void Trial::include(const Participant& robot, std::size_t through) {
     for (const auto& plan : robot.records.planned) {
         const auto& space = plan.space;

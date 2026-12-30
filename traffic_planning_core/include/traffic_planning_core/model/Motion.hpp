@@ -144,6 +144,7 @@ struct MotionAssessment {
     std::optional<std::size_t> furthest_stop{}; // Кандидат, не команда и не резерв.
     bool base_needs_review{true};
     std::optional<BaseReview> base_review{};
+    std::optional<std::size_t> blocked_space{}; // Первое препятствие в planned. Ребро и узел могут иметь один visit.
     bool operator==(const MotionAssessment&) const = default;
 };
 

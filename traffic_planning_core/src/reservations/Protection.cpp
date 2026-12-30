@@ -266,13 +266,13 @@ std::optional<RequiredExit> return_after(const PlanningRequest& request, const E
     return RequiredExit{path.id.robot_id, end + 1, std::move(passage), minimum_gap};
 }
 
-std::optional<ReservationConflict> first_blocker(const ReservationTable& table, const std::string& robot_id) {
+std::optional<FirstBlocker> first_blocker(const ReservationTable& table, const std::string& robot_id) {
     const auto& records = table.robots.at(robot_id);
     if (records.occupancy) {
-        if (auto conflict = table.blocker(robot_id, records.occupancy->space)) return conflict;
+        if (auto conflict = table.blocker(robot_id, records.occupancy->space)) return FirstBlocker{*conflict, {}};
     }
-    for (const auto& plan : records.planned) {
-        if (auto conflict = table.blocker(robot_id, plan.space)) return conflict;
+    for (std::size_t i = 0; i < records.planned.size(); ++i) {
+        if (auto conflict = table.blocker(robot_id, records.planned[i].space)) return FirstBlocker{*conflict, i};
     }
     return std::nullopt;
 }

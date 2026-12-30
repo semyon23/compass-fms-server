@@ -15,6 +15,7 @@ public:
     explicit Trial(const Traffic& traffic) : traffic_(traffic) {}
     std::optional<Obstacle> check(const std::string& id, const ReservationSpace& space) const;
     void include(const Participant& robot, std::size_t through);
+    bool affects_extension(const Participant& robot) const;
 
 private:
     struct Claim {

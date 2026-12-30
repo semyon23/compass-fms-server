@@ -26,6 +26,7 @@ add_executable(traffic_planning_core_tests
     scenarios/test_base_selection.cpp
     scenarios/test_base_horizon.cpp
     scenarios/test_base_extension.cpp
+    scenarios/test_selective_review.cpp
     scenarios/test_horizon_manoeuvres.cpp
     scenarios/test_junctions.cpp
     scenarios/test_admission_groups.cpp

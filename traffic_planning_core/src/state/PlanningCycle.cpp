@@ -7,9 +7,18 @@
 
 namespace traffic_planning_core::state {
 
-Milliseconds review_time(const PlanningResult& result) {
+namespace {
+
+Milliseconds control_deadline(const PlanningState& prior, Milliseconds now) {
+    if (prior.control_review_at && *prior.control_review_at > now) return *prior.control_review_at;
     constexpr Milliseconds interval{200};
-    auto next = std::min(result.now, Milliseconds::max() - interval) + interval;
+    return std::min(now, Milliseconds::max() - interval) + interval;
+}
+
+} // namespace
+
+Milliseconds review_time(const PlanningState& prior, const PlanningResult& result) {
+    auto next = control_deadline(prior, result.now);
     const auto consider = [&](const auto& report) {
         if (report.review_at) next = std::min(next, *report.review_at);
     };
@@ -68,6 +77,16 @@ std::expected<PlanningState, PlanningError> apply(const PlanningState& prior, co
     next.returns = result.waiting.returns;
     next.unreconciled = result.unreconciled;
     next.connection_losses = result.connection_losses;
+    next.control_review_at = control_deadline(prior, result.now);
+    next.base_dependencies = result.base_dependencies;
+    if (next.base_dependencies) {
+        auto& table = *next.base_dependencies;
+        // Пробный путь мог отличаться от исходного. Любая попытка выдачи требует новой сверки.
+        for (const auto& plan : result.plans) {
+            if (!plan.required.empty()) table.holds.erase(plan.robot_id);
+        }
+        table.recorded = table.holds.size();
+    }
     if (!record_progress(prior, next, result)) return mismatch;
     if (auto recorded = record_commands(next, result, feedback); !recorded) return std::unexpected(recorded.error());
     if (auto updated = update_queue(next.queue, result, feedback); !updated) return std::unexpected(updated.error());

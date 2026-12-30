@@ -5,6 +5,7 @@
 #include "coordination/deadlocks/Resolution.hpp"
 #include "coordination/deadlocks/Returns.hpp"
 #include "coordination/flow/Review.hpp"
+#include "coordination/flow/BaseChecks.hpp"
 #include "state/PlanningCycle.hpp"
 #include "state/Reconnection.hpp"
 #include "network/NetworkBuilder.hpp"
@@ -116,8 +117,9 @@ std::expected<void, PlanningError> assess_execution(const PlanningRequest& reque
     constraints.exits = {id, request.snapshot.required_exits, request.snapshot.minimum_robot_gap_m};
     constraints.pending_extension = records.route && records.route->pending.has_value();
     if (auto conflict = reservations::first_blocker(result.reservations, id)) {
-        constraints.first_conflict = conflict->requested_visit;
-        result.blockers.emplace(id, *conflict);
+        constraints.first_conflict = conflict->conflict.requested_visit;
+        estimate.report.blocked_space = conflict->planned_index;
+        result.blockers.emplace(id, conflict->conflict);
     }
     const auto robot = resolve_robot(request, id);
     if (!robot) return std::unexpected(robot.error());
@@ -253,7 +255,8 @@ std::optional<deadlocks::CheckedStop> check_moves(const PlanningRequest& request
 }
 
 std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const PlanningRequest& request,
-                                                                  const PlanningResult& assessment) {
+                                                                  const PlanningResult& assessment,
+                                                                  flow::BaseChecks* checks = nullptr) {
     auto batch = admission::prepare(request, assessment);
     const PlanningRequest trial{request.environment, batch.snapshot, request.state, request.max_route_expansions,
                                 request.group_search, request.admission};
@@ -264,19 +267,35 @@ std::expected<std::vector<RobotPlan>, PlanningError> select_bases(const Planning
     const auto input = fleet->input(trial);
     // Каждый отказ убирает как минимум одну границу. Пересматриваем освободившийся допуск для остальных.
     do {
-        fleet->result.flow = flow::review(input, fleet->result, batch.ceilings, batch.manoeuvres);
+        fleet->result.flow = flow::review(input, fleet->result, batch.ceilings, batch.manoeuvres, checks);
     } while (!admission::verify({input, fleet->result, fleet->estimates, assessment.reservations}, batch));
     return admission::decisions(std::move(batch), request.snapshot.now);
+}
+
+std::expected<std::vector<RobotPlan>, PlanningError> issue_bases(const PlanningRequest& input,
+    const FleetAssessment& fleet, flow::BaseChecks& checks) {
+    const auto& result = fleet.result;
+    // Без нового маршрута, изменения порядка или ограничителя команды исходная оценка
+    // уже относится к выдаваемому пути. Совместную проверку пакета всё равно выполняем.
+    if (input.admission->review_mode == BaseReviewMode::Selective && input.snapshot.movements.empty() &&
+        result.waiting.cycles.empty() && !input.admission->max_new_edges) {
+        auto batch = admission::prepare(input, result);
+        if (admission::verify({input, result, fleet.estimates, result.reservations}, batch)) {
+            return admission::decisions(std::move(batch), input.snapshot.now);
+        }
+    }
+    return select_bases(input, result, &checks);
 }
 
 std::expected<void, PlanningError> review(const PlanningRequest& request, FleetAssessment& fleet) {
     auto& result = fleet.result;
     const auto input = fleet.input(request);
     fleet.publish_motion();
-    result.flow = flow::review(input, result);
+    flow::BaseChecks checks(input, result);
+    result.flow = flow::review(input, result, {}, {}, request.admission ? &checks : nullptr);
     deadlocks::resolve(input, result, [&](auto moves) { return check_moves(request, result, moves); });
     if (request.admission) {
-        auto plans = select_bases(input, result);
+        auto plans = issue_bases(input, fleet, checks);
         if (!plans) return std::unexpected(plans.error());
         result.plans = std::move(*plans);
     }
@@ -396,7 +415,7 @@ TrafficPlanner::plan(const PlanningRequest& original) const {
     }
     if (auto status = review(request, *fleet); !status) return std::unexpected(status.error());
     if (request.admission && !jobs.empty()) reconsider_exits(request, fleet->result, jobs, check);
-    fleet->result.review_at = state::review_time(fleet->result);
+    fleet->result.review_at = state::review_time(request.state, fleet->result);
     return std::move(fleet->result);
 }
 
