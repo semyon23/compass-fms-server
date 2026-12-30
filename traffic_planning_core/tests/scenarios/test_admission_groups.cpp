@@ -133,14 +133,12 @@ TEST_CASE("A late response cannot cause new reservations on an old issued path",
 
 TEST_CASE("Separate idle starts get disjoint rights with no synthetic execution in the snapshot", "[admission]") {
     auto fleet = pbs_crossing();
-    const auto braking = fleet.execution().braking;
     fleet.snapshot.executions.clear();
     for (auto& robot : fleet.snapshot.robots) {
         robot.stationary = StationaryObservation{1, 0ms, 1s, fleet.environment.network().nodes.at(robot.node_id).point.position};
     }
     for (auto& job : fleet.snapshot.movements) {
         job.timing->idle_surroundings.emplace();
-        job.timing->idle_braking = braking;
     }
     const auto result = select_base(fleet);
     CHECK(result.plans.front().decision == Decision::Start);

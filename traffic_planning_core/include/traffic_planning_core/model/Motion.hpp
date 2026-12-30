@@ -42,6 +42,7 @@ struct MotionObservation {
     MotionStatus status{MotionStatus::Interrupted};
     bool connected{};
     bool localized{};
+    bool extension_requested{}; // Запрос из этого наблюдения текущего исполнения.
     bool operator==(const MotionObservation&) const = default;
 };
 
@@ -50,14 +51,6 @@ struct Operation {
     std::size_t visit{};
     std::optional<Milliseconds> duration{};
     std::optional<Milliseconds> started_at{};
-};
-
-struct BrakingProfile {
-    double guaranteed_deceleration_mps2{};
-    double possible_acceleration_mps2{};
-    Milliseconds reaction{};
-    Milliseconds extension_lead{}; // Расчёт, передача, принятие и запас на продление.
-    double reserve_m{};
 };
 
 struct RequiredExit {
@@ -89,7 +82,6 @@ struct ExecutionState {
     std::optional<MotionObservation> observation{};
     Milliseconds max_observation_age{};
     double position_tolerance_m{};
-    std::optional<BrakingProfile> braking{};
     std::optional<StopContext> surroundings{};
     std::vector<Operation> operations{}; // Только незавершённые операции.
     bool command_pending{};
@@ -120,6 +112,16 @@ struct VisitForecast {
     bool operator==(const VisitForecast&) const = default;
 };
 
+struct BaseReview {
+    double remaining_m{};
+    double next_state_distance_m{}; // Верхняя оценка пути до следующего подтверждения.
+    bool threshold_reached{};
+    bool requested{};
+    bool last_chance() const { return remaining_m <= next_state_distance_m; }
+    bool due() const { return threshold_reached || requested || last_chance(); }
+    bool operator==(const BaseReview&) const = default;
+};
+
 struct MotionAssessment {
     ExecutionId execution;
     MotionIssue issue{MotionIssue::None};
@@ -133,7 +135,7 @@ struct MotionAssessment {
     std::vector<VisitForecast> visits{};
     std::optional<std::size_t> furthest_stop{}; // Кандидат, не команда и не резерв.
     bool base_needs_review{true};
-    std::optional<double> extension_distance_m{}; // Порог продления от наблюдаемой позиции.
+    std::optional<BaseReview> base_review{};
     bool operator==(const MotionAssessment&) const = default;
 };
 

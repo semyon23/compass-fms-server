@@ -1,6 +1,5 @@
 #include "coordination/flow/Review.hpp"
 #include "coordination/flow/Trial.hpp"
-#include "motion/MotionAssessment.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -128,8 +127,12 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, cons
     const auto& policy = traffic.request.admission;
     const auto manoeuvre = manoeuvres.find(id);
     const auto horizon = policy && manoeuvre == manoeuvres.end() ? policy->horizon : std::nullopt;
-    if (horizon && !robot.report.extension_distance_m) return {base, {}, FlowReason::InsufficientData};
-    if (horizon && !motion::extension_due(robot.report, base)) return {base, base, FlowReason::BaseSufficient};
+    const auto& review = robot.report.base_review;
+    if (horizon && !review) return {base, {}, FlowReason::InsufficientData};
+    if (horizon && !robot.must_clear_junction()) {
+        const bool covered = review->remaining_m >= horizon->base_length_m && !review->last_chance();
+        if (covered || !review->due()) return {base, base, FlowReason::BaseSufficient};
+    }
 
     Entries path;
     FlowLimit limit{base, base, FlowReason::NoStop};
@@ -172,8 +175,9 @@ FlowLimit examine(Traffic& traffic, Trial& trial, const Participant& robot, cons
             break;
         }
         if (!horizon) continue;
-        can_renew_before_stop = visit.distance_m > *robot.report.extension_distance_m;
-        if (can_renew_before_stop && visit.distance_m >= horizon->target_m) {
+        // Порог запускает проверку. Возможность получить State до перекрёстка оцениваем отдельно.
+        can_renew_before_stop = visit.distance_m > review->next_state_distance_m;
+        if (can_renew_before_stop && visit.distance_m >= horizon->base_length_m) {
             limit.reason = FlowReason::TargetDistance;
             break;
         }

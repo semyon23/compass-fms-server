@@ -140,7 +140,7 @@ TEST_CASE("Required separation counts only the remainder of profile clearances",
     CHECK(result.flow.sections[0].gaps.at(0).required_m.value() == Catch::Approx(0.3));
 }
 
-TEST_CASE("A fresh observation's age and vehicle dynamics do not change the required gap", "[flow]") {
+TEST_CASE("A fresh observation's age and reported speed do not change the required gap", "[flow]") {
     FlowFixture fleet;
     fleet.snapshot.minimum_robot_gap_m = 0.3;
     fleet.chain(2);
@@ -150,10 +150,8 @@ TEST_CASE("A fresh observation's age and vehicle dynamics do not change the requ
     fleet.snapshot.now += 200ms;
     CHECK(fleet.main().gaps.at(0) == gap);
     auto& path = fleet.snapshot.executions[1];
-    path.braking->possible_acceleration_mps2 = 1.;
-    path.braking->guaranteed_deceleration_mps2 = 0.05;
+    path.observation->speed_mps = 0.1;
     CHECK(fleet.main().gaps.at(0) == gap);
-    path.braking.reset();
     path.observation->speed_mps.reset();
     CHECK(fleet.main().gaps.at(0) == gap);
     CHECK(fleet.limit("R2").through == 1);

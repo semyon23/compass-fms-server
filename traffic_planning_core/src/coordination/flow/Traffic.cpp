@@ -1,6 +1,5 @@
 #include "coordination/flow/Traffic.hpp"
 #include "motion/Continuation.hpp"
-#include "motion/MotionAssessment.hpp"
 
 #include <algorithm>
 
@@ -15,6 +14,11 @@ bool Participant::ready() const {
     const auto status = report.accepted->status;
     if (status != MotionStatus::Ready && status != MotionStatus::Moving) return false;
     return std::ranges::none_of(execution.operations, [&](const auto& op) { return op.visit <= execution.base_end; });
+}
+
+bool Participant::must_clear_junction() const {
+    const auto& visits = report.visits;
+    return visits.at(execution.base_end - visits.front().visit).stop == StopReason::Junction;
 }
 
 bool Participant::follows_route(std::size_t edge) const {
@@ -48,9 +52,9 @@ Traffic::Traffic(const PlanningRequest& input, const PlanningResult& result)
         const auto& path = robot.execution;
         if (!robot.ready() || path.base_end >= path.edges.size()) continue;
         if (robot.proposal && !robot.follows_route(path.base_end)) continue;
-        // Пока продление не требуется, дальний вход не закрывает поток и не набирает возраст.
-        // Уже занятые, выданные и неподтверждённые участки учтены выше независимо от этого порога.
-        if (!motion::extension_due(robot.report, path.base_end)) continue;
+        // Ранний запрос робота сам по себе не закрывает встречное движение.
+        const auto& review = robot.report.base_review;
+        if (review && !review->threshold_reached && !review->last_chance() && !robot.must_clear_junction()) continue;
         collect_demand(robot, path.base_end);
 
         // Боковая заявка касается и подхода, и общего участка сразу за слиянием.

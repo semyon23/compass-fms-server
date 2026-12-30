@@ -56,10 +56,11 @@ TEST_CASE("Starting a parked robot needs an assigned target and confirmed surrou
         CHECK(fleet.snapshot.executions.empty());
         CHECK(fleet.robot().stationary.has_value());
     }
-    SECTION("missing braking") {
-        fleet.snapshot.movements.front().timing->idle_braking.reset();
-        CHECK(choice(fleet).decision == Decision::Start);
-        CHECK(choice(fleet).base_end == 3);
+    SECTION("the initial grant uses the configured length") {
+        const AdmissionOptions policy{.horizon = BaseHorizon{4., 2., 200ms}};
+        const auto plan = choice(fleet, "R1", policy);
+        CHECK(plan.decision == Decision::Start);
+        CHECK(plan.base_end == 1);
     }
     SECTION("passive robot") {
         fleet.snapshot.movements.clear();

@@ -80,6 +80,7 @@ void install(PlanningState& next, const RobotPlan& plan, const CommandReceipt& r
         route.pending = PendingExtension{receipt.command_id, plan.base_end};
         pending = receipt.command_id;
     }
+    if (receipt.outcome == CommandOutcome::Accepted) next.requested_base_ends.erase(plan.robot_id);
     records.route = std::move(route);
     records.planned.clear(); // Расписание построено для исходного пути, включая старое продолжение.
     for (const auto& space : plan.required) records.committed.push_back({space, pending});

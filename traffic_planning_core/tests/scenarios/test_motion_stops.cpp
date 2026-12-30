@@ -42,7 +42,7 @@ TEST_CASE("A clear route has one candidate per legal stop beyond the issued pref
     CHECK(fleet.plan()->plans.empty());
 }
 
-TEST_CASE("Only the review time depends on the legacy braking profile", "[motion][stop]") {
+TEST_CASE("A review deadline is bounded by the observation age and never moves with the clock", "[motion][stop]") {
     MotionFixture fleet;
     fleet.on_edge(0, {2, 0});
     fleet.sample().observed_at = 3900ms;
@@ -50,13 +50,10 @@ TEST_CASE("Only the review time depends on the legacy braking profile", "[motion
     fleet.execution().max_observation_age = 5s;
     const auto report = fleet.assess();
     CHECK(report.furthest_stop == 3);
-    REQUIRE(report.review_at);
-    CHECK(*report.review_at <= 5800ms);
-    CHECK(*report.review_at >= 5799ms);
-    fleet.execution().braking->possible_acceleration_mps2 = 1;
-    CHECK(fleet.assess().visits == report.visits);
-    CHECK(fleet.assess().review_at < report.review_at);
-    fleet.on_edge(0, {4, 0});
+    CHECK(report.review_at == 6900ms);
+    fleet.snapshot.now += 1s;
+    CHECK(fleet.assess().review_at == report.review_at);
+    fleet.snapshot.now = 7s;
     const auto late = fleet.assess();
     CHECK_FALSE(late.base_needs_review);
     CHECK(late.review_at == fleet.snapshot.now);
@@ -87,7 +84,6 @@ TEST_CASE("A route without geometry only provides a time estimate", "[motion][st
 
 TEST_CASE("A confirmed position can be assessed without speed or braking data", "[motion][stop]") {
     MotionFixture fleet(timed_path(), 0);
-    fleet.execution().braking.reset();
     CHECK(fleet.assess().furthest_stop == 3);
     fleet.sample().speed_mps.reset();
     CHECK(fleet.assess().furthest_stop == 3);

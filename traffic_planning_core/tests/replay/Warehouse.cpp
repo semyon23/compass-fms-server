@@ -27,7 +27,6 @@ ExecutionState execution(const Frame& frame, const Trace& trace, Milliseconds ma
     if (trace.held > trace.confirmed) path.pending_extension = PendingExtension{frame.name + "-" + trace.robot, trace.held};
     path.max_observation_age = max_age;
     path.position_tolerance_m = 0.5;
-    path.braking = BrakingProfile{0.5, 0.5, 200ms, 300ms, 0.1};
     path.surroundings.emplace();
     if (!trace.state_line) return path;
 
@@ -67,7 +66,7 @@ std::expected<PlanningResult, PlanningError> calculate(const PlanningEnvironment
                                                        const PlanningSnapshot& snapshot, std::size_t branches) {
     const PlanningState independent;
     // В архиве нет гарантии периодических State на ребре.
-    const AdmissionOptions admission{.horizon = BaseHorizon{8.}};
+    const AdmissionOptions admission{.horizon = BaseHorizon{8., 4.}};
     return TrafficPlanner{}.plan({environment, snapshot, independent, {}, GroupSearchOptions{branches}, admission});
 }
 

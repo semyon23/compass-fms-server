@@ -8,7 +8,7 @@ namespace {
 
 using namespace std::chrono_literals;
 
-const AdmissionOptions short_base{.horizon = BaseHorizon{2., 200ms}};
+const AdmissionOptions short_base{.horizon = BaseHorizon{2., 1., 200ms}};
 
 TEST_CASE("A base cannot end where an accepted arrival would overlap a parked robot", "[stop][admission]") {
     for (bool loaded : {false, true}) {

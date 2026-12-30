@@ -135,7 +135,7 @@ TEST_CASE("A 504 preserves the outstanding part of mission seven even before its
 
 PlanningSnapshot simultaneous_start(const PlanningEnvironment& env) {
     PlanningSnapshot snapshot{{env.id, 1}, 0ms, {}};
-    const RoutingWindow timing{180s, StopContext{}, BrakingProfile{1., 0.5, 200ms, 300ms, 0.1}};
+    const RoutingWindow timing{180s, StopContext{}};
     const auto add = [&](const std::string& id, const std::string& node, const std::string& goal) {
         GeometryState geometry{"recorded-radius", 0., std::vector<LoadFootprint>{}};
         StationaryObservation pose{1, 0ms, 500ms, env.network().nodes.at(node).point.position};

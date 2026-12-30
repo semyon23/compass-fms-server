@@ -15,7 +15,6 @@ namespace traffic_planning_core {
 struct RoutingWindow {
     Milliseconds latest_arrival{}; // Включительно, по монотонной шкале снимка.
     std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
-    std::optional<BrakingProfile> idle_braking{}; // Только для расчёта срока продления после старта.
     double idle_position_tolerance_m{}; // Допуск будущего исполнения при старте со стоянки.
 };
 
@@ -60,7 +59,8 @@ struct GroupSearchOptions {
 };
 
 struct BaseHorizon {
-    double target_m{}; // От подтверждённого положения, включая оставшуюся часть base.
+    double base_length_m{}; // От подтверждённого положения, включая оставшуюся часть base.
+    double base_extension_threshold_m{}; // Проверяем продление при таком остатке и меньше.
     // Время до следующего пригодного наблюдения. Без гарантии на ребре ждём узловой State.
     std::optional<Milliseconds> next_state{};
 };

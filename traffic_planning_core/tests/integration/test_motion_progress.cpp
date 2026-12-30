@@ -231,8 +231,8 @@ TEST_CASE("A disconnected robot does not erase the other robots forecast", "[mot
 
 TEST_CASE("Broken routes duplicate executions and invalid limits are rejected", "[motion][input]") {
     MotionFixture fleet;
-    SECTION("invalid braking") {
-        fleet.execution().braking->guaranteed_deceleration_mps2 = 0;
+    SECTION("invalid position tolerance") {
+        fleet.execution().position_tolerance_m = -0.01;
         CHECK(fleet.plan() == std::unexpected(PlanningError::InvalidMotionLimits));
         return;
     }

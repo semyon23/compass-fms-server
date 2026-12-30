@@ -10,8 +10,8 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr AdmissionOptions periodic{.horizon = BaseHorizon{8., 200ms}};
-constexpr AdmissionOptions nodes_only{.horizon = BaseHorizon{8.}};
+constexpr AdmissionOptions periodic{.horizon = BaseHorizon{8., 4., 200ms}};
+constexpr AdmissionOptions nodes_only{.horizon = BaseHorizon{8., 4.}};
 
 TEST_CASE("Only the first nine metres of a thirty metre forecast are granted", "[horizon]") {
     FlowFixture fleet;
@@ -43,34 +43,32 @@ TEST_CASE("Replanning from the same State does not stack new horizons", "[horizo
     }
 }
 
-TEST_CASE("The horizon includes the untravelled part of the issued edge", "[horizon]") {
+TEST_CASE("Only measured progress can move the base past the configured threshold", "[horizon]") {
     FlowFixture fleet;
     fleet.route("R1", 0, 10, 3);
-    fleet.on_edge(2, {7.6, 0});
+    fleet.on_edge(1, {4.9, 0});
     const auto result = select_base(fleet, periodic);
-    REQUIRE(result.motion.front().extension_distance_m);
-    CHECK(std::abs(*result.motion.front().extension_distance_m - 1.3) < 1e-9);
+    REQUIRE(result.motion.front().base_review);
+    const auto& review = *result.motion.front().base_review;
+    CHECK_FALSE(review.due());
     CHECK(result.plans.front().decision == Decision::Keep);
-    SECTION("travel leaves enough distance to brake but too little to wait one more State") {
-        fleet.on_edge(2, {7.8, 0});
-    }
-    SECTION("age consumes the margin") { fleet.snapshot.now += 150ms; }
-    SECTION("longer acceptance of the order") { fleet.execution().braking->extension_lead += 300ms; }
-    SECTION("lower guaranteed braking with a load") { fleet.execution().braking->guaranteed_deceleration_mps2 = .7; }
+    fleet.snapshot.now += 150ms;
+    CHECK(choice(fleet, "R1", periodic).decision == Decision::Keep);
+    fleet.on_edge(1, {5., 0});
+    fleet.sample().speed_mps.reset();
     const auto renewed = choice(fleet, "R1", periodic);
     REQUIRE(renewed.decision == Decision::Extend);
     CHECK(renewed.previous_end == 3);
-    CHECK(renewed.base_end == 6);
-    CHECK(renewed.required.size() == 6);
-    CHECK(renewed.distance_m > 10.);
-    CHECK(renewed.distance_m < 11.);
+    CHECK(renewed.base_end == 5);
+    CHECK(renewed.required.size() == 4);
+    CHECK(renewed.distance_m == 10.);
 }
 
 TEST_CASE("Renewal counts distance from the reported position instead of the old boundary", "[horizon]") {
     FlowFixture fleet;
     fleet.route("R1", 0, 10, 3);
     fleet.on_edge(2, {6.5, 0});
-    const auto extended = choice(fleet, "R1", {.horizon = BaseHorizon{8., 2s}});
+    const auto extended = choice(fleet, "R1", {.horizon = BaseHorizon{8., 4., 2s}});
     CHECK(extended.previous_end == 3);
     CHECK(extended.base_end == 5);
     CHECK(extended.distance_m == 8.5);
@@ -90,14 +88,15 @@ TEST_CASE("An indivisible long edge needs a downstream stop when State arrives o
     CHECK(choice(fleet, "R1", nodes_only).distance_m == 15.);
 }
 
-TEST_CASE("A small target still leaves time to renew before braking", "[horizon]") {
+TEST_CASE("The last opportunity to renew includes equality with the guaranteed observation interval", "[horizon]") {
     FlowFixture fleet;
-    fleet.route("R1", 0, 10, 0);
-    const AdmissionOptions policy{.horizon = BaseHorizon{1., 1900ms}};
-    // At 1 m/s the 1.1 m braking and delivery margin plus the next State consume the first 3 m.
-    const auto first = select_base(fleet, policy);
-    CHECK(first.motion.front().extension_distance_m == 3.);
-    CHECK(first.plans.front().base_end == 2);
+    fleet.route("R1", 0, 10, 1);
+    const AdmissionOptions policy{.horizon = BaseHorizon{1., .5, 3s}};
+    CHECK(choice(fleet, "R1", {.horizon = BaseHorizon{1., .5, 2999ms}}).decision == Decision::Keep);
+    const auto result = select_base(fleet, policy);
+    REQUIRE(result.motion.front().base_review);
+    CHECK(result.motion.front().base_review->last_chance());
+    CHECK(result.plans.front().base_end == 2);
     fleet.execution().base_end = 2;
     CHECK(choice(fleet, "R1", policy).decision == Decision::Keep);
     fleet.at_node(1);
@@ -156,13 +155,16 @@ TEST_CASE("A crossing can wait while there is enough approach left to renew", "[
     }
     FlowFixture fleet(map);
     fleet.route("R1", 0, 10, 0);
-    const auto approach = choice(fleet, "R1", periodic);
+    // Even a threshold longer than this approach must not claim the junction at startup.
+    CHECK(choice(fleet, "R1", periodic).base_end == 1);
+    const AdmissionOptions approach_policy{.horizon = BaseHorizon{8., 1.5, 200ms}};
+    const auto approach = choice(fleet, "R1", approach_policy);
     CHECK(approach.reason == FlowReason::BeforeCrossing);
     CHECK(approach.base_end == 1);
     fleet.execution().base_end = 1;
-    CHECK(choice(fleet, "R1", periodic).decision == Decision::Keep);
+    CHECK(choice(fleet, "R1", approach_policy).decision == Decision::Keep);
     fleet.on_edge(0, {2, 0});
-    CHECK(choice(fleet, "R1", periodic).base_end == 4);
+    CHECK(choice(fleet, "R1", approach_policy).base_end == 4);
 }
 
 TEST_CASE("Two nearby junctions require one continuous grant to the clear exit", "[horizon]") {
@@ -220,9 +222,13 @@ TEST_CASE("A rejected or uncertain extension never becomes an accepted base", "[
 TEST_CASE("Invalid base settings are rejected before planning", "[horizon]") {
     MotionFixture fleet;
     auto policy = periodic;
-    SECTION("zero distance") { policy.horizon->target_m = 0.; }
-    SECTION("infinite distance") { policy.horizon->target_m = std::numeric_limits<double>::infinity(); }
-    SECTION("invalid distance") { policy.horizon->target_m = std::numeric_limits<double>::quiet_NaN(); }
+    SECTION("zero distance") { policy.horizon->base_length_m = 0.; }
+    SECTION("infinite distance") { policy.horizon->base_length_m = std::numeric_limits<double>::infinity(); }
+    SECTION("invalid distance") { policy.horizon->base_length_m = std::numeric_limits<double>::quiet_NaN(); }
+    SECTION("negative threshold") { policy.horizon->base_extension_threshold_m = -1; }
+    SECTION("threshold beyond the target") { policy.horizon->base_extension_threshold_m = 8.1; }
+    SECTION("infinite threshold") { policy.horizon->base_extension_threshold_m = std::numeric_limits<double>::infinity(); }
+    SECTION("invalid threshold") { policy.horizon->base_extension_threshold_m = std::numeric_limits<double>::quiet_NaN(); }
     SECTION("no time") { policy.horizon->next_state = 0ms; }
     SECTION("negative time") { policy.horizon->next_state = -1ms; }
     auto result = fleet.planner.plan({fleet.environment, fleet.snapshot, fleet.state, {}, GroupSearchOptions{256}, policy});

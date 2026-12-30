@@ -25,7 +25,6 @@ struct MotionFixture {
         current.base_end = base_end;
         current.max_observation_age = Milliseconds{500};
         current.position_tolerance_m = 0.02;
-        current.braking = BrakingProfile{1, 0, Milliseconds{200}, Milliseconds{300}, 0.1};
         current.surroundings.emplace();
         current.observation = MotionObservation{current.id, 10, snapshot.now, 0, current.origin,
                                                {}, {}, 0., MotionStatus::Ready, true, true};

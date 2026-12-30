@@ -58,7 +58,8 @@ RobotPlan propose(const Review& review, const reservations::Resources& resources
     const auto& geometry = review.estimates[index].path;
     const auto& graph = input.environment.network();
     const auto& robot = *std::ranges::find(input.snapshot.robots, plan.robot_id, &RobotState::robot_id);
-    plan.review_at = motion::review_time({graph, path, robot, input.snapshot.now}, accepted, visit->distance_m);
+    plan.review_at = motion::review_time({graph, path, robot, input.snapshot.now}, accepted, visit->distance_m,
+                                         input.admission->horizon);
     plan.return_exit = reservations::return_after(input, path, geometry, accepted.visit, end);
     for (auto edge = path.base_end; edge < end; ++edge) {
         const auto& leg = geometry.legs.at(edge - accepted.visit);

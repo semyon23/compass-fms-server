@@ -58,7 +58,7 @@ TEST_CASE("An opposing approach starts waiting only when its base needs extendin
     fleet.route("Rear", 0, 3, 0);
     fleet.route("West", 11, 7, 1);
     fleet.moving(2, 59., 1.);
-    const AdmissionOptions policy{.horizon = BaseHorizon{8., 200ms}};
+    const AdmissionOptions policy{.horizon = BaseHorizon{8., 4., 200ms}};
     const CorridorEntry entry{"West", "order", "step", 2, "KJ"};
     const auto far = select_base(fleet, policy);
     CHECK(far.flow.sections[0].phase == FlowPhase::Forward);
@@ -66,6 +66,17 @@ TEST_CASE("An opposing approach starts waiting only when its base needs extendin
     CHECK_FALSE(far.flow.memory.next_direction.contains(0));
     CHECK(choice(fleet, "Rear", policy).base_end == 3);
     complete(fleet, far, CommandOutcome::NotIssued);
+
+    SECTION("an early request alone does not close the opposite entrance") {
+        fleet.tick(4200ms);
+        fleet.moving(2, 36., 1.);
+        fleet.snapshot.executions.back().observation->extension_requested = true;
+        const auto early = select_base(fleet, policy);
+        CHECK(early.flow.sections[0].phase == FlowPhase::Forward);
+        CHECK_FALSE(early.flow.memory.waiting_since.contains(entry));
+        CHECK(choice(fleet, "Rear", policy).base_end == 3);
+        CHECK(choice(fleet, "West", policy).required.empty());
+    }
 
     SECTION("a verified approach closes the gate and keeps its original turn") {
         fleet.tick(32s);

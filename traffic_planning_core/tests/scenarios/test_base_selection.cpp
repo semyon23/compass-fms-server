@@ -202,7 +202,7 @@ TEST_CASE("The next review uses the selected stop and the age of the same observ
     const auto plan = choice(fleet);
     REQUIRE(plan.review_at);
     CHECK(*plan.review_at > *fleet.assess().review_at);
-    CHECK(*plan.review_at <= 15s);
+    CHECK(*plan.review_at == 16s);
     fleet.execution().max_observation_age = 500ms;
     CHECK(choice(fleet).review_at == 4500ms);
 }

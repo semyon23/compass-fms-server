@@ -19,11 +19,7 @@ bool valid_limits(const ExecutionState& execution) {
     for (const auto& limit : issued) {
         if (limit && (!std::isfinite(*limit) || *limit <= 0)) return false;
     }
-    if (!execution.braking) return true;
-    const auto& limits = *execution.braking;
-    return std::isfinite(limits.guaranteed_deceleration_mps2) && limits.guaranteed_deceleration_mps2 > 0 &&
-           nonnegative(limits.possible_acceleration_mps2) && nonnegative(limits.reserve_m) &&
-           limits.reaction.count() >= 0 && limits.extension_lead.count() >= 0;
+    return true;
 }
 
 bool valid_path(const TransportNetwork& graph, const ExecutionState& execution) {

@@ -16,12 +16,10 @@ inline RobotPlan choice(const MotionFixture& fleet, std::string id = "R1", Admis
 }
 
 inline void start_from_rest(SippFixture& fleet, const std::string& goal) {
-    const auto profile = fleet.execution().braking;
     fleet.snapshot.executions.clear();
     fleet.robot().stationary = StationaryObservation{10, fleet.snapshot.now, Milliseconds{500},
         fleet.environment.network().nodes.at(fleet.robot().node_id).point.position};
     request_move(fleet, "R1", goal);
-    fleet.snapshot.movements.front().timing->idle_braking = profile;
 }
 
 } // namespace traffic_planning_core::test

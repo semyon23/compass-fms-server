@@ -2,67 +2,47 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 namespace traffic_planning_core::motion {
 namespace {
 
-long double seconds(Milliseconds duration) {
-    return static_cast<long double>(duration.count()) / 1000;
+double speed_bound(const AssessmentInput& input, const MotionObservation& sample) {
+    return std::max(input.robot.max_speed_mps, sample.speed_mps.value_or(0.));
 }
 
-// До замены порога продления этот расчёт используется только для времени пересмотра и горизонта.
-long double stopping_distance(long double speed, Milliseconds age, const BrakingProfile& profile) {
-    const auto reaction = seconds(age) + seconds(profile.reaction);
-    const auto gained = profile.possible_acceleration_mps2 * reaction;
-    const auto braking_speed = speed + gained;
-    return (speed + gained / 2) * reaction
-        + braking_speed * braking_speed / (2.L * profile.guaranteed_deceleration_mps2)
-        + profile.reserve_m;
-}
-
-struct ExtensionMargin {
-    long double speed;
-    long double braking;
-    long double lead;
-};
-
-ExtensionMargin extension_margin(const AssessmentInput& input, const MotionObservation& sample) {
-    const auto limit = input.robot.max_speed_mps;
-    const long double bound = std::max(limit, sample.speed_mps.value_or(limit));
-    if (!input.execution.braking) return {bound, 0., 0.};
-    const auto& profile = *input.execution.braking;
-    const auto age = input.now - sample.observed_at;
-    // Для срока пересмотра берём верхнюю границу скорости, а не среднюю по маршруту.
-    return {bound, stopping_distance(bound, age, profile), seconds(profile.extension_lead)};
-}
-
-long double extension_distance(const AssessmentInput& input, const MotionObservation& sample,
-                               const BaseHorizon& horizon, const RemainingPath& path) {
-    const auto [speed, braking, lead] = extension_margin(input, sample);
-    // Если нет гарантии State на ребре, следующая возможность продления — в узле.
-    const auto until_state = horizon.next_state ? speed * seconds(*horizon.next_state)
-        : (path.legs.empty() ? 0.L : path.legs.front().length_m);
-    return braking + speed * lead + until_state;
+double next_state_distance(const AssessmentInput& input, const MotionObservation& sample,
+                           const BaseHorizon& horizon, const RemainingPath& path) {
+    if (path.legs.empty()) return 0.;
+    const auto node = path.legs.front().length_m;
+    if (!horizon.next_state) return node;
+    const auto periodic = speed_bound(input, sample) * (horizon.next_state->count() / 1000.);
+    return std::min(node, periodic);
 }
 
 } // namespace
 
-bool extension_due(const MotionAssessment& report, std::size_t base_end) {
-    if (!report.extension_distance_m) return true;
-    const auto& visits = report.visits;
-    if (visits.empty() || base_end < visits.front().visit || base_end > visits.back().visit) return false;
-    const auto& end = visits.at(base_end - visits.front().visit);
-    return end.stop == StopReason::Junction || end.distance_m <= *report.extension_distance_m;
+bool extension_requested(const PlanningState& prior, const MotionObservation& sample, std::size_t base_end) {
+    const auto& id = sample.execution.robot_id;
+    const auto previous = prior.observations.find(id);
+    if (previous == prior.observations.end() || previous->second.execution != sample.execution) {
+        return sample.extension_requested;
+    }
+    const auto open = prior.requested_base_ends.find(id);
+    if (open != prior.requested_base_ends.end() && open->second == base_end) return true;
+    // Повтор того же State после принятого продления относится к старой границе.
+    return sample.extension_requested && sample.sequence > previous->second.sequence;
 }
 
-Milliseconds review_time(const AssessmentInput& input, const MotionObservation& sample, double distance) {
-    const auto [bound, braking, lead] = extension_margin(input, sample);
-    const auto delay = std::floor(((distance - braking) / bound - lead) * 1000);
-    if (!std::isfinite(delay) || delay <= 0 ||
-        delay >= static_cast<long double>((Milliseconds::max() - input.now).count())) return input.now;
-    const auto until_stale = input.execution.max_observation_age - (input.now - sample.observed_at);
-    return input.now + std::min(until_stale, Milliseconds{static_cast<Milliseconds::rep>(delay)});
+Milliseconds review_time(const AssessmentInput& input, const MotionObservation& sample, double distance,
+                         const std::optional<BaseHorizon>& horizon) {
+    // Срок будит Control. Само истечение срока не меняет подтверждённый остаток.
+    const auto threshold = horizon ? horizon->base_extension_threshold_m : 0.;
+    const auto delay = std::floor((distance - threshold) / speed_bound(input, sample) * 1000.L);
+    const auto age = input.now - sample.observed_at;
+    if (delay <= age.count()) return input.now;
+    const auto expiry = std::min(input.execution.max_observation_age, Milliseconds::max() - sample.observed_at);
+    if (delay >= expiry.count()) return sample.observed_at + expiry;
+    return sample.observed_at + Milliseconds{static_cast<Milliseconds::rep>(delay)};
 }
 
 namespace {
@@ -113,14 +93,6 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
     const auto& execution = input.execution;
     const auto& sample = *report.accepted;
     const bool pending = execution.command_pending || constraints.pending_extension;
-    if (constraints.horizon) {
-        const auto threshold = extension_distance(input, sample, *constraints.horizon, path);
-        if (!std::isfinite(threshold) || threshold > std::numeric_limits<double>::max()) {
-            return std::unexpected(PlanningError::RouteOutOfRange);
-        }
-        report.extension_distance_m = static_cast<double>(threshold);
-    }
-
     auto mandatory = execution.edges.size();
     if (sample.status == MotionStatus::Operating) mandatory = sample.visit;
     for (const auto& operation : execution.operations) mandatory = std::min(mandatory, operation.visit);
@@ -150,7 +122,12 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
             // Старую границу внутри перекрёстка можно продлить до выхода. Повторно её не назначаем.
             const bool leaving = reason == StopReason::Junction;
             report.base_needs_review = reason != StopReason::Candidate && !leaving;
-            report.review_at = leaving ? input.now : review_time(input, sample, visit.distance_m);
+            if (const auto& horizon = constraints.horizon) {
+                report.base_review = BaseReview{visit.distance_m, next_state_distance(input, sample, *horizon, path),
+                                                visit.distance_m <= horizon->base_extension_threshold_m,
+                                                constraints.requested};
+            }
+            report.review_at = leaving ? input.now : review_time(input, sample, visit.distance_m, constraints.horizon);
         }
         if (visit.visit > execution.base_end) {
             if (pending) {

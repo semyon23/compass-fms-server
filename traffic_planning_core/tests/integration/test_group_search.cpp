@@ -17,7 +17,6 @@ SippFixture departure_chain(double penalty = 0.) {
     }
     road.edges.front().cost = penalty;
     SippFixture fleet(road);
-    const auto braking = fleet.execution().braking;
     fleet.snapshot.executions.clear();
     fleet.snapshot.robots.clear();
     for (int i = 0; i < 5; ++i) {
@@ -25,7 +24,6 @@ SippFixture departure_chain(double penalty = 0.) {
         const auto& start = road.nodes.at(3 * i);
         fleet.add_idle(id, start.id, start.position);
         request_move(fleet, id, std::to_string(3 * i + 4));
-        fleet.snapshot.movements.back().timing->idle_braking = braking;
     }
     return fleet;
 }
@@ -127,8 +125,7 @@ TEST_CASE("Stopping at the branch limit still checks the partial chain", "[pbs][
 
 TEST_CASE("A chain cannot use an unconfirmed departure to extend another base", "[pbs][departures][admission]") {
     auto fleet = departure_chain();
-    SECTION("only the front robot receives the full path even without a braking profile") {
-        fleet.snapshot.movements[2].timing->idle_braking.reset();
+    SECTION("only the front robot receives the full path") {
         const auto result = select_base(fleet);
         REQUIRE(result.plans.size() == 5);
         for (const auto& plan : result.plans) {

@@ -1,4 +1,5 @@
 #include "state/PlanningCycle.hpp"
+#include "motion/MotionAssessment.hpp"
 #include "state/CommandFeedback.hpp"
 #include "state/PassageQueue.hpp"
 
@@ -40,12 +41,17 @@ Milliseconds review_time(const PlanningResult& result) {
 
 namespace {
 
-bool record_progress(PlanningState& next, const PlanningResult& result) {
+bool record_progress(const PlanningState& prior, PlanningState& next, const PlanningResult& result) {
     for (const auto& report : result.motion) {
         if (!report.accepted) continue;
         if (report.execution != report.accepted->execution || report.execution.environment != result.source.environment ||
             report.issue != MotionIssue::None) return false;
-        next.observations.insert_or_assign(report.execution.robot_id, *report.accepted);
+        const auto& id = report.execution.robot_id;
+        next.observations.insert_or_assign(id, *report.accepted);
+        const auto robot = result.reservations.robots.find(id);
+        if (robot == result.reservations.robots.end() || !robot->second.route) continue;
+        const auto end = robot->second.route->base_end;
+        if (motion::extension_requested(prior, *report.accepted, end)) next.requested_base_ends.emplace(id, end);
     }
     return true;
 }
@@ -82,7 +88,7 @@ std::expected<PlanningState, PlanningError> apply(const PlanningState& prior, co
     next.flow = result.flow.memory;
     next.returns = result.waiting.returns;
     next.unreconciled = result.unreconciled;
-    if (!record_progress(next, result)) return mismatch;
+    if (!record_progress(prior, next, result)) return mismatch;
     if (auto recorded = record_commands(next, result, feedback); !recorded) return std::unexpected(recorded.error());
     if (auto updated = update_queue(next.queue, result, feedback); !updated) return std::unexpected(updated.error());
     return next;

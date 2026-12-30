@@ -36,7 +36,9 @@ std::expected<void, PlanningError> check_request(const PlanningRequest& request)
     if (!std::isfinite(gap) || gap < 0) return std::unexpected(PlanningError::InvalidMotionLimits);
     if (request.admission && request.admission->horizon) {
         const auto& horizon = *request.admission->horizon;
-        if (!std::isfinite(horizon.target_m) || horizon.target_m <= 0 ||
+        if (!std::isfinite(horizon.base_length_m) || horizon.base_length_m <= 0 ||
+            !std::isfinite(horizon.base_extension_threshold_m) || horizon.base_extension_threshold_m < 0 ||
+            horizon.base_extension_threshold_m > horizon.base_length_m ||
             (horizon.next_state && horizon.next_state->count() <= 0)) {
             return std::unexpected(PlanningError::InvalidMotionLimits);
         }
@@ -105,6 +107,7 @@ std::expected<void, PlanningError> assess_execution(const PlanningRequest& reque
     auto& records = result.reservations.robots.at(id);
     motion::StopConstraints constraints;
     if (request.admission) constraints.horizon = request.admission->horizon;
+    constraints.requested = motion::extension_requested(request.state, *estimate.report.accepted, execution.base_end);
     constraints.exits = {id, request.snapshot.required_exits, request.snapshot.minimum_robot_gap_m};
     constraints.pending_extension = records.route && records.route->pending.has_value();
     if (auto conflict = reservations::first_blocker(result.reservations, id)) {

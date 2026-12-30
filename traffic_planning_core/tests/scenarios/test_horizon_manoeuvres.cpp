@@ -18,7 +18,7 @@ TEST_CASE("A short target cannot split a checked escape into a pocket", "[admiss
     map.edges.push_back({"ta", "T", "A"});
     auto fleet = exchange(map);
     fleet.robot().max_speed_mps = .25;
-    AdmissionOptions policy{.horizon = BaseHorizon{.5, 200ms}};
+    AdmissionOptions policy{.horizon = BaseHorizon{.5, .25, 200ms}};
 
     SECTION("the first stop would leave the tail in the other robot's path") {
         const auto result = select_base(fleet, policy);
@@ -49,7 +49,7 @@ TEST_CASE("A cycle can advance past the target without replacing a promised oper
     fleet.robot().max_speed_mps = .25;
     fleet.execution().operations.push_back({"pickup", 2, 1s});
     REQUIRE(choice(fleet).base_end == 2);
-    const auto result = select_base(fleet, {.horizon = BaseHorizon{.5, 200ms}});
+    const auto result = select_base(fleet, {.horizon = BaseHorizon{.5, .25, 200ms}});
     const auto& move = result.plans.at(0);
     CHECK(move.cycle == CycleAction::Advance);
     CHECK(move.edges == fleet.execution().edges);
@@ -65,7 +65,7 @@ TEST_CASE("A short return clears the junction and keeps the exit protected", "[a
     fleet.set_path("R1", "J", {"jt", "tj", "je", "ef"}, 1);
     fleet.set_path("R2", "H", {"hj"}, 0);
     fleet.at_node(1);
-    const auto result = select_base(fleet, {.horizon = BaseHorizon{2., 200ms}});
+    const auto result = select_base(fleet, {.horizon = BaseHorizon{2., 1., 200ms}});
     REQUIRE(result.waiting.returns.size() == 1);
     const auto& exit = result.waiting.returns.front();
     CHECK(exit.area.overlaps(location(5).area));
@@ -92,7 +92,7 @@ TEST_CASE("PBS checks the leader's actual grant even when the follower has enoug
 
     for (const auto target : {.5, 2.}) {
         CAPTURE(target);
-        const auto result = select_base(fleet, {.horizon = BaseHorizon{target, 200ms}});
+        const auto result = select_base(fleet, {.horizon = BaseHorizon{target, target / 2, 200ms}});
         REQUIRE(result.proposals.size() == 1);
         const auto& routes = result.proposals.front().routes;
         REQUIRE(routes.contains("R1"));

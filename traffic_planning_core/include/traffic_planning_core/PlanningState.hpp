@@ -29,6 +29,8 @@ struct PlanningState {
     std::optional<Milliseconds> last_time{};
     std::map<std::string, CommandHistory, std::less<>> commands{};
     std::set<std::string> unreconciled{};
+    // Номер границы для ещё не выполненного запроса из observations того же исполнения.
+    std::map<std::string, std::size_t, std::less<>> requested_base_ends{};
 
     bool operator==(const PlanningState&) const = default;
 };

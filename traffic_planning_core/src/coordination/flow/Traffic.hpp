@@ -17,6 +17,7 @@ struct Participant {
 
     bool pending() const;
     bool ready() const;
+    bool must_clear_junction() const;
     bool follows_route(std::size_t edge) const;
     bool scheduled_wait(std::size_t edge) const;
     MissionPriority priority() const;

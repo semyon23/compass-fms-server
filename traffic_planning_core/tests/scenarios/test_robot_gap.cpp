@@ -17,7 +17,6 @@ TEST_CASE("A clear short extension does not require the robot's braking model", 
     fleet.on_edge(0, {4.9, 0});
     SECTION("late observation before the boundary") {}
     SECTION("missing speed and braking data") {
-        fleet.execution().braking.reset();
         fleet.sample().speed_mps.reset();
     }
     const auto plan = choice(fleet);
@@ -28,7 +27,6 @@ TEST_CASE("A clear short extension does not require the robot's braking model", 
 
 TEST_CASE("A verified pocket can be used without braking data", "[gap][deadlock]") {
     auto fleet = exchange(with_pocket());
-    for (auto& path : fleet.snapshot.executions) path.braking.reset();
     const auto cycle = cycle_of(fleet);
     CHECK(cycle.action == CycleAction::Yield);
     CHECK(cycle.edges == std::vector<std::string>{"ap"});
@@ -282,10 +280,9 @@ TEST_CASE("A configured horizon still checks the gap when speed and the braking 
     fleet.chain(2);
     fleet.snapshot.minimum_robot_gap_m = .3;
     auto& path = fleet.snapshot.executions[1];
-    path.braking.reset();
     fleet.moving(1, 2.95, 1.);
     path.observation->speed_mps.reset();
-    const AdmissionOptions options{.horizon = BaseHorizon{8., 200ms}};
+    const AdmissionOptions options{.horizon = BaseHorizon{8., 4., 200ms}};
     fleet.moving(0, 7., 0.);
     const auto held = choice(fleet, "R2", options);
     CHECK(held.reason == FlowReason::Spacing);
