@@ -8,7 +8,7 @@ namespace {
 
 using namespace test_fleet;
 
-TEST_CASE("Preparation returns every feasible pair without deciding priority or assigning a robot", "[candidates]") {
+TEST_CASE("Queue priority never removes feasible pairs or assigns a robot during preparation", "[candidates]") {
     Fleet fleet;
     fleet.snapshot.robots.push_back(ready("R2"));
     fleet.snapshot.missions.push_back(job("M2"));

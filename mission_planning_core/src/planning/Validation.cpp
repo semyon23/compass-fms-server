@@ -40,6 +40,10 @@ std::expected<SnapshotIndex, PlanningError> index_snapshot(const AssignmentSnaps
     }
     for (const auto& mission : snapshot.missions) {
         if (mission.mission_id.empty()) return std::unexpected(PlanningError::MissingMissionId);
+        if (mission.queued_at > snapshot.calculation_time)
+            return std::unexpected(PlanningError::InvalidQueueTime);
+        if (mission.priority < MissionPriority::Low || mission.priority > MissionPriority::Critical)
+            return std::unexpected(PlanningError::InvalidPriority);
         if (mission.requested_robot_id && mission.requested_robot_id->empty())
             return std::unexpected(PlanningError::InvalidRequestedRobotId);
         const auto& steps = mission.requirements.steps;
@@ -71,7 +75,10 @@ bool valid_cost(const PairEstimate& estimate) {
 } // namespace
 
 std::expected<void, PlanningError>
-validate(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates) {
+validate(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates,
+         const PlanningOptions& options) {
+    if (options.protection_after_wait.count() < 0)
+        return std::unexpected(PlanningError::InvalidProtectionThreshold);
     const auto index = index_snapshot(snapshot);
     if (!index) return std::unexpected(index.error());
     for (const auto& constraint : snapshot.pair_constraints) {

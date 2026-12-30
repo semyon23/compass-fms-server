@@ -2,6 +2,7 @@
 
 #include "Validation.hpp"
 #include "candidates/CandidateFilter.hpp"
+#include "priority/QueuePolicy.hpp"
 
 #include <algorithm>
 
@@ -26,19 +27,20 @@ std::vector<MissingLoadMass> missing_masses(const AssignmentSnapshot& snapshot) 
 } // namespace
 
 std::expected<CandidateSet, PlanningError>
-MissionPlanner::prepare_candidates(const AssignmentSnapshot& snapshot) const {
-    if (const auto valid = planning::validate(snapshot, {}); !valid)
+MissionPlanner::prepare_candidates(const AssignmentSnapshot& snapshot, const PlanningOptions& options) const {
+    if (const auto valid = planning::validate(snapshot, {}, options); !valid)
         return std::unexpected(valid.error());
 
     auto result = candidates::CandidateFilter{}.prepare(snapshot);
+    result.queue = priority::QueuePolicy{}.order(snapshot, options);
     result.missing_masses = missing_masses(snapshot);
     return result;
 }
 
 std::expected<AssignmentResult, PlanningError>
 MissionPlanner::assign(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates,
-                       const PlanningOptions&) const {
-    if (const auto valid = planning::validate(snapshot, estimates); !valid)
+                       const PlanningOptions& options) const {
+    if (const auto valid = planning::validate(snapshot, estimates, options); !valid)
         return std::unexpected(valid.error());
 
     // Допуск к оценке маршрута ещё не назначает исполнителя.
@@ -54,6 +56,18 @@ MissionPlanner::assign(const AssignmentSnapshot& snapshot, std::span<const PairE
         result.waiting.push_back({mission.mission_id, reason});
     }
     return result;
+}
+
+std::expected<QueueReview, PlanningError>
+MissionPlanner::review_confirmed(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates,
+                                 const ConfirmedAssignments& confirmed) const {
+    if (confirmed.source != snapshot.id) return std::unexpected(PlanningError::SnapshotMismatch);
+    if (const auto valid = planning::validate(snapshot, estimates, {}); !valid)
+        return std::unexpected(valid.error());
+    if (confirmed.assignments.empty()) return QueueReview{snapshot.id, {}};
+
+    const auto eligible = candidates::CandidateFilter{}.prepare(snapshot);
+    return priority::QueuePolicy{}.review(snapshot, eligible.candidates, estimates, confirmed);
 }
 
 } // namespace mission_planning_core

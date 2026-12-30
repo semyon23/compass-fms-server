@@ -22,17 +22,26 @@ enum class PlanningError {
     UnknownCandidate,
     DuplicateEstimate,
     InvalidEstimate,
+    InvalidQueueTime,
+    InvalidPriority,
+    InvalidProtectionThreshold,
+    InvalidConfirmation,
     SelectionUnavailable
 };
 
 class MissionPlanner {
 public:
     [[nodiscard]] std::expected<CandidateSet, PlanningError>
-    prepare_candidates(const AssignmentSnapshot& snapshot) const;
+    prepare_candidates(const AssignmentSnapshot& snapshot, const PlanningOptions& options = {}) const;
 
     [[nodiscard]] std::expected<AssignmentResult, PlanningError>
     assign(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates = {},
            const PlanningOptions& options = {}) const;
+
+    // Control передаёт исходный снимок и только состоявшиеся назначения. История остаётся в Control.
+    [[nodiscard]] std::expected<QueueReview, PlanningError>
+    review_confirmed(const AssignmentSnapshot& snapshot, std::span<const PairEstimate> estimates,
+                     const ConfirmedAssignments& confirmed) const;
 };
 
 } // namespace mission_planning_core

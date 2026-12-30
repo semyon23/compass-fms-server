@@ -2,6 +2,7 @@
 
 #include "mission_planning_core/PairEstimate.hpp"
 
+#include <compare>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -78,11 +79,49 @@ struct MissingLoadMass {
     bool operator==(const MissingLoadMass&) const = default;
 };
 
+enum class QueueTier { Critical, Protected, High, Normal, Low };
+
+// Сравнивается до стоимости назначения. Возраст влияет на ранг только внутри защиты.
+struct QueueRank {
+    QueueTier tier;
+    std::optional<QueueTime> protected_queued_at;
+
+    auto operator<=>(const QueueRank&) const = default;
+};
+
+struct QueueEntry {
+    std::string mission_id;
+    QueueRank rank;
+
+    bool operator==(const QueueEntry&) const = default;
+};
+
 struct CandidateSet {
     SnapshotId source;
     std::vector<Candidate> candidates;
     std::vector<CandidateExclusion> exclusions;
     std::vector<MissingLoadMass> missing_masses;
+    std::vector<QueueEntry> queue;
+};
+
+struct ConfirmedAssignments {
+    SnapshotId source;
+    std::vector<Candidate> assignments; // Итог применения всей группы, включая частичное применение.
+};
+
+struct SkipUpdate {
+    std::string mission_id;
+    QueueTime queued_at;
+    std::size_t confirmed_skips{}; // Новое значение для этой постановки в очередь, не приращение.
+
+    bool operator==(const SkipUpdate&) const = default;
+};
+
+struct QueueReview {
+    SnapshotId source;
+    std::vector<SkipUpdate> skips;
+
+    bool operator==(const QueueReview&) const = default;
 };
 
 struct AssignmentResult {

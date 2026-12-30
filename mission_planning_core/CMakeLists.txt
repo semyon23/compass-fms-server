@@ -10,6 +10,8 @@ add_library(mission_planning_core STATIC
     src/model/Load.cpp
     src/planning/MissionPlanner.cpp
     src/planning/Validation.cpp
+    src/priority/ConfirmedSkips.cpp
+    src/priority/QueuePolicy.cpp
 )
 add_library(mission_planning_core::mission_planning_core ALIAS mission_planning_core)
 target_compile_features(mission_planning_core PUBLIC cxx_std_23)
