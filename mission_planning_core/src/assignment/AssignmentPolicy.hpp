@@ -1,0 +1,28 @@
+#pragma once
+
+#include "algorithms/MinCostMaxFlow.hpp"
+#include "mission_planning_core/AssignmentResult.hpp"
+
+#include <span>
+
+namespace mission_planning_core::assignment {
+
+class AssignmentPolicy {
+public:
+    using Cost = algorithms::MinCostMaxFlow::Cost;
+
+    AssignmentPolicy(std::span<const QueueEntry> queue, std::size_t robot_count,
+                     std::span<const Assignment> routes);
+
+    [[nodiscard]] const Cost& mission_cost(std::size_t mission) const;
+    [[nodiscard]] Cost route_cost(std::size_t mission, std::size_t robot, const ApproachCost& route) const;
+
+private:
+    int distance_exponent_{};
+    Cost time_unit_;
+    Cost distance_unit_;
+    std::vector<Cost> mission_costs_;
+    std::vector<Cost> robot_units_;
+};
+
+} // namespace mission_planning_core::assignment

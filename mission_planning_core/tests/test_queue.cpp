@@ -132,7 +132,9 @@ TEST_CASE("Repeated calculations retain history and a new queue attempt starts f
     CHECK(first.queue.at(0).rank.tier == QueueTier::Protected);
     for (int repeat = 0; repeat < 3; ++repeat) {
         CHECK(fleet.candidates().queue == first.queue);
-        CHECK(MissionPlanner{}.assign(fleet.snapshot) == std::unexpected(PlanningError::SelectionUnavailable));
+        const auto pending = MissionPlanner{}.assign(fleet.snapshot).value();
+        CHECK(pending.status == AssignmentStatus::NeedsEstimates);
+        CHECK(pending.assignments.empty());
     }
     CHECK(fleet.mission().confirmed_skips == 2);
     ++fleet.snapshot.id.sequence;

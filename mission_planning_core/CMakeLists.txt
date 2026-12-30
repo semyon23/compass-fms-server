@@ -3,7 +3,13 @@ project(mission_planning_core LANGUAGES CXX)
 
 option(MISSION_PLANNING_CORE_BUILD_TESTS "Build the standalone Catch2 tests" OFF)
 
+find_package(Boost REQUIRED COMPONENTS headers)
+
 add_library(mission_planning_core STATIC
+    src/algorithms/MinCostMaxFlow.cpp
+    src/assignment/AssignmentPlan.cpp
+    src/assignment/AssignmentPolicy.cpp
+    src/assignment/AssignmentSolver.cpp
     src/candidates/CandidateFilter.cpp
     src/candidates/Cargo.cpp
     src/candidates/LoadCompatibility.cpp
@@ -14,6 +20,7 @@ add_library(mission_planning_core STATIC
     src/priority/QueuePolicy.cpp
 )
 add_library(mission_planning_core::mission_planning_core ALIAS mission_planning_core)
+target_link_libraries(mission_planning_core PRIVATE Boost::headers)
 target_compile_features(mission_planning_core PUBLIC cxx_std_23)
 set_target_properties(mission_planning_core PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(mission_planning_core PUBLIC

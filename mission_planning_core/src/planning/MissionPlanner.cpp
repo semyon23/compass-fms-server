@@ -1,6 +1,7 @@
 #include "mission_planning_core/MissionPlanner.hpp"
 
 #include "Validation.hpp"
+#include "assignment/AssignmentPlan.hpp"
 #include "candidates/CandidateFilter.hpp"
 #include "priority/QueuePolicy.hpp"
 
@@ -24,17 +25,20 @@ std::vector<MissingLoadMass> missing_masses(const AssignmentSnapshot& snapshot) 
     return missing;
 }
 
+CandidateSet prepare(const AssignmentSnapshot& snapshot, const PlanningOptions& options) {
+    auto result = candidates::CandidateFilter{}.prepare(snapshot);
+    result.queue = priority::QueuePolicy{}.order(snapshot, options);
+    result.missing_masses = missing_masses(snapshot);
+    return result;
+}
+
 } // namespace
 
 std::expected<CandidateSet, PlanningError>
 MissionPlanner::prepare_candidates(const AssignmentSnapshot& snapshot, const PlanningOptions& options) const {
     if (const auto valid = planning::validate(snapshot, {}, options); !valid)
         return std::unexpected(valid.error());
-
-    auto result = candidates::CandidateFilter{}.prepare(snapshot);
-    result.queue = priority::QueuePolicy{}.order(snapshot, options);
-    result.missing_masses = missing_masses(snapshot);
-    return result;
+    return prepare(snapshot, options);
 }
 
 std::expected<AssignmentResult, PlanningError>
@@ -43,19 +47,7 @@ MissionPlanner::assign(const AssignmentSnapshot& snapshot, std::span<const PairE
     if (const auto valid = planning::validate(snapshot, estimates, options); !valid)
         return std::unexpected(valid.error());
 
-    // Допуск к оценке маршрута ещё не назначает исполнителя.
-    if (!snapshot.missions.empty() && !snapshot.robots.empty())
-        return std::unexpected(PlanningError::SelectionUnavailable);
-
-    AssignmentResult result;
-    result.source = snapshot.id;
-    result.missing_masses = missing_masses(snapshot);
-    for (const auto& mission : snapshot.missions) {
-        const auto reason = mission.requested_robot_id ? WaitReason::RequestedRobotUnavailable
-                                                       : WaitReason::NoAvailableRobot;
-        result.waiting.push_back({mission.mission_id, reason});
-    }
-    return result;
+    return assignment::plan(snapshot, prepare(snapshot, options), estimates);
 }
 
 std::expected<QueueReview, PlanningError>

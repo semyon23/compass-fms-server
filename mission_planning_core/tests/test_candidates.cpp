@@ -24,7 +24,10 @@ TEST_CASE("Queue priority never removes feasible pairs or assigns a robot during
     std::ranges::reverse(fleet.snapshot.robots);
     std::ranges::reverse(fleet.snapshot.missions);
     CHECK(fleet.candidates().candidates == result.candidates);
-    CHECK(MissionPlanner{}.assign(fleet.snapshot) == std::unexpected(PlanningError::SelectionUnavailable));
+    const auto pending = MissionPlanner{}.assign(fleet.snapshot).value();
+    CHECK(pending.status == AssignmentStatus::NeedsEstimates);
+    CHECK(pending.assignments.empty());
+    CHECK(pending.estimates_needed == result.candidates);
 }
 
 TEST_CASE("An addressed job never falls back to another robot", "[candidates]") {

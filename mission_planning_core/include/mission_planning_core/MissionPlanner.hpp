@@ -25,8 +25,7 @@ enum class PlanningError {
     InvalidQueueTime,
     InvalidPriority,
     InvalidProtectionThreshold,
-    InvalidConfirmation,
-    SelectionUnavailable
+    InvalidConfirmation
 };
 
 class MissionPlanner {

@@ -2,6 +2,8 @@ find_package(Catch2 3 CONFIG REQUIRED)
 include(Catch)
 
 add_executable(mission_planning_core_tests
+    test_assignment.cpp
+    test_assignment_reference.cpp
     test_candidates.cpp
     test_cargo.cpp
     test_mass.cpp

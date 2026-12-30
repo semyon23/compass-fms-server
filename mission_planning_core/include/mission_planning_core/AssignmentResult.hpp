@@ -56,7 +56,8 @@ enum class WaitReason {
     TemporarilyBlocked,
     NoPathInWindow,
     HigherPriority,
-    TimeLimit
+    TimeLimit,
+    RobotAssignedElsewhere
 };
 
 struct WaitingMission {

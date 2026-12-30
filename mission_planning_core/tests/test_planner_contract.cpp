@@ -4,6 +4,7 @@
 
 #include <array>
 #include <limits>
+#include <string>
 
 namespace {
 
@@ -202,24 +203,34 @@ TEST_CASE("Time and distance must be finite and nonnegative", "[estimate]") {
     CHECK(MissionPlanner{}.assign(snapshot, estimates) == std::unexpected(PlanningError::InvalidEstimate));
 }
 
-TEST_CASE("Two distinct approaches are valid inputs but never imply a verified assignment", "[planner]") {
+TEST_CASE("Two approaches to one station compete only after both estimates are settled", "[planner]") {
     const auto snapshot = warehouse();
     std::array estimates{approach(snapshot), approach(snapshot)};
     estimates.back().candidate.arrival_node_id = "C";
-    SECTION("no route information") { estimates.back().value = EstimateIssue::Unknown; }
+    std::string selected = "B";
+    SECTION("no route information") { estimates.back().value = EstimateIssue::Unknown; selected.clear(); }
     SECTION("temporary conflict") { estimates.back().value = EstimateIssue::TemporarilyBlocked; }
     SECTION("no path in the window") { estimates.back().value = EstimateIssue::NoPathInWindow; }
-    SECTION("search stopped early") { estimates.back().value = EstimateIssue::SearchLimit; }
-    SECTION("optimistic arrival") { estimates.back().value = ApproachLowerBound{0ms}; }
-    SECTION("already there") { estimates.back().value = ApproachCost{0ms, 0}; }
+    SECTION("search stopped early") { estimates.back().value = EstimateIssue::SearchLimit; selected.clear(); }
+    SECTION("optimistic arrival") { estimates.back().value = ApproachLowerBound{0ms}; selected.clear(); }
+    SECTION("already there") { estimates.back().value = ApproachCost{0ms, 0}; selected = "C"; }
 
     const MissionPlanner planner;
-    const auto unavailable = std::unexpected(PlanningError::SelectionUnavailable);
     const auto prepared = planner.prepare_candidates(snapshot).value();
     CHECK(prepared.source == snapshot.id);
     CHECK(prepared.candidates == std::vector<Candidate>{approach(snapshot).candidate, estimates.back().candidate});
     CHECK(prepared.exclusions.empty());
-    CHECK(planner.assign(snapshot, estimates) == unavailable);
+    const auto result = planner.assign(snapshot, estimates).value();
+    CHECK(result.source == snapshot.id);
+    if (selected.empty()) {
+        CHECK(result.status == AssignmentStatus::NeedsEstimates);
+        CHECK(result.assignments.empty());
+        CHECK(result.estimates_needed == std::vector<Candidate>{estimates.back().candidate});
+    } else {
+        CHECK(result.status == AssignmentStatus::Complete);
+        REQUIRE(result.assignments.size() == 1);
+        CHECK(result.assignments.front().candidate.arrival_node_id == selected);
+    }
 }
 
 TEST_CASE("An empty address is distinct from an automatic mission", "[snapshot]") {
