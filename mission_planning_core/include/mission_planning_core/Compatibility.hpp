@@ -9,7 +9,7 @@ namespace mission_planning_core {
 struct Dimensions {
     double length_m{};
     double width_m{};
-    double height_m{};
+    std::optional<double> height_m{}; // Длина и ширина могут быть известны без высоты.
 
     bool operator==(const Dimensions&) const = default;
 };

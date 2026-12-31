@@ -93,6 +93,14 @@ Transition pick(const Manifest& aboard, const Load& load, const Devices& devices
     return options;
 }
 
+std::optional<Dimensions> reconcile_dimensions(const std::optional<Dimensions>& observed, Dimensions requested) {
+    if (!observed) return requested;
+    if (observed->length_m != requested.length_m || observed->width_m != requested.width_m) return {};
+    if (observed->height_m && requested.height_m && observed->height_m != requested.height_m) return {};
+    if (!requested.height_m) requested.height_m = observed->height_m;
+    return requested;
+}
+
 Transition drop(const Manifest& aboard, const Load& requested, const RobotCapabilities& robot,
                 const StationRequirements& station) {
     if (requested.check_mass(std::nullopt) == MassCheck::InvalidValue)
@@ -116,11 +124,11 @@ Transition drop(const Manifest& aboard, const Load& requested, const RobotCapabi
         if (requested.mass_kg && (!actual.mass_kg || *requested.mass_kg > *actual.mass_kg))
             actual.mass_kg = requested.mass_kg;
         if (requested.dimensions) {
-            if (actual.dimensions && *actual.dimensions != *requested.dimensions) {
+            actual.dimensions = reconcile_dimensions(actual.dimensions, *requested.dimensions);
+            if (!actual.dimensions) {
                 failure = Reason::LoadMismatch;
                 continue;
             }
-            actual.dimensions = requested.dimensions;
         }
         if (auto denied = mass_denial(aboard, actual, robot, carried)) {
             failure = *denied;

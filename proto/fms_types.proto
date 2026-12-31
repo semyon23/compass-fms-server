@@ -217,9 +217,27 @@ message SafetyState {
   bool field_violation = 2;
 }
 
+message LoadDimensions {
+  double length_m = 1;
+  double width_m = 2;
+  optional double height_m = 3;
+}
+
+// Центр нижней грани груза в системе координат робота.
+message LoadReference {
+  double x_m = 1;
+  double y_m = 2;
+  double z_m = 3;
+  optional double theta_rad = 4;
+}
+
 message Load {
   string load_id = 1;
   string load_type = 2;
+  optional string position = 3;
+  optional double weight_kg = 4;
+  LoadDimensions dimensions = 5;
+  LoadReference reference = 6;
 }
 
 // Сколько сообщений робота dispatch отбросил и почему (ARCHITECTURE.md, раздел 11).
@@ -269,6 +287,9 @@ message RobotStatus {
   optional uint32 load_slots = 18;    // Число грузовых позиций из принятого factsheet.
   optional double traffic_body_radius = 19; // м, огибающая робота и объявленных вариантов груза.
   double traffic_load_radius = 20;           // м, огибающая груза, полученная из текущего state.
+  // Только true вместе с пустым loads подтверждает отсутствие груза.
+  // Статусы от старого Dispatch не содержат этого подтверждения.
+  bool loads_observed = 21;
 }
 
 // =================================================================== статус миссии

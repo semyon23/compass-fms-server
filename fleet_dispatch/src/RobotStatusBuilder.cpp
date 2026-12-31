@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace {
 
@@ -17,6 +18,39 @@ double load_radius(const std::optional<vda5050::LoadDimensions>& dimensions,
     const auto radius = box_radius(dimensions->length, dimensions->width);
     // Центр груза может выступать вперёд или вбок. Огибающая покрывает любой разворот.
     return radius > 0 ? std::hypot(center->x, center->y) + radius : 0;
+}
+
+void copy_load(const vda5050::Load& load, fms::v1::Load& out) {
+    out.set_load_id(load.load_id.value_or(""));
+    out.set_load_type(load.load_type.value_or(""));
+    if (load.load_position) out.set_position(*load.load_position);
+    if (load.weight) out.set_weight_kg(*load.weight);
+    if (const auto& size = load.load_dimensions) {
+        auto* dimensions = out.mutable_dimensions();
+        dimensions->set_length_m(size->length);
+        dimensions->set_width_m(size->width);
+        if (size->height) dimensions->set_height_m(*size->height);
+    }
+    if (const auto& box = load.bounding_box_reference) {
+        auto* reference = out.mutable_reference();
+        reference->set_x_m(box->x);
+        reference->set_y_m(box->y);
+        reference->set_z_m(box->z);
+        if (box->theta) reference->set_theta_rad(*box->theta);
+    }
+}
+
+void copy_loads(const std::optional<std::vector<vda5050::Load>>& loads, fms::v1::RobotStatus& status) {
+    status.clear_loads();
+    status.set_loads_observed(loads.has_value());
+    double radius = 0;
+    if (loads) {
+        for (const auto& load : *loads) {
+            copy_load(load, *status.add_loads());
+            radius = std::max(radius, load_radius(load.load_dimensions, load.bounding_box_reference));
+        }
+    }
+    status.set_traffic_load_radius(radius);
 }
 
 fms::v1::OperatingMode to_proto(vda5050::OperatingMode mode) {
@@ -136,16 +170,5 @@ void fill_status(const vda5050::State& state, fms::v1::RobotStatus& status) {
         }
     }
 
-    status.clear_loads();
-    double observed_load_radius = 0;
-    if (state.loads) {
-        for (const auto& load : *state.loads) {
-            auto* out = status.add_loads();
-            out->set_load_id(load.load_id.value_or(""));
-            out->set_load_type(load.load_type.value_or(""));
-            observed_load_radius = std::max(observed_load_radius,
-                load_radius(load.load_dimensions, load.bounding_box_reference));
-        }
-    }
-    status.set_traffic_load_radius(observed_load_radius);
+    copy_loads(state.loads, status);
 }

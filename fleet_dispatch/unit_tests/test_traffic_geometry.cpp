@@ -43,3 +43,52 @@ TEST_CASE("State can enlarge the traffic footprint until the load is gone", "[tr
     CHECK(status.traffic_load_radius() == 0);
     CHECK(status.traffic_body_radius() == Catch::Approx(0.5));
 }
+
+TEST_CASE("Dispatch preserves the current load observation and clears superseded fields", "[traffic-geometry]") {
+    vda5050::State state;
+    fms::v1::RobotStatus status;
+    fill_status(state, status);
+    CHECK_FALSE(status.loads_observed());
+
+    auto& load = state.loads.emplace().emplace_back();
+    load.load_id = "pallet";
+    load.load_type = "EPAL";
+    load.load_position = "front";
+    load.weight = 0.;
+    load.load_dimensions = vda5050::LoadDimensions{1.2, 0.8, 1.};
+    load.bounding_box_reference = vda5050::BoundingBoxReference{0.6, -0.1, 0.2, 0.};
+    fill_status(state, status);
+    REQUIRE(status.loads_observed());
+    REQUIRE(status.loads_size() == 1);
+    const auto& observed = status.loads(0);
+    CHECK(observed.load_id() == "pallet");
+    CHECK(observed.load_type() == "EPAL");
+    CHECK(observed.position() == "front");
+    CHECK(observed.has_weight_kg());
+    CHECK(observed.weight_kg() == 0.);
+    CHECK(observed.dimensions().length_m() == 1.2);
+    CHECK(observed.dimensions().width_m() == 0.8);
+    CHECK(observed.dimensions().height_m() == 1.);
+    CHECK(observed.reference().x_m() == 0.6);
+    CHECK(observed.reference().y_m() == -0.1);
+    CHECK(observed.reference().z_m() == 0.2);
+    CHECK(observed.reference().has_theta_rad());
+
+    load.weight.reset();
+    load.load_dimensions->height.reset();
+    load.bounding_box_reference->theta.reset();
+    fill_status(state, status);
+    REQUIRE(status.loads_size() == 1);
+    CHECK_FALSE(status.loads(0).has_weight_kg());
+    CHECK_FALSE(status.loads(0).dimensions().has_height_m());
+    CHECK_FALSE(status.loads(0).reference().has_theta_rad());
+
+    state.loads->clear();
+    fill_status(state, status);
+    CHECK(status.loads_observed());
+    CHECK(status.loads().empty());
+    state.loads.reset();
+    fill_status(state, status);
+    CHECK_FALSE(status.loads_observed());
+    CHECK(status.loads().empty());
+}

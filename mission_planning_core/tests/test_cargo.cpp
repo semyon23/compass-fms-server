@@ -280,6 +280,46 @@ TEST_CASE("Height, depth, type and dimensions must fit the same load profile", "
     }
 }
 
+TEST_CASE("Known load dimensions remain binding when the height is missing", "[cargo]") {
+    Carrier fleet;
+    fleet.profile().dimensions = Dimensions{1.2, 0.8};
+    fleet.first().load_operations = {pick("a")};
+    auto& size = fleet.first().load_operations.front().load.dimensions;
+    size = Dimensions{1.2, 0.8, 1.5};
+    CHECK(fleet.candidates().candidates.size() == 1);
+    SECTION("width still matters") {
+        size->width_m = 0.9;
+        fleet.expect_excluded(Reason::LoadDimensions);
+    }
+    SECTION("a known limit applies to a known height") {
+        fleet.profile().dimensions->height_m = 1.;
+        fleet.expect_excluded(Reason::LoadDimensions);
+    }
+    SECTION("an absent height is not a measured zero") {
+        fleet.profile().dimensions->height_m = 1.;
+        size->height_m.reset();
+        CHECK(fleet.candidates().candidates.size() == 1);
+    }
+}
+
+TEST_CASE("A drop combines known dimensions and rejects contradictory observations", "[cargo]") {
+    Carrier fleet;
+    auto& onboard = fleet.robot().current_loads.emplace_back(pallet("a"));
+    onboard.dimensions = Dimensions{1.2, 0.8};
+    fleet.first().load_operations = {drop("a")};
+    auto& requested = fleet.first().load_operations.front().load;
+    requested.dimensions = Dimensions{1.2, 0.8, 1.5};
+    CHECK(fleet.candidates().candidates.size() == 1);
+    SECTION("known height conflicts") {
+        onboard.dimensions->height_m = 1.;
+        fleet.expect_excluded(Reason::LoadMismatch);
+    }
+    SECTION("the combined height exceeds the profile") {
+        fleet.profile().dimensions = Dimensions{1.2, 0.8, 1.};
+        fleet.expect_excluded(Reason::LoadDimensions);
+    }
+}
+
 TEST_CASE("The first approach must allow the later drop without moving the load between slots", "[cargo]") {
     Carrier fleet;
     fleet.robot().capabilities.load_positions.push_back("rear");

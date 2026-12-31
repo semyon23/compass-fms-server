@@ -33,7 +33,7 @@ std::optional<Reason> profile_denial(const LoadProfile& profile, const Load& loa
         const auto& actual = *load.dimensions;
         const auto& limit = *profile.dimensions;
         if (actual.length_m > limit.length_m || actual.width_m > limit.width_m ||
-            actual.height_m > limit.height_m)
+            (actual.height_m && limit.height_m && *actual.height_m > *limit.height_m))
             return Reason::LoadDimensions;
     }
     if (!within(station.transfer_height_m, profile.min_height_m, profile.max_height_m) ||

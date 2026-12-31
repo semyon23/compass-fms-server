@@ -19,7 +19,14 @@ The [map adapter](planning/include/planning/environment/MapAdapter.hpp) builds a
 - Directed edges retain their own limits. An omitted `maxSpeed` defaults to 1 m/s in the editor schema. Zero closes that direction. The core groups matching physical passages, checks station approaches and applies speed and blocked zones.
 - Sampled turns use transit waypoints. Explicit trajectories support linear segments. Higher-degree curves, manual section rules, corridors requiring release and other zone types return an error.
 
-The `fleet_control_planning_tests` target covers the coordinator and the adapter. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests.
+The [robot adapter](planning/include/planning/robot/RobotAdapter.hpp) separates stable passport data from the load observation in each State. [Fetch the passport](fleet/FetchProfile.cpp) when Dispatch announces a new `factsheet_received_at`. Match its manufacturer and serial number against the registry. Include `profile.geometry` in the map environment and change the environment revision when the profile changes. [Convert the status](fleet/PlanningInputs.cpp) using the matching robot ID and passport timestamp. Readiness, confirmed start, freshness and active operations belong to the snapshot builder.
+
+- COMPASS uses the `mechanical` envelope for the unloaded body. Check its extent against the declared dimensions. Other envelope names require an agreed meaning before use. The adapter preserves the robot reference point.
+- Dispatch retains the load position, weight, dimensions and box reference. The `loads_observed` flag distinguishes an observed empty list from missing data. Upgrade Dispatch, Database and Control together using the updated protobuf definitions.
+- Measured load dimensions and positions take precedence. For incomplete observations, protect all matching passport configurations and use their lowest speed limit. If the angle is unknown, the protected square covers every rotation about the reported center.
+- With no load observation, an exhaustive set of known configurations can protect the robot during traffic planning. Assignment remains unavailable. An unbounded load returns an error. Keep existing reservations and block dependent grants until the uncertainty is resolved.
+
+The `fleet_control_planning_tests` target covers the coordinator and both adapters. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and the load observations in the Dispatch tests.
 
 ## Build
 

@@ -8,6 +8,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_subdirectory(../../mission_planning_core mission_planning_core)
     add_subdirectory(../../traffic_planning_core traffic_planning_core)
+    add_subdirectory(../../vda5050 vda5050)
     find_package(nlohmann_json CONFIG REQUIRED)
 endif()
 
@@ -33,6 +34,17 @@ target_link_libraries(fleet_control_map_adapter PUBLIC
 )
 set_target_properties(fleet_control_map_adapter PROPERTIES CXX_EXTENSIONS OFF)
 
+add_library(fleet_control_robot_adapter STATIC
+    robot/RobotProfile.cpp
+    robot/LoadGeometry.cpp
+)
+target_include_directories(fleet_control_robot_adapter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(fleet_control_robot_adapter
+    PUBLIC mission_planning_core::mission_planning_core traffic_planning_core::traffic_planning_core
+    PRIVATE vda5050 nlohmann_json::nlohmann_json
+)
+set_target_properties(fleet_control_robot_adapter PROPERTIES CXX_EXTENSIONS OFF)
+
 if(FMS_BUILD_TESTS)
     find_package(Catch2 3 CONFIG REQUIRED)
     include(Catch)
@@ -40,13 +52,16 @@ if(FMS_BUILD_TESTS)
         tests/test_planning_coordinator.cpp
         tests/test_map_adapter.cpp
         tests/test_editor_maps.cpp
+        tests/test_robot_profile.cpp
+        tests/test_load_geometry.cpp
     )
     set_target_properties(fleet_control_planning_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_definitions(fleet_control_planning_tests PRIVATE
         EDITOR_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/maps"
     )
     target_link_libraries(fleet_control_planning_tests PRIVATE
-        fleet_control_planning fleet_control_map_adapter Catch2::Catch2WithMain
+        fleet_control_planning fleet_control_map_adapter fleet_control_robot_adapter
+        vda5050 nlohmann_json::nlohmann_json Catch2::Catch2WithMain
     )
     catch_discover_tests(fleet_control_planning_tests TEST_PREFIX "control.planning.")
 endif()
