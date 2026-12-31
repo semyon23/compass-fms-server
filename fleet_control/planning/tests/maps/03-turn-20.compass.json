@@ -1,0 +1,578 @@
+{
+  "format": "compass-fms-map",
+  "formatVersion": 1,
+  "map": {
+    "id": "lab-03-turn-20",
+    "version": 1,
+    "name": "Lab 03-turn-20",
+    "width": 600,
+    "height": 500,
+    "meta": {
+      "resolution": 0.05,
+      "origin": [
+        0,
+        0,
+        0
+      ]
+    },
+    "waypoints": [
+      {
+        "id": "C",
+        "name": "C",
+        "u": 200,
+        "v": 400,
+        "compassNode": {
+          "version": 1,
+          "usage": "waypoint"
+        }
+      },
+      {
+        "id": "arcMid",
+        "name": "arcMid",
+        "u": 219.36310570245553,
+        "v": 215.8565653596121,
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "D",
+        "name": "D",
+        "u": 400,
+        "v": 200,
+        "compassNode": {
+          "version": 1,
+          "usage": "waypoint"
+        }
+      },
+      {
+        "id": "t01",
+        "u": 200,
+        "v": 260,
+        "name": "t01",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t02",
+        "u": 200.2049304195998,
+        "v": 255.04523927166008,
+        "name": "t02",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t03",
+        "u": 200.81832179583665,
+        "v": 250.12432458315598,
+        "name": "t03",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t04",
+        "u": 201.83598404364017,
+        "v": 245.27087077155207,
+        "name": "t04",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t05",
+        "u": 203.25096549796191,
+        "v": 240.518031847719,
+        "name": "t05",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t06",
+        "u": 205.05360040069655,
+        "v": 235.89827452082184,
+        "name": "t06",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t07",
+        "u": 207.23157492761067,
+        "v": 231.44315641777558,
+        "name": "t07",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t08",
+        "u": 209.77001130424827,
+        "v": 227.1831105126544,
+        "name": "t08",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t09",
+        "u": 212.6515694362164,
+        "v": 223.14723723861994,
+        "name": "t09",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t10",
+        "u": 215.8565653596121,
+        "v": 219.36310570245556,
+        "name": "t10",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t11",
+        "u": 223.1472372386199,
+        "v": 212.6515694362164,
+        "name": "t11",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t12",
+        "u": 227.1831105126544,
+        "v": 209.77001130424827,
+        "name": "t12",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t13",
+        "u": 231.4431564177756,
+        "v": 207.23157492761067,
+        "name": "t13",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t14",
+        "u": 235.89827452082181,
+        "v": 205.05360040069655,
+        "name": "t14",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t15",
+        "u": 240.518031847719,
+        "v": 203.25096549796191,
+        "name": "t15",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t16",
+        "u": 245.27087077155204,
+        "v": 201.83598404364017,
+        "name": "t16",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t17",
+        "u": 250.12432458315592,
+        "v": 200.81832179583665,
+        "name": "t17",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t18",
+        "u": 255.04523927166002,
+        "v": 200.2049304195998,
+        "name": "t18",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t19",
+        "u": 260,
+        "v": 200,
+        "name": "t19",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "arcMid_t10",
+        "from": "arcMid",
+        "to": "t10",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t10_t09",
+        "from": "t10",
+        "to": "t09",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t09_t08",
+        "from": "t09",
+        "to": "t08",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t08_t07",
+        "from": "t08",
+        "to": "t07",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t07_t06",
+        "from": "t07",
+        "to": "t06",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t06_t05",
+        "from": "t06",
+        "to": "t05",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t05_t04",
+        "from": "t05",
+        "to": "t04",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t04_t03",
+        "from": "t04",
+        "to": "t03",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t03_t02",
+        "from": "t03",
+        "to": "t02",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t02_t01",
+        "from": "t02",
+        "to": "t01",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t01_C",
+        "from": "t01",
+        "to": "C",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "C_t01",
+        "from": "C",
+        "to": "t01",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t01_t02",
+        "from": "t01",
+        "to": "t02",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t02_t03",
+        "from": "t02",
+        "to": "t03",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t03_t04",
+        "from": "t03",
+        "to": "t04",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t04_t05",
+        "from": "t04",
+        "to": "t05",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t05_t06",
+        "from": "t05",
+        "to": "t06",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t06_t07",
+        "from": "t06",
+        "to": "t07",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t07_t08",
+        "from": "t07",
+        "to": "t08",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t08_t09",
+        "from": "t08",
+        "to": "t09",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t09_t10",
+        "from": "t09",
+        "to": "t10",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t10_arcMid",
+        "from": "t10",
+        "to": "arcMid",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "arcMid_t11",
+        "from": "arcMid",
+        "to": "t11",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t11_t12",
+        "from": "t11",
+        "to": "t12",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t12_t13",
+        "from": "t12",
+        "to": "t13",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t13_t14",
+        "from": "t13",
+        "to": "t14",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t14_t15",
+        "from": "t14",
+        "to": "t15",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t15_t16",
+        "from": "t15",
+        "to": "t16",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t16_t17",
+        "from": "t16",
+        "to": "t17",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t17_t18",
+        "from": "t17",
+        "to": "t18",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t18_t19",
+        "from": "t18",
+        "to": "t19",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t19_D",
+        "from": "t19",
+        "to": "D",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "D_t19",
+        "from": "D",
+        "to": "t19",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t19_t18",
+        "from": "t19",
+        "to": "t18",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t18_t17",
+        "from": "t18",
+        "to": "t17",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t17_t16",
+        "from": "t17",
+        "to": "t16",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t16_t15",
+        "from": "t16",
+        "to": "t15",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t15_t14",
+        "from": "t15",
+        "to": "t14",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t14_t13",
+        "from": "t14",
+        "to": "t13",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t13_t12",
+        "from": "t13",
+        "to": "t12",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t12_t11",
+        "from": "t12",
+        "to": "t11",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t11_arcMid",
+        "from": "t11",
+        "to": "arcMid",
+        "maxSpeed": 1,
+        "cost": 0
+      }
+    ],
+    "stations": [],
+    "zones": [],
+    "assignedRobots": []
+  }
+}

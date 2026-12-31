@@ -13,7 +13,13 @@ The [planning coordinator](planning/include/planning/PlanningCoordinator.hpp) li
 - `prepare_candidates` checks that the mission and traffic snapshots share a map, map version and sequence. The result retains the traffic environment revision for later route estimates.
 - `assess_traffic` asks the traffic planner for a schedule without requesting permission to move. Existing reservations remain protected. The caller owns the planning state.
 
-The `fleet_control_planning_tests` target exercises both calls. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers and Catch2 3 for tests.
+The [map adapter](planning/include/planning/environment/MapAdapter.hpp) builds a separate traffic environment for each map version and revision. Pass `prepare_map` the record identity, the parsed database body (the `map` object in an editor export) and any available geometry profiles. It returns a complete environment or a list of issues with object identifiers and fields. Control retains the source document for action parameters and other execution details.
+
+- Image coordinates use the resolution, image height and full origin, including yaw. Headings and trajectory control points are already in world coordinates. Verify maps with nonzero origin yaw against the editor before switching live traffic.
+- Directed edges retain their own limits. An omitted `maxSpeed` defaults to 1 m/s in the editor schema. Zero closes that direction. The core groups matching physical passages, checks station approaches and applies speed and blocked zones.
+- Sampled turns use transit waypoints. Explicit trajectories support linear segments. Higher-degree curves, manual section rules, corridors requiring release and other zone types return an error.
+
+The `fleet_control_planning_tests` target covers the coordinator and the adapter. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests.
 
 ## Build
 

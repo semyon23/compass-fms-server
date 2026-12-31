@@ -1,0 +1,240 @@
+{
+  "format": "compass-fms-map",
+  "formatVersion": 1,
+  "map": {
+    "id": "lab-02-turn-07",
+    "version": 1,
+    "name": "Lab 02-turn-07",
+    "width": 600,
+    "height": 500,
+    "meta": {
+      "resolution": 0.05,
+      "origin": [
+        0,
+        0,
+        0
+      ]
+    },
+    "waypoints": [
+      {
+        "id": "C",
+        "name": "C",
+        "u": 200,
+        "v": 400,
+        "compassNode": {
+          "version": 1,
+          "usage": "waypoint"
+        }
+      },
+      {
+        "id": "arcMid",
+        "name": "arcMid",
+        "u": 217.57359312880715,
+        "v": 217.57359312880715,
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "D",
+        "name": "D",
+        "u": 400,
+        "v": 200,
+        "compassNode": {
+          "version": 1,
+          "usage": "waypoint"
+        }
+      },
+      {
+        "id": "t01",
+        "u": 200,
+        "v": 260,
+        "name": "t01",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t02",
+        "u": 202.0444504226559,
+        "v": 244.47085729384875,
+        "name": "t02",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t03",
+        "u": 208.03847577293368,
+        "v": 230.00000000000003,
+        "name": "t03",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t04",
+        "u": 229.99999999999997,
+        "v": 208.03847577293368,
+        "name": "t04",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t05",
+        "u": 244.47085729384875,
+        "v": 202.0444504226559,
+        "name": "t05",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      },
+      {
+        "id": "t06",
+        "u": 260,
+        "v": 200,
+        "name": "t06",
+        "description": "",
+        "mapId": "",
+        "compassNode": {
+          "version": 1,
+          "usage": "transit"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "arcMid_t03",
+        "from": "arcMid",
+        "to": "t03",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t03_t02",
+        "from": "t03",
+        "to": "t02",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t02_t01",
+        "from": "t02",
+        "to": "t01",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t01_C",
+        "from": "t01",
+        "to": "C",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "C_t01",
+        "from": "C",
+        "to": "t01",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t01_t02",
+        "from": "t01",
+        "to": "t02",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t02_t03",
+        "from": "t02",
+        "to": "t03",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t03_arcMid",
+        "from": "t03",
+        "to": "arcMid",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "arcMid_t04",
+        "from": "arcMid",
+        "to": "t04",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t04_t05",
+        "from": "t04",
+        "to": "t05",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t05_t06",
+        "from": "t05",
+        "to": "t06",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t06_D",
+        "from": "t06",
+        "to": "D",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "D_t06",
+        "from": "D",
+        "to": "t06",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t06_t05",
+        "from": "t06",
+        "to": "t05",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t05_t04",
+        "from": "t05",
+        "to": "t04",
+        "maxSpeed": 1,
+        "cost": 0
+      },
+      {
+        "id": "t04_arcMid",
+        "from": "t04",
+        "to": "arcMid",
+        "maxSpeed": 1,
+        "cost": 0
+      }
+    ],
+    "stations": [],
+    "zones": [],
+    "assignedRobots": []
+  }
+}
