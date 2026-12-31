@@ -12,6 +12,7 @@ The [planning coordinator](planning/include/planning/PlanningCoordinator.hpp) li
 
 - `prepare_candidates` checks that the mission and traffic snapshots share a map, map version and sequence. The result retains the traffic environment revision for later route estimates.
 - `assess_traffic` asks the traffic planner for a schedule without requesting permission to move. Existing reservations remain protected. The caller owns the planning state.
+- `plan_decisions` requests a schedule and, when the map has a base policy, a proposed boundary for each eligible robot.
 
 The [map adapter](planning/include/planning/environment/MapAdapter.hpp) builds a separate traffic environment for each map version and revision. Pass `prepare_map` the record identity, the parsed database body (the `map` object in an editor export) and any available geometry profiles. It returns a complete environment or a list of issues with object identifiers and fields. Control retains the source document for action parameters and other execution details.
 
@@ -55,8 +56,15 @@ The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps 
 
 1. After applying assignments, start a fresh traffic review. The [movement adapter](planning/movement/Requests.cpp) uses the selected target and entrance of the first mission step. It checks the environment revision, observations and access. It reuses the assignment approach window from the current snapshot time. This window limits travel and waiting only.
 2. Keep every robot in the snapshot, including idle obstacles and robots awaiting a command outcome. The traffic planner protects the issued path. SIPP searches from its endpoint or from a confirmed idle position. PBS compares the routes together. It prefers a continuation over a new start when queue protection, mission priority and waiting time are equal. The original station remains a shared resource even when a specific entrance is required.
-3. Read [movement_review()](planning/include/planning/MapPlanningContext.hpp) on the map owner after a successful `finish`. It returns an immutable report for the current snapshot. Check `holds` for bindings without requests and `groups` for schedules, limitations and failures. Recheck the source before using a retained report. An input change can invalidate it.
+3. Read [movement_review()](planning/include/planning/MapPlanningContext.hpp) on the map owner after a successful `finish`. It returns an immutable report for the current snapshot. Check `holds` for bindings without requests and `result().proposals` for schedules, limitations and failures. Recheck the source before using a retained report. An input change can invalidate it.
 4. A stopped order, a target at the end of the issued path or a robot already at its approach requires confirmation from Control before advancing the mission. A changed environment requires a new target check. The report grants no movement rights and sends no commands.
+
+### Reviewing base extensions
+
+1. [PlanningRuntime](planning/runtime/PlanningRuntime.cpp) passes `base_length_m` and `base_extension_threshold_m` from the validated traffic settings to each map. A standalone `PlanningRegistry` without a horizon only requests forecasts. Assignment and map replacement never request new rights.
+2. The core checks the remaining distance, a fresh request from the robot and the last opportunity to extend before the boundary. Any one can trigger a review. The Control timer provides no guarantee of another State on an edge. A robot waiting at its confirmed boundary can receive an extension if the other conditions hold. A stopped robot on an edge must wait.
+3. Keep the full map in each review. Read `result().base_checks` for the IDs checked again and `result().plans` for all decisions. A fresh observation from the leader can unblock a follower whose own State is still valid. Elapsed time alone cannot release a node.
+4. An execution without an eligible mission uses `ExtensionAccess::ProtectOnly`. Its occupied space, issued path and pending commands remain protected. Until Dispatch is connected, Control records `NotIssued` for every proposed command. The owner retains the last confirmed boundary and any open request for that boundary.
 
 ### Checking decisions after an update
 
@@ -64,7 +72,7 @@ The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps 
 2. When inputs change during a calculation, `finish` returns `OutdatedResult` and keeps the previous protection. If `needs_validation()` is true, call `begin_validation` on the owner and run `assess` on a worker. For a manually scheduled map use `Target::Validation`. The automatic schedule queues this check once and requests a fresh review even if validation fails.
 3. [validate_decision](../traffic_planning_core/src/planning/DecisionValidation.cpp) compares the original participants with the current snapshot and checks new occupancy and commitments across the map. A changed dependency defers the connected proposals. Missing bounds prevent proof of independence. Validation does not run SIPP or PBS.
 4. Read `validated_movements()` on the owner after a successful check or use the optional `AutomaticPlanning::validated` callback. The report identifies both snapshots. Retained schedules refer to their original times. A new input or calculation clears the owner's report. An update during validation discards the reply. The fresh pass is still required to update planning state.
-5. The Control adapter requests forecasts only. With explicit admission the core verifies the combined rights again and returns only matching original grants. Validation alone never installs a reservation or sends a command.
+5. The runtime uses the same base policy for planning and validation. The core verifies the combined rights again and returns only matching original grants. Validation alone never installs a reservation or sends a command.
 
 ### Running independent maps
 
@@ -86,7 +94,7 @@ Supply `AutomaticPlanning` to `add` for an event-driven map. Use the same snapsh
 
 The running service still uses its existing dispatch path. Admission in Control, persistent assignment records and command handling remain separate integration steps.
 
-The `fleet_control_planning_tests` target covers the coordinator, adapters, observation history, snapshots, assignment, joint movement, map isolation and shutdown. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and State evidence in `fleet_dispatch_unit`.
+The `fleet_control_planning_tests` target covers the coordinator, adapters, observation history, snapshots, assignment, joint movement, selective base review, map isolation and shutdown. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and State evidence in `fleet_dispatch_unit`.
 
 ## Build
 

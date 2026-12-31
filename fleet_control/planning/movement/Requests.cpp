@@ -117,6 +117,14 @@ void MapPlanningContext::prepare_movements(MapCalculation& work, const snapshots
         batch.push_back({pair.mission_id, id, pair.target_id, std::move(window),
                          traffic_priority(binding.mission.priority), pair.arrival_node_id});
     }
+    // Существующий прогноз за границей base не заменяет разрешение Control продолжать миссию.
+    if (work.admission) {
+        for (auto& path : work.inputs.traffic.executions) {
+            const auto& id = path.id.robot_id;
+            if (!robots_.at(id).binding || work.holds.contains(id))
+                path.extension_access = traffic::ExtensionAccess::ProtectOnly;
+        }
+    }
     // Один общий поиск. Участники без заявки остаются в robots, executions и прежней защите.
     for (auto& start : starts) requests.push_back(std::move(start));
 }

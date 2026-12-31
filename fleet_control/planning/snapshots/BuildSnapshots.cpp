@@ -58,11 +58,12 @@ std::optional<Issue> check_move(const traffic::PlanningEnvironment& environment,
     return {};
 }
 
-traffic::MotionStatus motion_status(const MotionFacts& facts, bool on_edge, bool waiting) {
+traffic::MotionStatus motion_status(const MotionFacts& facts, bool on_edge) {
     if (facts.interrupted || facts.charging) return traffic::MotionStatus::Interrupted;
     if (moving(facts)) return traffic::MotionStatus::Moving;
     if (facts.operating && !on_edge) return traffic::MotionStatus::Operating;
-    if (waiting || on_edge) return traffic::MotionStatus::Waiting;
+    // Ожидание выдачи в подтверждённом конце base допускает продление. Остановка на ребре — нет.
+    if (on_edge) return traffic::MotionStatus::Waiting;
     return traffic::MotionStatus::Ready;
 }
 
@@ -95,7 +96,7 @@ execution(const traffic::PlanningEnvironment& environment, const SnapshotContext
     sample.speed_mps = facts.speed_mps;
     sample.connected = true;
     sample.localized = true;
-    sample.status = motion_status(facts, on_edge, move.waiting_for_release);
+    sample.status = motion_status(facts, on_edge);
     // Ядро проверяет срок и повтор по неизменным времени и номеру исходного State.
     sample.extension_requested = facts.extension_requested && sample.status != traffic::MotionStatus::Interrupted;
     return route;

@@ -84,6 +84,9 @@ struct PendingExtension {
     bool operator==(const PendingExtension&) const = default;
 };
 
+// Защита уже выданного пути сохраняется независимо от допуска к его продолжению.
+enum class ExtensionAccess { Allowed, ProtectOnly };
+
 struct ExecutionState {
     ExecutionId id;
     std::string origin;
@@ -100,6 +103,7 @@ struct ExecutionState {
     std::optional<PendingExtension> pending_extension{};
     std::optional<std::string> rejected_extension_id{}; // Подтверждено, что команда не может исполниться.
     std::map<std::size_t, std::string> station_visits{};
+    ExtensionAccess extension_access{ExtensionAccess::Allowed};
     bool operator==(const ExecutionState&) const = default;
 };
 

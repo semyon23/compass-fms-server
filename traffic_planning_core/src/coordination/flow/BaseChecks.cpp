@@ -1,6 +1,8 @@
 #include "coordination/flow/BaseChecks.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 namespace traffic_planning_core::flow {
 
@@ -21,12 +23,29 @@ bool usable(const PlanningRequest& input, const BaseDependencies& table) {
     const auto& snapshot = input.snapshot;
     return input.admission->review_mode == BaseReviewMode::Selective &&
            input.state.last_applied == table.source && table.source.environment == snapshot.id.environment &&
-           table.holds.size() == table.recorded && table.minimum_gap_m == snapshot.minimum_robot_gap_m &&
+           table.size() == table.recorded && table.minimum_gap_m == snapshot.minimum_robot_gap_m &&
            table.conflict_zones == snapshot.conflict_zones && table.horizon == input.admission->horizon &&
            table.edge_limit == input.admission->max_new_edges;
 }
 
-bool same_progress(const PlanningState& prior, const Participant& robot) {
+std::optional<BaseMovement> movement_for(const Participant& robot) {
+    if (!robot.movement) return {};
+    const auto& job = *robot.movement;
+    BaseMovement movement{job.request_id, job.goal_id, job.arrival_node_id, job.priority};
+    if (!robot.proposal) return movement;
+    movement.edges = robot.proposal->edges;
+    for (std::size_t offset = 0; offset < movement.edges->size(); ++offset) {
+        if (robot.scheduled_wait(robot.execution.base_end + offset)) movement.waits.push_back(offset);
+    }
+    return movement;
+}
+
+bool same_spaces(const RobotReservations& prior, const RobotReservations& current) {
+    return std::ranges::equal(prior.planned, current.planned, {}, &PlannedReservation::space,
+                              &PlannedReservation::space);
+}
+
+bool same_progress(const PlanningState& prior, const Participant& robot, const BaseWatch& watch) {
     const auto& sample = *robot.report.accepted;
     const auto& id = sample.execution.robot_id;
     const auto it = prior.observations.find(id);
@@ -40,9 +59,10 @@ bool same_progress(const PlanningState& prior, const Participant& robot) {
     const auto last = prior.reservations.robots.find(id);
     if (last == prior.reservations.robots.end()) return false;
     const auto& records = last->second;
-    return records.occupancy && records.occupancy->confirmed &&
-           records.occupancy->space == robot.records.occupancy->space && records.route == robot.records.route &&
-           std::ranges::equal(records.planned, robot.records.planned, {}, &PlannedReservation::space,
+    if (!records.occupancy || !records.occupancy->confirmed || records.route != robot.records.route ||
+        records.occupancy->space != robot.records.occupancy->space) return false;
+    if (!watch.alternative_spaces) return same_spaces(records, robot.records);
+    return std::ranges::equal(*watch.alternative_spaces, robot.records.planned, {}, std::identity{},
                               &PlannedReservation::space);
 }
 
@@ -82,30 +102,37 @@ BaseChecks::BaseChecks(const PlanningRequest& input, PlanningResult& result) : t
         result.base_dependencies = BaseDependencies{snapshot.id, input.admission->horizon,
             input.admission->max_new_edges, snapshot.minimum_robot_gap_m, snapshot.conflict_zones, {}};
     }
-    for (const auto& job : snapshot.movements) checked(job.robot_id);
+    // Старт всегда проверяем заново. Для исполнения сверим фактический путь и решение PBS.
+    for (const auto& job : snapshot.movements) {
+        if (result.reservations.robots.at(job.robot_id).route) continuations_.insert(job.robot_id);
+        else checked(job.robot_id);
+    }
 }
 
 void BaseChecks::checked(const std::string& id) {
     target_.base_checks.insert(id);
 }
 
-const BaseWatch* BaseChecks::previous(const Traffic& traffic, const Participant& robot,
-                                      const PlanningResult& result, const Trial& trial) const {
-    if (!prior_ || robot.movement || robot.pending()) return nullptr;
+const BaseWatch* BaseChecks::previous(const BaseCheck& check) const {
+    const auto& [traffic, robot, result, trial, ceiling] = check;
+    if (!prior_ || robot.pending()) return nullptr;
     const auto& id = robot.execution.id.robot_id;
-    const auto found = prior_->holds.find(id);
-    if (found == prior_->holds.end()) return nullptr;
+    const bool proposed = &target_ != &result && continuations_.contains(id);
+    const auto& holds = proposed ? prior_->trial_holds : prior_->holds;
+    const auto found = holds.find(id);
+    if (found == holds.end()) return nullptr;
     const auto& watch = found->second;
     const auto& input = traffic.request;
     if ((watch.deadline && *watch.deadline <= input.snapshot.now) ||
         input.snapshot.recovery.contains(id) || input.state.connection_losses.contains(id) ||
         watch.limit.through != robot.execution.base_end || watch.limit.base_end != robot.execution.base_end ||
+        watch.revision != robot.revision || watch.ceiling != ceiling || watch.movement != movement_for(robot) ||
         watch.edges != robot.execution.edges || watch.review != robot.report.base_review ||
         watch.approach_end != robot.approach_end || watch.ready != robot.ready() ||
         watch.obstacle != obstacle(result, id) || watch.blocked_space != robot.report.blocked_space ||
         watch.incoming.has_value() != (robot.initial_incoming != nullptr) ||
         (robot.initial_incoming && watch.incoming != *robot.initial_incoming)) return nullptr;
-    if (!same_progress(input.state, robot) ||
+    if (!same_progress(input.state, robot, watch) ||
         !std::ranges::equal(watch.stops, robot.report.visits, {}, std::identity{}, &VisitForecast::stop)) return nullptr;
     for (const auto& access : watch.sections) {
         if (access.section >= traffic.sections.size() || access_to(traffic, id, access.section) != access) return nullptr;
@@ -113,13 +140,23 @@ const BaseWatch* BaseChecks::previous(const Traffic& traffic, const Participant&
     return trial.affects_extension(robot) ? nullptr : &watch;
 }
 
-void BaseChecks::remember(const Traffic& traffic, const Participant& robot, const PlanningResult& result,
-                          const Trial& trial, const FlowLimit& limit) {
-    if (&target_ != &result || !target_.base_dependencies || robot.movement || robot.pending() ||
-        limit.through != robot.execution.base_end || trial.affects_extension(robot)) return;
+void BaseChecks::remember(const BaseCheck& check, const FlowLimit& limit) {
+    const auto& [traffic, robot, result, trial, ceiling] = check;
+    if (!target_.base_dependencies || robot.pending() || limit.through != robot.execution.base_end) return;
     const auto& id = robot.execution.id.robot_id;
-    auto& table = *target_.base_dependencies;
-    auto& watch = table.holds[id];
+    const bool proposed = &target_ != &result;
+    if (proposed && !continuations_.contains(id)) return;
+    if (trial.affects_extension(robot)) return;
+
+    BaseWatch watch;
+    watch.revision = robot.revision;
+    watch.ceiling = ceiling;
+    watch.movement = movement_for(robot);
+    if (proposed && !same_spaces(target_.reservations.robots.at(id), robot.records)) {
+        auto& spaces = watch.alternative_spaces.emplace();
+        spaces.reserve(robot.records.planned.size());
+        for (const auto& step : robot.records.planned) spaces.push_back(step.space);
+    }
     watch.limit = limit;
     watch.edges = robot.execution.edges;
     if (robot.initial_incoming) watch.incoming = *robot.initial_incoming;
@@ -131,7 +168,10 @@ void BaseChecks::remember(const Traffic& traffic, const Participant& robot, cons
     if (robot.report.review_at > result.now) watch.deadline = robot.report.review_at;
     for (const auto& visit : robot.report.visits) watch.stops.push_back(visit.stop);
     watch_sections(watch, traffic, robot);
-    table.recorded = table.holds.size();
+    auto& table = *target_.base_dependencies;
+    auto& holds = proposed ? table.trial_holds : table.holds;
+    holds.insert_or_assign(id, std::move(watch));
+    table.recorded = table.size();
 }
 
 } // namespace traffic_planning_core::flow

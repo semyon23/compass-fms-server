@@ -85,6 +85,7 @@ if(FMS_BUILD_TESTS)
         tests/test_assignment_application.cpp
         tests/test_movement_requests.cpp
         tests/test_decision_validation.cpp
+        tests/test_base_admission.cpp
         tests/test_map_adapter.cpp
         tests/test_editor_maps.cpp
         tests/test_robot_profile.cpp

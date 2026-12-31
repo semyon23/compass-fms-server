@@ -45,6 +45,13 @@ inline std::vector<mission::Candidate> proposed(const assignment::Review& review
     return pairs;
 }
 
+inline void bind_selected(MapPlanningContext& map, std::size_t count = 1) {
+    const auto selection = choose(map);
+    const auto pairs = proposed(selection);
+    REQUIRE(pairs.size() == count);
+    REQUIRE(map.apply_assignments(selection, fixture::arrival, pairs).value().bindings.size() == count);
+}
+
 inline MapPlanningContext& queued(PlanningRegistry& registry) {
     auto& map = add(registry);
     park(map);

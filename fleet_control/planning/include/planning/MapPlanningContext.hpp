@@ -46,7 +46,6 @@ class MapReview {
     snapshots::Milliseconds review_at;
     std::optional<snapshots::Milliseconds> motion_at;
     std::shared_ptr<const movement::Review> movements;
-    std::shared_ptr<const traffic_planning_core::DecisionBatch> decisions;
     std::shared_ptr<const traffic_planning_core::DecisionValidation> validation;
 };
 
@@ -59,6 +58,7 @@ struct MapCalculation {
     std::shared_ptr<const traffic_planning_core::PlanningState> prior;
     snapshots::PlanningSnapshots inputs;
     movement::Holds holds;
+    std::optional<traffic_planning_core::AdmissionOptions> admission{};
     std::shared_ptr<const traffic_planning_core::DecisionBatch> to_validate{};
     // Только для смены версии. Старая защита нужна для сверки после пересчёта.
     std::shared_ptr<const traffic_planning_core::PlanningState> previous_version{};
@@ -103,7 +103,7 @@ public:
     [[nodiscard]] bool current(const traffic_planning_core::SnapshotId& source) const;
 
     [[nodiscard]] std::shared_ptr<const movement::Review> movement_review() const {
-        return movements_ && current(movements_->source) ? movements_ : nullptr;
+        return movements_ && current(movements_->result().source) ? movements_ : nullptr;
     }
 
     [[nodiscard]] bool needs_validation() const { return pending_validation_ && !replacement_ && !running_; }
@@ -141,7 +141,8 @@ public:
 private:
     friend class PlanningRegistry;
     friend class ReviewSchedule;
-    explicit MapPlanningContext(traffic_planning_core::PlanningEnvironment prepared);
+    MapPlanningContext(traffic_planning_core::PlanningEnvironment prepared,
+                       std::optional<traffic_planning_core::BaseHorizon> horizon);
 
     struct LoadHold {
         std::string operation_id;
@@ -174,6 +175,7 @@ private:
     using Environment = std::shared_ptr<const traffic_planning_core::PlanningEnvironment>;
     Environment environment_;
     Environment replacement_;
+    std::optional<traffic_planning_core::BaseHorizon> horizon_;
     std::shared_ptr<const traffic_planning_core::PlanningState> state_;
     std::map<std::string, Robot> robots_;
     snapshots::MissionQueue queue_;
@@ -217,10 +219,15 @@ private:
 
 class PlanningRegistry {
 public:
+    // Без настроек выдачи остаётся доступен расчёт расписаний для автономного разбора.
+    PlanningRegistry() = default;
+    explicit PlanningRegistry(traffic_planning_core::BaseHorizon horizon) : horizon_(horizon) {}
+
     [[nodiscard]] MapResult<> add(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] MapPlanningContext* find(std::string_view map_id);
 
 private:
+    std::optional<traffic_planning_core::BaseHorizon> horizon_;
     std::map<std::string, std::unique_ptr<MapPlanningContext>, std::less<>> maps_;
 };
 

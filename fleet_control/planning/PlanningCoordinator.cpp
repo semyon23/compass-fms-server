@@ -35,7 +35,7 @@ namespace {
 
 traffic::PlanningRequest movement_request(const MapCalculation& work, const traffic::GroupSearchOptions& search) {
     return {.environment = *work.environment, .snapshot = work.inputs.traffic, .state = *work.prior,
-            .group_search = search, .admission = std::nullopt};
+            .group_search = search, .admission = work.admission};
 }
 
 } // namespace

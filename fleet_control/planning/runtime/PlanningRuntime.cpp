@@ -92,6 +92,8 @@ struct PlanningRuntime::Impl {
     Impl(asio::io_context& io, const compass_config::Traffic& traffic, Clock clock,
          ReportError errors, Calculations operations)
         : control(io), now(std::move(clock)), report(std::move(errors)), calculations(std::move(operations)),
+          // Контрольный таймер FMS не гарантирует приход State на ребре.
+          registry(traffic_planning_core::BaseHorizon{traffic.base_length_m, traffic.base_extension_threshold_m}),
           interval(traffic.planning_review_interval),
           pool(worker_count(traffic.planning_threads, std::thread::hardware_concurrency())) {
         if (!now || !report || !calculations.assess || !calculations.assign)

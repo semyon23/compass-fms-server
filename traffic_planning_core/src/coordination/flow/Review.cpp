@@ -221,15 +221,17 @@ FlowReview review(const PlanningRequest& request, const PlanningResult& result, 
             if (checks) checks->checked(id);
             continue;
         }
-        const bool eligible = checks && !ceilings.contains(id) && !manoeuvres.contains(id);
-        const auto* previous = eligible ? checks->previous(traffic, *robot, result, trial) : nullptr;
+        const bool eligible = checks && !manoeuvres.contains(id);
+        BaseCheck check{traffic, *robot, result, trial, {}};
+        if (const auto ceiling = ceilings.find(id); ceiling != ceilings.end()) check.ceiling = ceiling->second;
+        const auto* previous = eligible ? checks->previous(check) : nullptr;
         if (previous) {
             limit = previous->limit;
         } else {
             if (checks) checks->checked(id);
             limit = examine(traffic, trial, *robot, ceilings, manoeuvres);
         }
-        if (eligible) checks->remember(traffic, *robot, result, trial, limit);
+        if (eligible) checks->remember(check, limit);
     }
     return std::move(traffic.review);
 }

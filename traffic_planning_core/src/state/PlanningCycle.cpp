@@ -83,9 +83,11 @@ std::expected<PlanningState, PlanningError> apply(const PlanningState& prior, co
         auto& table = *next.base_dependencies;
         // Пробный путь мог отличаться от исходного. Любая попытка выдачи требует новой сверки.
         for (const auto& plan : result.plans) {
-            if (!plan.required.empty()) table.holds.erase(plan.robot_id);
+            if (plan.required.empty()) continue;
+            table.holds.erase(plan.robot_id);
+            table.trial_holds.erase(plan.robot_id);
         }
-        table.recorded = table.holds.size();
+        table.recorded = table.size();
     }
     if (!record_progress(prior, next, result)) return mismatch;
     if (auto recorded = record_commands(next, result, feedback); !recorded) return std::unexpected(recorded.error());

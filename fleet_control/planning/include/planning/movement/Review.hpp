@@ -1,11 +1,11 @@
 #pragma once
 
-#include "traffic_planning_core/PlanningResult.hpp"
+#include "traffic_planning_core/DecisionValidation.hpp"
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
-#include <vector>
 
 namespace fleet_control::planning::movement {
 
@@ -18,9 +18,11 @@ enum class Hold {
 using Holds = std::map<std::string, Hold, std::less<>>;
 
 struct Review {
-    traffic_planning_core::SnapshotId source;
-    std::vector<traffic_planning_core::GroupProposal> groups;
+    std::shared_ptr<const traffic_planning_core::DecisionBatch> decisions;
     Holds holds;
+
+    [[nodiscard]] const traffic_planning_core::PlanningResult& result() const & { return decisions->result(); }
+    const traffic_planning_core::PlanningResult& result() const && = delete;
 };
 
 } // namespace fleet_control::planning::movement

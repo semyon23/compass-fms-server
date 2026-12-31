@@ -35,6 +35,7 @@ bool Participant::pending() const {
 }
 
 bool Participant::ready() const {
+    if (execution.extension_access != ExtensionAccess::Allowed) return false;
     if (report.base_needs_review || !report.accepted || pending() || records.unbounded) return false;
     const auto status = report.accepted->status;
     if (status != MotionStatus::Ready && status != MotionStatus::Moving) return false;
@@ -99,9 +100,10 @@ void Traffic::collect_participants(const PlanningResult& result) {
         robots.emplace(id, Participant{executions[i], result.motion[i], live.robots.at(id)});
     }
     for (const auto& state : request.snapshot.robots) {
-        if (!state.incoming_edge_id) continue;
         const auto it = robots.find(state.robot_id);
-        if (it != robots.end()) it->second.initial_incoming = &*state.incoming_edge_id;
+        if (it == robots.end()) continue;
+        it->second.revision = state.revision;
+        if (state.incoming_edge_id) it->second.initial_incoming = &*state.incoming_edge_id;
     }
     for (const auto& movement : request.snapshot.movements) {
         const auto it = robots.find(movement.robot_id);

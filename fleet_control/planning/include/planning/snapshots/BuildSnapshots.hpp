@@ -14,6 +14,7 @@ struct ConfirmedMove {
     std::size_t confirmed_visit{};
     std::string confirmed_node;
     bool waiting_for_release{};
+    bool operator==(const ConfirmedMove&) const = default;
 };
 
 struct AssignmentAccess {

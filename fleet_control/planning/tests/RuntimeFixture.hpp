@@ -48,6 +48,8 @@ struct Control {
     PlanningRuntime start(std::uint32_t threads = 1, Calculations calculations = {},
                           snapshots::Milliseconds interval = 200ms) {
         compass_config::Traffic settings;
+        settings.base_length_m = 7.5;
+        settings.base_extension_threshold_m = 2.5;
         settings.planning_threads = threads;
         settings.planning_review_interval = interval;
         return PlanningRuntime{io, settings, [this] { return time; },

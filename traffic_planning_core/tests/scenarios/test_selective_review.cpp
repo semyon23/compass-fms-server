@@ -375,5 +375,97 @@ TEST_CASE("Separate full and selective cycles preserve rights and the queue afte
     }
 }
 
+constexpr AdmissionOptions by_node{.horizon = BaseHorizon{8., 4.}};
+
+SippFixture assigned_roads() {
+    SippFixture fleet({.nodes = {{"A", {0, 0}}, {"B", {3, 0}}, {"C", {6, 0}}, {"D", {9, 0}},
+                                {"W", {0, 8}}, {"X", {3, 8}}, {"Y", {6, 8}}, {"Z", {9, 8}}},
+                       .edges = {{"ab", "A", "B"}, {"bc", "B", "C"}, {"cd", "C", "D"},
+                                 {"wx", "W", "X"}, {"xy", "X", "Y"}, {"yz", "Y", "Z"}}});
+    fleet.set_path("R1", "A", {"ab", "bc", "cd"}, 2);
+    fleet.set_path("R2", "W", {"wx", "xy"}, 2);
+    request_move(fleet, "R1", "D");
+    request_move(fleet, "R2", "Z");
+    return fleet;
+}
+
+TEST_CASE("A repeated mission preserves the separate checks of the issued path and the PBS suffix", "[selective]") {
+    auto fleet = assigned_roads();
+    const auto first = compare_reviews(fleet, by_node);
+    REQUIRE(first.base_checks == Checked{"R1", "R2"});
+    REQUIRE(first.plans.at(0).required.empty());
+    REQUIRE(first.plans.at(1).required.empty());
+    complete(fleet, first, NotIssued);
+    const auto& table = fleet.state.base_dependencies.value();
+    REQUIRE(table.holds.contains("R2"));
+    REQUIRE(table.trial_holds.contains("R2"));
+    CHECK(table.holds.at("R2").edges == std::vector<std::string>{"wx", "xy"});
+    CHECK(table.trial_holds.at("R2").edges == std::vector<std::string>{"wx", "xy", "yz"});
+    CHECK(fleet.state.reservations.robots.at("R2").route->edges == std::vector<std::string>{"wx", "xy"});
+
+    fleet.advance(20ms);
+    for (auto& job : fleet.snapshot.movements) job.timing->latest_arrival += 20ms;
+    const auto repeated = compare_reviews(fleet, by_node);
+    CHECK(repeated.base_checks.empty());
+    complete(fleet, repeated, NotIssued);
+    fleet.advance(40ms);
+    fleet.sample().extension_requested = true;
+    const auto next = compare_reviews(fleet, by_node);
+    CHECK(next.base_checks == Checked{"R1"});
+    CHECK(next.plans.at(0).decision == Decision::Extend);
+    CHECK(next.plans.at(0).base_end == 3);
+    CHECK(next.plans.at(1).required.empty());
+    complete(fleet, next, NotIssued);
+    CHECK_FALSE(fleet.state.base_dependencies->holds.contains("R1"));
+    CHECK_FALSE(fleet.state.base_dependencies->trial_holds.contains("R1"));
+    CHECK(compare_reviews(fleet, by_node).base_checks == Checked{"R1"});
+}
+
+TEST_CASE("Rechecking assigned traffic uses the effective request, episode and joint restrictions", "[selective]") {
+    auto fleet = assigned_roads();
+    complete(fleet, compare_reviews(fleet, by_node), NotIssued);
+    auto& job = fleet.snapshot.movements.front();
+    SECTION("same destination in another mission") { job.request_id = "next"; }
+    SECTION("pinned entrance") { job.arrival_node_id = "D"; }
+    SECTION("higher priority") { job.priority = MissionPriority::High; }
+    SECTION("access revoked and restored between observations") { ++fleet.robot().revision; }
+    SECTION("request removed") { fleet.snapshot.movements.erase(fleet.snapshot.movements.begin()); }
+    SECTION("a newly occupied target") { fleet.add_idle("R4", "D", {9, 0}); }
+    SECTION("a changed previous stop in the coordinated schedule") {
+        auto& move = fleet.state.base_dependencies->trial_holds.at("R1").movement;
+        REQUIRE(move);
+        move->waits.push_back(0);
+    }
+    SECTION("an earlier ceiling has been lifted") {
+        fleet.state.base_dependencies->trial_holds.at("R1").ceiling = FlowLimit{2, 2, FlowReason::PassageOrder, "R4"};
+    }
+    const auto checked = compare_reviews(fleet, by_node);
+    CHECK(checked.base_checks == Checked{"R1"});
+}
+
+TEST_CASE("A missing check of a proposed suffix invalidates the dependency table", "[selective]") {
+    auto fleet = assigned_roads();
+    complete(fleet, compare_reviews(fleet, by_node), NotIssued);
+    REQUIRE(fleet.state.base_dependencies->trial_holds.erase("R2") == 1);
+    CHECK(compare_reviews(fleet, by_node).base_checks == Checked{"R1", "R2"});
+}
+
+TEST_CASE("An unassigned suffix is only a forecast when Control restricts the execution", "[selective]") {
+    auto fleet = assigned_roads();
+    fleet.snapshot.movements.clear();
+    fleet.sample().extension_requested = true;
+    fleet.execution().extension_access = ExtensionAccess::ProtectOnly;
+    const auto held = compare_reviews(fleet, by_node);
+    CHECK(held.plans.at(0).base_end == 2);
+    CHECK(held.plans.at(0).required.empty());
+    CHECK(held.reservations.robots.at("R1").route->base_end == 2);
+    complete(fleet, held, NotIssued);
+    fleet.execution().extension_access = ExtensionAccess::Allowed;
+    const auto restored = compare_reviews(fleet, by_node);
+    CHECK(restored.base_checks == Checked{"R1"});
+    CHECK(restored.plans.at(0).decision == Decision::Extend);
+    CHECK(restored.plans.at(0).base_end == 3);
+}
+
 } // namespace
 } // namespace traffic_planning_core::test

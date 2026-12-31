@@ -1,6 +1,7 @@
 #pragma once
 
 #include "traffic_planning_core/model/Flow.hpp"
+#include "traffic_planning_core/model/Priority.hpp"
 #include "traffic_planning_core/model/Reservations.hpp"
 
 namespace traffic_planning_core {
@@ -26,7 +27,19 @@ struct SectionAccess {
     bool operator==(const SectionAccess&) const = default;
 };
 
-// Только решения без новых прав. Геометрия и наблюдения уже хранятся в PlanningState.
+// Решение PBS, существенное для продления. Сдвиг всего прогноза по времени сам по себе
+// не меняет порядок движения. Добавление или снятие ожидания на любом ребре меняет его.
+struct BaseMovement {
+    std::string request_id;
+    std::string goal_id;
+    std::optional<std::string> arrival_node_id;
+    MissionPriority priority{MissionPriority::Normal};
+    std::optional<std::vector<std::string>> edges{};
+    std::vector<std::size_t> waits{};
+    bool operator==(const BaseMovement&) const = default;
+};
+
+// Только решения без новых прав. Геометрия исходного пути уже хранится в PlanningState.
 struct BaseWatch {
     FlowLimit limit;
     std::vector<std::string> edges;
@@ -39,6 +52,10 @@ struct BaseWatch {
     std::vector<SectionAccess> sections;
     std::optional<Milliseconds> deadline;
     bool ready{};
+    std::uint64_t revision{};
+    std::optional<BaseMovement> movement{};
+    std::optional<FlowLimit> ceiling{};
+    std::optional<std::vector<ReservationSpace>> alternative_spaces{};
     bool operator==(const BaseWatch&) const = default;
 };
 
@@ -50,6 +67,9 @@ struct BaseDependencies {
     std::map<std::string, Polygon, std::less<>> conflict_zones;
     std::map<std::string, BaseWatch, std::less<>> holds;
     std::size_t recorded{};
+    // При проверке допуска PBS может заменить или дополнить путь после выданной части.
+    std::map<std::string, BaseWatch, std::less<>> trial_holds{};
+    [[nodiscard]] std::size_t size() const { return holds.size() + trial_holds.size(); }
     bool operator==(const BaseDependencies&) const = default;
 };
 

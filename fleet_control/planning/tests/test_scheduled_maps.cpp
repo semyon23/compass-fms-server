@@ -203,8 +203,16 @@ TEST_CASE("Mission binding follows the traffic review and triggers one new traff
     std::shared_ptr<const movement::Review> report;
     REQUIRE(runtime.post("floor", Update{[&](MapPlanningContext& map) { report = map.movement_review(); }}));
     REQUIRE(control.until([&] { return static_cast<bool>(report); }));
-    REQUIRE(report->groups.size() == 1);
-    CHECK(report->groups.front().routes.at("R6").request_id == "M");
+    REQUIRE(report->result().proposals.size() == 1);
+    CHECK(report->result().proposals.front().routes.at("R6").request_id == "M");
+    const auto& result = report->result();
+    REQUIRE(result.base_dependencies);
+    REQUIRE(result.base_dependencies->horizon);
+    CHECK(result.base_dependencies->horizon->base_length_m == 7.5);
+    CHECK(result.base_dependencies->horizon->base_extension_threshold_m == 2.5);
+    CHECK_FALSE(result.base_dependencies->horizon->next_state);
+    REQUIRE(result.plans.size() == 1);
+    CHECK(result.plans.front().decision == traffic::Decision::Start);
     CHECK(control.errors.empty());
 }
 

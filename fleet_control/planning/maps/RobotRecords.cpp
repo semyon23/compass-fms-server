@@ -147,6 +147,7 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
                        extension->end_visit > route.edges.size())) ||
         (robot.move && !continues(*robot.move, move)))
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution, id});
+    if (robot.move && *robot.move == move) return {};
     if (!robot.move) {
         robot.move_sequence = robot.history.latest()->sequence;
         inputs_changed();

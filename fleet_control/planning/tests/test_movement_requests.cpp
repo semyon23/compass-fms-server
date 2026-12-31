@@ -9,13 +9,6 @@
 namespace fleet_control::planning::assignment_test {
 namespace {
 
-void bind_selected(MapPlanningContext& map, std::size_t count = 1) {
-    const auto selection = choose(map);
-    const auto pairs = proposed(selection);
-    REQUIRE(pairs.size() == count);
-    REQUIRE(map.apply_assignments(selection, fixture::arrival, pairs).value().bindings.size() == count);
-}
-
 void place_south(MapPlanningContext& map) {
     place(map, "R7", "S");
     auto south = map.observation("R7")->state;
@@ -70,10 +63,10 @@ TEST_CASE("A bound station keeps the selected approach and a moving forecast win
     map.finish(work->assess({256}), settings.clock.elapsed).value();
     const auto report = map.movement_review();
     REQUIRE(report);
-    CHECK(report->source == work->id());
+    CHECK(report->result().source == work->id());
     CHECK(report->holds.empty());
-    REQUIRE(report->groups.size() == 1);
-    CHECK(report->groups.front().routes.at("R6").route.nodes.back() == "C");
+    REQUIRE(report->result().proposals.size() == 1);
+    CHECK(report->result().proposals.front().routes.at("R6").route.nodes.back() == "C");
     CHECK_FALSE(map.state().reservations.robots.at("R6").route);
     CHECK(map.state().commands.empty());
 }
@@ -96,8 +89,8 @@ TEST_CASE("Two independently assigned crossings receive a single compatible sche
     CHECK(work->inputs.traffic.movements.size() == 2);
     const auto report = map.movement_review();
     REQUIRE(report);
-    REQUIRE(report->groups.size() == 1);
-    const auto& group = report->groups.front();
+    REQUIRE(report->result().proposals.size() == 1);
+    const auto& group = report->result().proposals.front();
     REQUIRE_FALSE(group.failure);
     REQUIRE(group.routes.size() == 2);
     const auto& first = group.routes.at("R7").route.schedule.value();
@@ -136,8 +129,9 @@ TEST_CASE("An issued prefix is immutable and the continuation precedes a new sta
     CHECK(snapshot.executions.front().base_end == 1);
     const auto report = map.movement_review();
     REQUIRE(report);
-    const auto group = std::ranges::find_if(report->groups, [](const auto& item) { return item.routes.contains("R6"); });
-    REQUIRE(group != report->groups.end());
+    const auto& groups = report->result().proposals;
+    const auto group = std::ranges::find_if(groups, [](const auto& item) { return item.routes.contains("R6"); });
+    REQUIRE(group != groups.end());
     const auto& suffix = group->routes.at("R6").route;
     CHECK(suffix.schedule->start_visit == 1);
     CHECK(suffix.edges == std::vector<std::string>{"bc"});
@@ -190,8 +184,9 @@ TEST_CASE("A possible extension blocks a different robot crossing its path until
     CHECK(pending->inputs.traffic.movements.front().robot_id == "R7");
     const auto report = map.movement_review();
     REQUIRE(report);
-    REQUIRE_FALSE(report->groups.empty());
-    CHECK(std::ranges::none_of(report->groups, [](const auto& group) { return group.routes.contains("R7"); }));
+    const auto& groups = report->result().proposals;
+    REQUIRE_FALSE(groups.empty());
+    CHECK(std::ranges::none_of(groups, [](const auto& group) { return group.routes.contains("R7"); }));
     move.issued.pending_extension.reset();
     fails_with(map.record_move(move), MapFailure::WrongExecution);
     move.issued.rejected_extension_id = "cmd";
@@ -199,7 +194,7 @@ TEST_CASE("A possible extension blocks a different robot crossing its path until
     REQUIRE(review(map)->inputs.traffic.movements.size() == 2);
     CHECK_FALSE(map.state().reservations.robots.at("R6").route->pending);
     CHECK(map.state().reservations.robots.at("R6").route->base_end == 1);
-    CHECK(std::ranges::any_of(map.movement_review()->groups, [](const auto& group) {
+    CHECK(std::ranges::any_of(map.movement_review()->result().proposals, [](const auto& group) {
         return group.routes.contains("R7");
     }));
 }
@@ -209,7 +204,7 @@ TEST_CASE("An unassigned robot at the target invalidates a previous schedule and
     auto& map = queued(registry);
     bind_selected(map);
     review(map);
-    REQUIRE(map.movement_review()->groups.at(0).routes.contains("R6"));
+    REQUIRE(map.movement_review()->result().proposals.at(0).routes.contains("R6"));
     const auto old = map.begin(fixture::context).value();
     auto reply = old->assess({256});
     place(map, "R7", "B");
@@ -220,8 +215,9 @@ TEST_CASE("An unassigned robot at the target invalidates a previous schedule and
     REQUIRE(work->inputs.traffic.movements.size() == 1);
     const auto report = map.movement_review();
     REQUIRE(report);
-    REQUIRE_FALSE(report->groups.empty());
-    CHECK(std::ranges::none_of(report->groups, [](const auto& group) { return group.routes.contains("R6"); }));
+    const auto& groups = report->result().proposals;
+    REQUIRE_FALSE(groups.empty());
+    CHECK(std::ranges::none_of(groups, [](const auto& group) { return group.routes.contains("R6"); }));
     CHECK(map.state().reservations.robots.at("R7").occupancy->confirmed);
     CHECK(map.binding("R6"));
 }

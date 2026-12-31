@@ -167,7 +167,7 @@ TEST_CASE("A second visit to A is identified by sequence four on A-B-A-C") {
     CHECK(sample.sequence == 8);
     CHECK(sample.visit == 2);
     CHECK(sample.execution.revision == 7);
-    CHECK(sample.status == traffic::MotionStatus::Waiting);
+    CHECK(sample.status == traffic::MotionStatus::Ready);
     CHECK(sample.extension_requested);
     CHECK_FALSE(sample.speed_mps);
     CHECK_FALSE(move.issued.observation);
@@ -181,6 +181,9 @@ TEST_CASE("A remaining released edge alone does not prove departure from A") {
     const auto at_node = build(map, {seen, available(), move}).value();
     CHECK_FALSE(at_node.traffic.executions.front().observation->edge_id);
     seen.state.facts.position.x = 1.;
+    ++seen.sequence;
+    const auto stopped = build(map, {seen, available(), move}).value();
+    CHECK(stopped.traffic.executions.front().observation->status == traffic::MotionStatus::Waiting);
     seen.state.facts.driving = true;
     ++seen.sequence;
     const auto on_edge = build(map, {seen, available(), move}).value();

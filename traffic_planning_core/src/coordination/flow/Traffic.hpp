@@ -17,6 +17,7 @@ struct Participant {
     const RouteEstimate* proposal{};
     std::optional<std::size_t> approach_end{};
     const std::string* initial_incoming{};
+    std::uint64_t revision{};
 
     motion::Turn turn_at(const TransportNetwork& graph, std::size_t edge) const;
     bool stopped_at(std::size_t edge) const;

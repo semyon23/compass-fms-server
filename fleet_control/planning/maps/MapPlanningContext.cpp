@@ -24,6 +24,18 @@ std::optional<Milliseconds> next_motion_review(const traffic::PlanningResult& re
     return next;
 }
 
+// До подключения Dispatch ни одно предложение этого цикла не установлено.
+traffic::ExecutionFeedback observation_feedback(const traffic::PlanningResult& result) {
+    traffic::ExecutionFeedback feedback{result.source, traffic::ApplicationStatus::Applied};
+    if (result.plans.empty()) return feedback;
+    auto& commands = feedback.commands.emplace();
+    for (const auto& plan : result.plans) {
+        if (plan.required.empty()) continue;
+        commands.emplace(plan.robot_id, traffic::CommandReceipt{traffic::CommandOutcome::NotIssued});
+    }
+    return feedback;
+}
+
 bool prepared(const traffic::PlanningEnvironment& environment) {
     return !environment.id.map_id.empty() && environment.id.map_version > 0 && !environment.network().nodes.empty();
 }
@@ -55,7 +67,7 @@ MapResult<> PlanningRegistry::add(traffic::PlanningEnvironment environment) {
     if (!prepared(environment)) return std::unexpected(PlanningFailure{MapFailure::InvalidEnvironment});
     const auto id = environment.id.map_id;
     if (maps_.contains(id)) return std::unexpected(PlanningFailure{MapFailure::DuplicateMap});
-    maps_.emplace(id, std::unique_ptr<MapPlanningContext>{new MapPlanningContext(std::move(environment))});
+    maps_.emplace(id, std::unique_ptr<MapPlanningContext>{new MapPlanningContext(std::move(environment), horizon_)});
     return {};
 }
 
@@ -64,8 +76,8 @@ MapPlanningContext* PlanningRegistry::find(std::string_view id) {
     return it == maps_.end() ? nullptr : it->second.get();
 }
 
-MapPlanningContext::MapPlanningContext(traffic::PlanningEnvironment prepared)
-    : environment_(std::make_shared<const traffic::PlanningEnvironment>(std::move(prepared))),
+MapPlanningContext::MapPlanningContext(traffic::PlanningEnvironment prepared, std::optional<traffic::BaseHorizon> horizon)
+    : environment_(std::make_shared<const traffic::PlanningEnvironment>(std::move(prepared))), horizon_(horizon),
       state_(std::make_shared<const traffic::PlanningState>()) {}
 
 MapResult<> MapPlanningContext::stage(traffic::PlanningEnvironment candidate) {
@@ -129,6 +141,8 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     for (auto& robot : inputs->traffic.robots) robot.revision = robots_.at(robot.robot_id).revision;
     inputs->traffic.retired = std::move(retired);
     MapCalculation work{target, state_, std::move(*inputs)};
+    if (horizon_ && (purpose == Purpose::Traffic || purpose == Purpose::Validation))
+        work.admission = traffic::AdmissionOptions{.horizon = horizon_, .review_mode = traffic::BaseReviewMode::Selective};
     if (purpose != Purpose::Assignment) prepare_movements(work, settings);
     if (replacing) {
         const auto safe = change::compatible(*environment_, *target, *state_, work.inputs.traffic);
@@ -167,15 +181,11 @@ MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) cons
         const auto safe = change::verify(*previous_version, result);
         if (!safe) return {*this, std::unexpected(safe.error())};
     }
-    // Этот проход только учитывает наблюдения. При наличии команд нужен отдельный исход по каждому роботу.
-    const traffic::ExecutionFeedback feedback{id(), traffic::ApplicationStatus::Applied};
-    auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, result, feedback);
+    auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, result, observation_feedback(result));
     if (!next) return {*this, std::unexpected(PlanningFailure{next.error()})};
-    auto movements = std::make_shared<const movement::Review>(id(), result.proposals, holds);
-    MapReview reply{*this, std::make_shared<const traffic::PlanningState>(std::move(*next)), result.review_at,
-                    next_motion_review(result), std::move(movements)};
-    reply.decisions = std::move(*batch);
-    return reply;
+    auto movements = std::make_shared<const movement::Review>(std::move(*batch), holds);
+    return {*this, std::make_shared<const traffic::PlanningState>(std::move(*next)), result.review_at,
+            next_motion_review(result), std::move(movements)};
 }
 
 bool MapPlanningContext::current(const traffic::SnapshotId& source) const {
@@ -196,8 +206,9 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     const auto work = std::move(running_);
     if (dirty_) {
         // Устаревший снимок целиком не применяем. Разрешена одна проверка его независимых предложений.
-        if (!replacement_ && !work->previous_version && review.decisions && !review.decisions->dependencies().empty())
-            pending_validation_ = std::move(review.decisions);
+        if (!replacement_ && !work->previous_version && review.movements &&
+            !review.movements->decisions->dependencies().empty())
+            pending_validation_ = review.movements->decisions;
         return outdated;
     }
     dirty_ = true;
