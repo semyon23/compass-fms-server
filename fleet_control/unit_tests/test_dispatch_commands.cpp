@@ -8,6 +8,7 @@ namespace fleet_control::planning::assignment_test {
 namespace {
 
 namespace wire = fms::dispatch::v1;
+namespace db = fms::database::v1;
 using dispatch::Issue;
 using dispatch::PreparedRequest;
 
@@ -38,6 +39,17 @@ std::shared_ptr<const dispatch::Offers> calculate(MapPlanningContext& map) {
 dispatch::Ticket install(MapPlanningContext& map, const dispatch::Offers& offers) {
     const std::array selected{dispatch::Selection{"R6", "send-M-1"}};
     return map.install_commands(offers, selected, 2s).value().front();
+}
+
+db::StoredControlCommand stored_command(const PreparedRequest& prepared, const dispatch::Ticket& ticket) {
+    db::StoredControlCommand stored;
+    *stored.mutable_command() = prepared.journal(ticket).value();
+    return stored;
+}
+
+MapResult<dispatch::Request> transmit(PreparedRequest& prepared, MapPlanningContext& map,
+                                      const dispatch::Ticket& ticket) {
+    return prepared.take(map, ticket, stored_command(prepared, ticket), 2s);
 }
 
 // Заказ уже идёт. В Dispatch ревизия шага равна 7, в State orderUpdateId равен 3.
@@ -106,9 +118,9 @@ TEST_CASE("AddMission carries a speed-limited horizon without releasing it") {
     auto& map = to_c(registry);
     const auto offers = calculate(map);
     auto prepared = PreparedRequest::start(*offers, "R6").value();
-    fails_with(prepared.take(map, {}, 2s), MapFailure::InvalidCommand);
+    fails_with(prepared.take(map, {}, {}, 2s), MapFailure::InvalidCommand);
     auto ticket = install(map, *offers);
-    auto sent = prepared.take(map, ticket, 2s).value();
+    auto sent = transmit(prepared, map, ticket).value();
     const auto& job = std::get<wire::AddMissionRequest>(sent).mission();
     CHECK(job.robot_id() == "R6");
     CHECK(job.mission_id() == "M");
@@ -125,7 +137,24 @@ TEST_CASE("AddMission carries a speed-limited horizon without releasing it") {
     CHECK(route.edges(1).maximum_speed() == 1.);
     CHECK(route.released_nodes() == 2);
     CHECK(map.state().reservations.robots.at("R6").route->edges == std::vector<std::string>{"ab"});
-    fails_with(prepared.take(map, ticket, 2s), MapFailure::AlreadyHandedOff);
+    fails_with(transmit(prepared, map, ticket), MapFailure::AlreadyHandedOff);
+}
+
+TEST_CASE("Only the exact open journal record can authorize handoff") {
+    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    auto& map = to_c(registry);
+    const auto offers = calculate(map);
+    auto prepared = PreparedRequest::start(*offers, "R6").value();
+    const auto ticket = install(map, *offers);
+    auto stored = stored_command(prepared, ticket);
+    SECTION("no acknowledgement") { stored.Clear(); }
+    SECTION("closed") { stored.set_resolved(true); }
+    SECTION("different attempt") { stored.mutable_command()->set_attempt(1); }
+    SECTION("different bytes") { stored.mutable_command()->set_request_proto("wrong"); }
+    SECTION("different proof") { stored.mutable_command()->set_recovery_json("{}"); }
+    fails_with(prepared.take(map, ticket, stored, 2s), MapFailure::JournalRequired);
+    CHECK(map.state().reservations.robots.at("R6").route->pending);
+    REQUIRE(transmit(prepared, map, ticket));
 }
 
 TEST_CASE("A required action needs its actual payload and stays on the destination") {
@@ -152,7 +181,7 @@ TEST_CASE("A required action needs its actual payload and stays on the destinati
     parameter->set_key("lhd");
     parameter->mutable_value()->set_string_value("front");
     auto prepared = PreparedRequest::start(*offers, "R6", prototype).value();
-    const auto sent = prepared.take(map, install(map, *offers), 2s).value();
+    const auto sent = transmit(prepared, map, install(map, *offers)).value();
     const auto& route = std::get<wire::AddMissionRequest>(sent).mission().nodes(0).move();
     CHECK(route.nodes(0).actions().empty());
     REQUIRE(route.nodes(1).actions_size() == 1);
@@ -187,7 +216,7 @@ TEST_CASE("A later mission step retains its own route with only the origin relea
     later->add_edges()->set_edge_id("bc");
     later->set_released_nodes(2);
     auto prepared = PreparedRequest::start(*offers, "R6", prototype).value();
-    const auto sent = prepared.take(map, install(map, *offers), 2s).value();
+    const auto sent = transmit(prepared, map, install(map, *offers)).value();
     const auto& add = std::get<wire::AddMissionRequest>(sent);
     REQUIRE(add.mission().nodes_size() == 2);
     CHECK(add.attempt() == 2);
@@ -225,7 +254,7 @@ TEST_CASE("An ordinary extension in motion changes the released count without re
     const auto ticket = install(map, *offers);
     CHECK(ticket->command->order_update == 4);
     CHECK(ticket->command->next.issued_speed_limits_mps.at(0) == .75);
-    auto sent = prepared.take(map, ticket, 2s).value();
+    auto sent = transmit(prepared, map, ticket).value();
     const auto& request = std::get<wire::ExtendMissionRequest>(sent);
     CHECK(request.mission_id() == "M");
     CHECK(request.move_node_id() == "s0");
@@ -267,7 +296,7 @@ TEST_CASE("The detour starts after B, keeps the issued A-B and reaches the origi
     REQUIRE(offers->commands.at("R6")->decision == traffic::Decision::Reroute);
     auto prepared = PreparedRequest::update(*offers, "R6", current, 0).value();
     const auto ticket = install(map, *offers);
-    const auto sent = prepared.take(map, ticket, 2s).value();
+    const auto sent = transmit(prepared, map, ticket).value();
     const auto& request = std::get<wire::ExtendMissionRequest>(sent);
     REQUIRE(request.has_replace_tail());
     const auto& tail = request.replace_tail();
@@ -322,7 +351,7 @@ TEST_CASE("Dispatch admission and initial revision zero still require a matching
     const auto offers = calculate(map);
     auto prepared = PreparedRequest::start(*offers, "R6").value();
     const auto ticket = install(map, *offers);
-    REQUIRE(prepared.take(map, ticket, 2s));
+    REQUIRE(transmit(prepared, map, ticket));
     const auto ack = admitted();
     CHECK(prepared.acknowledge(map, ticket, ack, 2s).value() == Handling::AwaitingRobot);
     auto status = ack.status();
@@ -349,7 +378,7 @@ TEST_CASE("Only a terminal order rejection for the admitted step can reject a st
     const auto offers = calculate(map);
     auto prepared = PreparedRequest::start(*offers, "R6").value();
     const auto ticket = install(map, *offers);
-    REQUIRE(prepared.take(map, ticket, 2s));
+    REQUIRE(transmit(prepared, map, ticket));
     const auto ack = admitted();
     REQUIRE(prepared.acknowledge(map, ticket, ack, 2s));
     auto status = ack.status();
@@ -381,7 +410,7 @@ TEST_CASE("A fast mission can finish before the AddMission reply is processed") 
     auto other = PreparedRequest::start(*offers, "R6").value();
     const auto ticket = install(map, *offers);
     REQUIRE(ticket->command->next.base_end == 2);
-    REQUIRE(prepared.take(map, ticket, 2s));
+    REQUIRE(transmit(prepared, map, ticket));
     const auto ack = admitted();
     fails_with(other.acknowledge(map, ticket, ack, 2s), MapFailure::InvalidCommand);
     auto final = ack.status();
@@ -426,7 +455,7 @@ TEST_CASE("A rejected update leaves the earlier VDA order and route revision in 
     const auto offers = calculate(map);
     auto prepared = PreparedRequest::update(*offers, "R6", current, 0).value();
     const auto ticket = install(map, *offers);
-    REQUIRE(prepared.take(map, ticket, 2s));
+    REQUIRE(transmit(prepared, map, ticket));
     auto status = current.status();
     auto* progress = status.mutable_steps(0)->mutable_move();
     progress->set_revision(8);
@@ -455,7 +484,7 @@ TEST_CASE("A lost RPC requires a scoped read of the exact route before accepting
     const auto offers = calculate(map);
     auto prepared = PreparedRequest::update(*offers, "R6", current, 0).value();
     const auto ticket = install(map, *offers);
-    REQUIRE(prepared.take(map, ticket, 2s));
+    REQUIRE(transmit(prepared, map, ticket));
     CHECK(map.report_command(ticket, dispatch::Delivery::Unknown, 2s).value() == Handling::Unknown);
     const auto request = prepared.observation_request();
     CHECK(request.mission_id() == "M");

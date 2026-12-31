@@ -1,4 +1,46 @@
 #include "state/Reconnection.hpp"
+#include "traffic_planning_core/TrafficPlanner.hpp"
+
+namespace traffic_planning_core {
+
+std::expected<PlanningState, PlanningError>
+TrafficPlanner::interrupt(const PlanningState& prior, const Interruption& event) const {
+    return interrupt(prior, std::span{&event, 1});
+}
+
+std::expected<PlanningState, PlanningError>
+TrafficPlanner::interrupt(const PlanningState& prior, std::span<const Interruption> events) const {
+    // Один снимок на перезапуск всей карты. Невалидное событие отменяет всю группу.
+    if (events.empty()) return std::unexpected(PlanningError::UnknownRobot);
+    auto next = prior;
+    next.last_feedback.reset();
+    next.base_dependencies.reset();
+    for (const auto& event : events) {
+        if (event.robot_id.empty()) return std::unexpected(PlanningError::UnknownRobot);
+        if (event.source.environment.map_id.empty()) return std::unexpected(PlanningError::MissingMapId);
+        if (next.last_applied && next.last_applied->environment != event.source.environment)
+            return std::unexpected(PlanningError::EnvironmentMismatch);
+        if (!event.source.sequence || (next.last_applied && event.source.sequence <= next.last_applied->sequence) ||
+            event.at < next.last_time.value_or(Milliseconds::zero()))
+            return std::unexpected(PlanningError::StaleSnapshot);
+        if (event.reason != Reconciliation::Disconnected && event.reason != Reconciliation::MissingHistory)
+            return std::unexpected(PlanningError::UnreconciledExecution);
+
+        next.last_applied = event.source;
+        next.last_time = event.at;
+        next.connection_losses[event.robot_id] = {event.source.sequence, event.at};
+        auto& records = next.reservations.robots[event.robot_id];
+        if (records.occupancy) records.occupancy->confirmed = false;
+        records.planned.clear();
+        if (event.reason == Reconciliation::MissingHistory || !records.occupancy) {
+            next.unreconciled.insert(event.robot_id);
+            records.unbounded = true;
+        }
+    }
+    return next;
+}
+
+} // namespace traffic_planning_core
 
 namespace traffic_planning_core::state {
 namespace {

@@ -56,7 +56,8 @@ std::shared_ptr<const dispatch::Offers> MapPlanningContext::command_offers() con
 
 void MapPlanningContext::offer_commands(const Calculation& work, const MapReview& review, Milliseconds now) {
     const auto& checked = review.validation;
-    if (work->command_mode != dispatch::Mode::Prepare || !checked || checked->checked_on != work->id() ||
+    if (!state_->unreconciled.empty() || work->command_mode != dispatch::Mode::Prepare ||
+        !checked || checked->checked_on != work->id() ||
         checked->grants.empty() || replacement_ || work->environment != environment_) return;
 
     auto result = checked->checked_result;
@@ -136,6 +137,9 @@ MapResult<> MapPlanningContext::take_command(const dispatch::Ticket& ticket, Mil
     if (replacement_ || pending.revision != input_revision_ || now < pending.installed_at ||
         now >= pending.expires_at || !protected_by(*state_, *ticket))
         return std::unexpected(PlanningFailure{MapFailure::OutdatedResult, robot});
+    if (entry->second.add_attempt && *entry->second.add_attempt != add_attempt)
+        return std::unexpected(PlanningFailure{MapFailure::WrongExecution, robot});
+    entry->second.add_attempt = add_attempt;
     pending.handed_at = now;
     pending.after_sequence = entry->second.history.latest()->sequence;
     pending.add_attempt = add_attempt;

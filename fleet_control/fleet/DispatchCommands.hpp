@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fleet_database.pb.h"
 #include "fleet_dispatch.pb.h"
 #include "planning/MapPlanningContext.hpp"
 
@@ -26,7 +27,9 @@ public:
     update(const Offers& offers, std::string_view robot, const fms::dispatch::v1::GetMissionResponse& current,
            std::uint32_t expected_add_attempt);
 
+    [[nodiscard]] std::expected<fms::database::v1::ControlCommandRecord, Issue> journal(const Ticket& ticket) const;
     [[nodiscard]] MapResult<Request> take(MapPlanningContext& map, const Ticket& ticket,
+                                          const fms::database::v1::StoredControlCommand& stored,
                                           snapshots::Milliseconds now);
 
     // Вызываются владельцем карты для того же запроса, который был передан в транспорт.

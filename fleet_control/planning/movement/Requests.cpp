@@ -103,6 +103,10 @@ void MapPlanningContext::prepare_movements(MapCalculation& work, const snapshots
     std::vector<traffic::MovementRequest> starts;
     for (const auto& [id, robot] : robots_) {
         if (!robot.binding) continue;
+        if (recovering(id) || robot.recovery_hold) {
+            work.holds.emplace(id, Hold::Unreconciled);
+            continue;
+        }
         if (const auto hold = robot.movement_hold(work, settings.state_timeout)) {
             work.holds.emplace(id, *hold);
             continue;

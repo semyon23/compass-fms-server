@@ -80,7 +80,7 @@ std::optional<PlanningStep> ReviewSchedule::take(const MapPlanningContext& map) 
         return {};
     }
     status_ = Status::Idle;
-    if (map.has_replacement()) return PlanningStep::Replace;
+    if (map.can_replace()) return PlanningStep::Replace;
     if (map.needs_review()) return PlanningStep::Assess;
     if (map.needs_assignment()) return PlanningStep::Assign;
     return {};

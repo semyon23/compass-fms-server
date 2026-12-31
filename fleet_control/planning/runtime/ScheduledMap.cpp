@@ -75,6 +75,7 @@ void ScheduledMap::enqueue(MapPlanningContext& map) {
 std::optional<Request> ScheduledMap::next(MapPlanningContext& map) {
     const auto step = schedule_.take(map);
     if (!step) return {};
+    if (!map.dispatch_instance().empty()) options_.settings.dispatch_instance = map.dispatch_instance();
     if (*step == PlanningStep::Assign) {
         if (!options_.missions) return {};
         const auto& missions = *options_.missions;
@@ -104,7 +105,7 @@ std::optional<Request> ScheduledMap::next(MapPlanningContext& map) {
     }
     const auto target = *step == PlanningStep::Replace ? Target::Replacement : Target::Active;
     return Assess{options_.settings, options_.search, [this, &map](MapResult<> result) {
-        if (result && options_.missions && map.needs_assignment()) schedule_.request();
+        if (result && (map.needs_review() || (options_.missions && map.needs_assignment()))) schedule_.request();
         options_.assessed(std::move(result));
     }, target, std::move(commands)};
 }

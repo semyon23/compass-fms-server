@@ -21,7 +21,8 @@ namespace fleet_control::planning::dispatch {
 enum class Mode { Observe, Prepare };
 enum class Issue {
     WrongAssignment, WrongExecution, WrongRoute, WaitingForBoundary, PendingCommand,
-    RevisionOverflow, MissingSpeed, InvalidStep, UnsupportedAction, ChangedLimit
+    RevisionOverflow, MissingSpeed, InvalidStep, UnsupportedAction, ChangedLimit,
+    InvalidJournal, InconsistentCheckpoint, IncompleteInventory
 };
 
 // Будущее исполнение хранится отдельно от фактов о принятом роботом заказе.

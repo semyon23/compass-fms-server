@@ -99,6 +99,7 @@ MapResult<Calculation> MapPlanningContext::begin_validation(snapshots::SnapshotC
 
 MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::SnapshotContext settings) {
     if (!replacement_) return std::unexpected(PlanningFailure{MapFailure::NoReplacement});
+    if (!can_replace()) return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired});
     return start(Purpose::Replacement, std::move(settings));
 }
 
@@ -110,12 +111,18 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     if (state_->last_time && settings.clock.elapsed < *state_->last_time)
         return std::unexpected(PlanningFailure{MapFailure::InvalidTime});
 
+    if (!dispatch_instance_.empty() && settings.dispatch_instance != dispatch_instance_)
+        return std::unexpected(PlanningFailure{snapshots::Issue::WrongSession});
+    if ((purpose == Purpose::Assignment && !state_->unreconciled.empty()) ||
+        (purpose != Purpose::Traffic && recovery_ready()))
+        return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired});
     const bool replacing = purpose == Purpose::Replacement;
     const auto& target = replacing ? replacement_ : environment_;
     std::vector<snapshots::RobotFrame> frames;
-    frames.reserve(robots_.size());
+    frames.reserve(robots_.size() + recoveries_.size());
     std::vector<traffic::ExecutionId> retired;
     for (const auto& [id, robot] : robots_) {
+        if (recovering(id)) continue;
         if (!robot.verified) return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
         if (robot.awaiting_load_state(*state_))
             return std::unexpected(PlanningFailure{MapFailure::AwaitingLoadState, id});
@@ -124,18 +131,40 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
         if (replacing && frame.move) frame.move->issued.id.environment = target->id;
     }
 
+    for (auto& [id, slot] : recoveries_) {
+        if (!slot.staged) continue;
+        const auto& robot = slot.staged->robot;
+        if (settings.clock.elapsed - robot.history.latest()->observed_at > settings.state_timeout) {
+            slot.staged.reset();
+            continue;
+        }
+        frames.push_back(robot.frame());
+        if (robot.retired) retired.push_back(*robot.retired);
+    }
+
     settings.sequence = sequence_ + 1;
-    auto inputs = snapshots::build_snapshots(*target, settings, frames, queue_);
+    auto queue = queue_;
+    if (!recoveries_.empty())
+        std::erase_if(queue.constraints, [&](const auto& rule) { return recovering(rule.robot_id); });
+    auto inputs = snapshots::build_snapshots(*target, settings, frames, std::move(queue));
     if (!inputs) return std::unexpected(PlanningFailure{inputs.error().issue, inputs.error().robot_id});
-    for (auto& robot : inputs->traffic.robots) robot.revision = robots_.at(robot.robot_id).revision;
+    for (auto& robot : inputs->traffic.robots) {
+        const auto slot = recoveries_.find(robot.robot_id);
+        robot.revision = slot == recoveries_.end() ? robots_.at(robot.robot_id).revision
+                                                   : slot->second.staged->robot.revision;
+    }
     inputs->traffic.retired = std::move(retired);
     MapCalculation work{target, state_, std::move(*inputs)};
     work.command_mode = mode;
     work.start_tolerance_m = settings.idle_tolerance_m;
     work.state_timeout = settings.state_timeout;
-    if (horizon_ && (purpose == Purpose::Traffic || purpose == Purpose::Validation))
+    if (horizon_ && state_->unreconciled.empty() && (purpose == Purpose::Traffic || purpose == Purpose::Validation))
         work.admission = traffic::AdmissionOptions{.horizon = horizon_, .review_mode = traffic::BaseReviewMode::Selective};
-    if (purpose != Purpose::Assignment) prepare_movements(work, settings);
+    if (recovery_ready()) {
+        if (auto result = prepare_recovery(work); !result) return std::unexpected(result.error());
+    } else if (purpose != Purpose::Assignment && state_->unreconciled.empty()) {
+        prepare_movements(work, settings);
+    }
     if (replacing) {
         const auto safe = change::compatible(*environment_, *target, *state_, work.inputs.traffic);
         if (!safe) return std::unexpected(safe.error());
@@ -186,6 +215,11 @@ MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search, cons
         const auto safe = change::verify(*previous_version, result);
         if (!safe) return {*this, std::unexpected(safe.error()), measured};
     }
+    if (!inputs.traffic.reconnections.empty() && result.unreconciled.empty()) {
+        // До последней сверки вся карта остаётся закрытой. Затем проверяем восстановленные права вместе.
+        const auto safe = change::check_conflicts(result.reservations);
+        if (!safe) return {*this, std::unexpected(safe.error()), measured};
+    }
     auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, result, dispatch::unissued(result, *prior));
     if (!next) return {*this, std::unexpected(PlanningFailure{next.error()}), measured};
     auto movements = std::make_shared<const movement::Review>(std::move(*batch), holds);
@@ -213,7 +247,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     const auto work = std::move(running_);
     if (dirty_) {
         // Устаревший снимок целиком не применяем. Разрешена одна проверка его независимых предложений.
-        if (!replacement_ && !work->previous_version && work->prior == state_ && review.movements &&
+        if (!recovery_ready() && !replacement_ && !work->previous_version && work->prior == state_ && review.movements &&
             !review.movements->decisions->dependencies().empty())
             pending_validation_ = review.movements->decisions;
         return outdated;
@@ -236,6 +270,10 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     const auto& next = *review.outcome;
     if (!next || next->last_applied != review.source || next->last_time != work->inputs.traffic.now)
         return outdated;
+    for (const auto& [id, reply] : work->inputs.traffic.reconnections) {
+        if (next->unreconciled.contains(id) || next->connection_losses.contains(id))
+            return std::unexpected(PlanningFailure{MapFailure::UnverifiedProtection, id});
+    }
     if (work->previous_version) {
         if (replacement_ != work->environment || state_ != work->previous_version) return outdated;
         for (auto& [id, robot] : robots_) {
@@ -253,10 +291,12 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     offer_commands(work, review, now);
     state_ = next;
     movements_ = std::move(review.movements);
-    traffic_pending_ = false;
+    traffic_pending_ = !work->inputs.traffic.reconnections.empty();
+    if (traffic_pending_) finish_recovery(*work);
     review_at_ = review.review_at;
     motion_at_ = review.motion_at;
     for (auto& [id, robot] : robots_) {
+        if (recovering(id)) continue;
         robot.load_changed_at.reset();
         if (!robot.retired) continue;
         const auto& record = state_->reservations.robots.at(id);

@@ -8,6 +8,7 @@
 
 #include <expected>
 #include <memory>
+#include <span>
 
 namespace traffic_planning_core {
 
@@ -21,6 +22,12 @@ public:
     [[nodiscard]] std::expected<PlanningEnvironment, NetworkIssues>
     prepare_environment(EnvironmentId id, NetworkDefinition definition,
                         std::vector<GeometryProfile> profiles = {}) const;
+
+    [[nodiscard]] std::expected<PlanningState, PlanningError>
+    interrupt(const PlanningState& prior, const Interruption& event) const;
+
+    [[nodiscard]] std::expected<PlanningState, PlanningError>
+    interrupt(const PlanningState& prior, std::span<const Interruption> events) const;
 
     [[nodiscard]] std::expected<PlanningResult, PlanningError>
     plan(const PlanningRequest& request) const;

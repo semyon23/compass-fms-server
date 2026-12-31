@@ -26,28 +26,6 @@ bool stopped_on_route(const traffic::TransportNetwork& graph, const traffic::Exe
     return edge != graph.edges.end() && edge->second.edge.to == facts.node_id;
 }
 
-// Между двумя расчётами может прийти несколько подтверждений одного шага.
-bool continues(const snapshots::ConfirmedMove& previous, const snapshots::ConfirmedMove& next) {
-    const auto& before = previous.issued;
-    const auto& after = next.issued;
-    if (!before.id.same_step(after.id) || before.id.revision > after.id.revision ||
-        previous.mission_id != next.mission_id || previous.attempt != next.attempt ||
-        previous.order_update > next.order_update ||
-        previous.confirmed_visit > next.confirmed_visit || before.origin != after.origin ||
-        before.base_end > after.base_end) return false;
-
-    const bool rejected = before.pending_extension &&
-                          before.pending_extension->command_id == after.rejected_extension_id;
-    auto protected_end = before.base_end;
-    if (!rejected && pending(before)) {
-        protected_end = before.pending_extension ? before.pending_extension->end_visit : before.edges.size();
-        if (after.base_end < protected_end &&
-            (before.pending_extension != after.pending_extension || !pending(after))) return false;
-    }
-    return after.edges.size() >= protected_end &&
-           std::equal(before.edges.begin(), before.edges.begin() + protected_end, after.edges.begin());
-}
-
 } // namespace
 
 snapshots::RobotFrame MapPlanningContext::Robot::frame() const {
@@ -93,6 +71,8 @@ const snapshots::Observation* MapPlanningContext::observation(const std::string&
 MapResult<MapPlanningContext::Robot*> MapPlanningContext::verified_robot(const std::string& id) {
     const auto it = robots_.find(id);
     if (it == robots_.end()) return std::unexpected(PlanningFailure{MapFailure::UnknownRobot, id});
+    if (recovering(id) || it->second.recovery_hold)
+        return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired, id});
     if (!it->second.verified) return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
     return &it->second;
 }
@@ -111,6 +91,19 @@ MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveSta
         return std::unexpected(PlanningFailure{MapFailure::WrongMap, id});
     if (id.empty() || state.stamp.session.dispatch_instance.empty())
         return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
+    if (!dispatch_instance_.empty() && state.stamp.session.dispatch_instance != dispatch_instance_)
+        return std::unexpected(PlanningFailure{snapshots::Issue::WrongSession, id});
+    if (const auto slot = recoveries_.find(id); slot != recoveries_.end()) {
+        auto& recovery = slot->second;
+        if (recovery.remember(state.stamp) && recovery.staged) {
+            const auto& stamp = recovery.staged->robot.history.latest()->state.stamp;
+            if (state.stamp.session != stamp.session || state.stamp.header_id != stamp.header_id) {
+                recovery.staged.reset();
+                inputs_changed();
+            }
+        }
+        return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired, id});
+    }
     auto it = robots_.find(id);
     if (it == robots_.end())
         it = robots_.emplace(id, Robot{snapshots::ObservationHistory{id, state.stamp.session}}).first;
@@ -173,7 +166,7 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
         move.confirmed_visit > route.base_end || robot.retired ||
         (extension && (extension->command_id.empty() || extension->end_visit <= route.base_end ||
                        extension->end_visit > route.edges.size())) ||
-        (robot.move && !continues(*robot.move, move)))
+        (robot.move && !snapshots::continues(*robot.move, move)))
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution, id});
     robot.observe_wait(*environment_, observations_.waits(), move);
     if (robot.move && *robot.move == move) return {};

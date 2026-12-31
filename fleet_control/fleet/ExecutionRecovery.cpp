@@ -1,0 +1,208 @@
+#include "fleet/ExecutionRecovery.hpp"
+
+#include "fleet/CommandJournal.hpp"
+
+#include <google/protobuf/util/message_differencer.h>
+
+#include <algorithm>
+#include <utility>
+
+namespace fleet_control::planning::dispatch {
+namespace {
+
+namespace wire = fms::dispatch::v1;
+namespace api = fms::v1;
+using Checkpoint = api::GetExecutionCheckpointResponse;
+using Inventory = wire::GetRecoveryInventoryResponse;
+using google::protobuf::util::MessageDifferencer;
+using recovery::Status;
+using snapshots::ConfirmedMove;
+
+bool identifies(const recovery::Ticket& ticket, const Inventory& inventory, const snapshots::LiveState& state) {
+    if (!ticket || inventory.state() != Inventory::READY || !inventory.revision() ||
+        !inventory.has_live_restrictions() || ticket->dispatch_instance != inventory.instance_id() ||
+        state.stamp.session.dispatch_instance != inventory.instance_id()) return false;
+    const auto& id = ticket->loss.robot_id;
+    return state.robot.motion.robot_id == id && state.facts.map_id == ticket->loss.source.environment.map_id &&
+           std::ranges::count(inventory.robots(), id) == 1 &&
+           !std::ranges::contains(inventory.live_restrictions().robots(), id);
+}
+
+bool owns_mission(const Inventory& inventory, const Checkpoint& cp) {
+    const bool active = cp.kind() == Checkpoint::ACTIVE;
+    if (std::ranges::contains(inventory.blocked_robots(), cp.robot_id()) != active) return false;
+    bool found = false;
+    for (const auto& entry : inventory.missions()) {
+        if (entry.robot_id() != cp.robot_id() && entry.mission_id() != cp.mission_id()) continue;
+        if (found || entry.uncertain() || entry.robot_id() != cp.robot_id() ||
+            entry.mission_id() != cp.mission_id() || !entry.has_add_attempt() ||
+            entry.add_attempt() != cp.add_attempt()) return false;
+        found = true;
+    }
+    return found == active;
+}
+
+const api::StepStatus* step_for(const api::MissionStatus& status, const journal::Grant& grant) {
+    const auto& id = grant.issued.route.id;
+    if (status.robot_id() != id.robot_id || status.mission_id() != grant.issued.mission_id ||
+        status.steps_size() != grant.effective.nodes_size() || status.has_error()) return nullptr;
+    const auto& step = status.steps(0);
+    if (!step.has_move() || step.node_id() != id.step_id || step.attempts() != grant.issued.attempt) return nullptr;
+    for (int i = 1; i < status.steps_size(); ++i) {
+        const auto& later = status.steps(i);
+        if (later.node_id() != grant.effective.nodes(i).id() || later.node_id() == id.step_id ||
+            later.attempts() || (later.state() != api::STEP_STATE_PENDING && later.state() != api::STEP_STATE_CANCELED))
+            return nullptr;
+    }
+    const auto& progress = step.move();
+    const auto& path = grant.effective.nodes(0).move();
+    if (progress.revision() != id.revision || progress.released_nodes() != path.released_nodes() ||
+        progress.total_nodes() != static_cast<std::uint32_t>(path.nodes_size()) ||
+        progress.last_node_index() >= progress.released_nodes() ||
+        progress.last_node_id() != path.nodes(static_cast<int>(progress.last_node_index())).node_id()) return nullptr;
+    return &step;
+}
+
+const journal::Grant* checkpoint_grant(const journal::History& history, const Checkpoint& cp) {
+    wire::AddMissionRequest accepted;
+    if ((cp.kind() != Checkpoint::ACTIVE && cp.kind() != Checkpoint::CONFIRMED_TERMINAL) ||
+        !cp.checkpoint_version() || !cp.has_add_attempt() || cp.add_attempt() != history.accepted.attempt() ||
+        cp.robot_id() != history.accepted.mission().robot_id() || cp.mission_id() != history.binding.mission.mission_id ||
+        !cp.has_grant_update() || !cp.has_status() || !cp.has_executed_mission() ||
+        !accepted.ParseFromString(cp.accepted_add()) || !MessageDifferencer::Equals(history.accepted, accepted))
+        return nullptr;
+    const auto matches = [&](const journal::Grant& grant) {
+        const auto& id = grant.issued.route.id;
+        return cp.grant_step() == id.step_id && cp.grant_order() == id.order_id &&
+               cp.grant_update() == grant.issued.order_update &&
+               MessageDifferencer::Equals(cp.executed_mission(), grant.effective);
+    };
+    if (matches(history.latest)) return &history.latest;
+    if (history.previous && matches(*history.previous)) return &*history.previous;
+    return nullptr;
+}
+
+std::optional<ConfirmedMove> active_move(const journal::Grant& grant, const Checkpoint& cp,
+                                         const wire::GetMissionResponse* live, const std::string& instance) {
+    if (!live || live->instance_id() != instance || !live->has_add_attempt() ||
+        live->add_attempt() != cp.add_attempt() || live->has_unpublished_revision() ||
+        !MessageDifferencer::Equals(live->mission(), grant.effective) || !step_for(live->status(), grant))
+        return {};
+    auto move = snapshots::confirm_move(grant.issued, live->status());
+    if (!move || move->confirmed_visit < cp.status().steps(0).move().last_node_index()) return {};
+    return *move;
+}
+
+std::optional<Status> terminal(const api::MissionStatus& status, const api::StepStatus& step) {
+    if (!status.current_node_id().empty() || step.move().waiting_for_release() ||
+        !step.move().update_rejected().empty() || step.move().revision() != step.move().confirmed_revision()) return {};
+    if (status.state() == api::MISSION_STATE_COMPLETED && step.state() == api::STEP_STATE_COMPLETED &&
+        status.steps_size() == 1 && step.move().last_node_index() + 1 == step.move().total_nodes()) return Status::Completed;
+    if (status.state() == api::MISSION_STATE_CANCELED && step.state() == api::STEP_STATE_CANCELED)
+        return Status::Cancelled;
+    return {};
+}
+
+ConfirmedMove progress_at(const journal::Grant& grant, const api::MoveProgress& progress) {
+    const auto& issued = grant.issued;
+    return {issued.route, issued.mission_id, issued.order_update, progress.last_node_index(),
+            progress.last_node_id(), progress.waiting_for_release(), issued.attempt};
+}
+
+struct Resolution {
+    ConfirmedMove move;
+    Status status;
+};
+
+std::optional<Resolution> resolve(const journal::History& history, const Checkpoint& cp,
+                                  const wire::GetMissionResponse* live, const std::string& instance) {
+    const auto* grant = checkpoint_grant(history, cp);
+    if (!grant) return {};
+    const auto* step = step_for(cp.status(), *grant);
+    if (!step || step->move().last_node_index() < grant->confirmed_before) return {};
+    const auto& progress = step->move();
+    const bool current = grant == &history.latest;
+    if (cp.kind() == Checkpoint::CONFIRMED_TERMINAL) {
+        const auto status = terminal(cp.status(), *step);
+        if (live || !current || !status) return {};
+        return Resolution{progress_at(*grant, progress), *status};
+    }
+    if (history.cancellation || cp.status().state() != api::MISSION_STATE_RUNNING ||
+        cp.status().current_node_id() != grant->issued.route.id.step_id || step->state() != api::STEP_STATE_RUNNING)
+        return {};
+
+    ConfirmedMove move;
+    if (progress.confirmed_revision() == progress.revision()) {
+        if (!progress.update_rejected().empty()) return {};
+        auto confirmed = active_move(*grant, cp, live, instance);
+        if (!confirmed) return {};
+        if (current) return Resolution{std::move(*confirmed), Status::Active};
+        move = std::move(*confirmed);
+    } else {
+        // Dispatch уже сохранил правку, но робот ещё едет по предыдущему orderUpdateId.
+        if (!current || !history.previous || live ||
+            progress.confirmed_revision() != history.previous->issued.route.id.revision ||
+            progress.last_node_index() > history.previous->issued.route.base_end) return {};
+        move = progress_at(*history.previous, progress);
+        if (!progress.update_rejected().empty()) return Resolution{std::move(move), Status::RejectedUpdate};
+    }
+    // Последнее намерение могло дойти до робота. Разрешена только защита пути до выяснения исхода.
+    if (move.confirmed_visit < history.latest.confirmed_before) return {};
+    const auto& possible = history.latest.issued.route;
+    move.issued.edges = possible.edges;
+    move.issued.station_visits = possible.station_visits;
+    move.issued.pending_extension = traffic_planning_core::PendingExtension{history.latest.command_id, possible.base_end};
+    return Resolution{std::move(move), Status::PendingUpdate};
+}
+
+} // namespace
+
+api::GetExecutionCheckpointRequest checkpoint_request(const std::string& mission_id) {
+    api::GetExecutionCheckpointRequest result;
+    result.set_mission_id(mission_id);
+    result.set_include_route_proof(true);
+    return result;
+}
+
+std::expected<fms::database::v1::CloseMissionCommandsRequest, Issue>
+closure_request(const MapPlanningContext& map, const std::string& robot) {
+    const auto* terminal = map.recovered_completion(robot);
+    if (!terminal) return std::unexpected(Issue::InconsistentCheckpoint);
+    fms::database::v1::CloseMissionCommandsRequest request;
+    request.set_robot_id(robot);
+    request.set_mission_id(terminal->mission_id);
+    request.set_attempt(terminal->add_attempt);
+    request.set_dispatch_final_version(terminal->checkpoint_version);
+    for (const auto& id : terminal->command_ids) request.add_command_ids(id);
+    return request;
+}
+
+std::expected<recovery::Evidence, Issue>
+recover_parked(const recovery::Ticket& ticket, const RecoveryRecords& records, snapshots::LiveState state) {
+    const auto& inventory = records.inventory;
+    const auto& id = state.robot.motion.robot_id;
+    if (!identifies(ticket, inventory, state) || !records.commands.empty() ||
+        std::ranges::contains(inventory.blocked_robots(), id) ||
+        std::ranges::any_of(inventory.missions(), [&](const auto& mission) { return mission.robot_id() == id; }))
+        return std::unexpected(Issue::IncompleteInventory);
+    return recovery::Evidence{std::move(state), recovery::Parked{}};
+}
+
+std::expected<recovery::Evidence, Issue>
+recover_execution(const recovery::Ticket& ticket, const RecoveryRecords& records, snapshots::LiveState state,
+                  const traffic_planning_core::PlanningEnvironment& environment,
+                  const mission_planning_core::MissionRequest& job, const Checkpoint& cp,
+                  const wire::GetMissionResponse* live) {
+    if (!identifies(ticket, records.inventory, state) || ticket->loss.source.environment != environment.id ||
+        cp.robot_id() != ticket->loss.robot_id || !owns_mission(records.inventory, cp))
+        return std::unexpected(Issue::IncompleteInventory);
+    auto history = journal::replay(environment, job, records.commands);
+    if (!history) return std::unexpected(history.error());
+    auto outcome = resolve(*history, cp, live, ticket->dispatch_instance);
+    if (!outcome) return std::unexpected(Issue::InconsistentCheckpoint);
+    recovery::Execution proof{std::move(history->binding), std::move(outcome->move), outcome->status,
+        history->latest.command_id, cp.add_attempt(), cp.checkpoint_version(), std::move(history->command_ids)};
+    return recovery::Evidence{std::move(state), std::move(proof)};
+}
+
+} // namespace fleet_control::planning::dispatch

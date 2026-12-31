@@ -5,6 +5,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,6 +23,14 @@ public:
         bool stored = false;
         bool resolved = false;
         std::string last_error;
+
+        [[nodiscard]] std::optional<fms::database::v1::StoredControlCommand> acknowledgement() const {
+            if (!stored) return {};
+            fms::database::v1::StoredControlCommand result;
+            *result.mutable_command() = record;
+            result.set_resolved(resolved);
+            return result;
+        }
     };
 
     using Handle = std::shared_ptr<Entry>;

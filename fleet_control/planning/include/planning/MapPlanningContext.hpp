@@ -4,13 +4,16 @@
 #include "planning/dispatch/Commands.hpp"
 #include "planning/metrics/PlanningMetrics.hpp"
 #include "planning/movement/Review.hpp"
+#include "planning/recovery/Recovery.hpp"
 #include "planning/snapshots/BuildSnapshots.hpp"
 
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -22,7 +25,8 @@ enum class MapFailure {
     Running, OutdatedResult, InvalidTime, SequenceExhausted, UnknownRobot, UnverifiedRobot,
     WrongExecution, PendingCommand, PendingLoad, UnconfirmedStop, UnconfirmedLoad, AwaitingLoadState,
     IncompatibleRoute, UnverifiedProtection, ConflictingProtection, InvalidAssignmentPolicy,
-    AlreadyAssigned, WrongAssignment, InvalidCommand, AlreadyHandedOff
+    AlreadyAssigned, WrongAssignment, InvalidCommand, AlreadyHandedOff, JournalRequired,
+    RecoveryRequired, StaleRecovery
 };
 
 struct PlanningFailure {
@@ -106,9 +110,11 @@ public:
     [[nodiscard]] const auto& state() const { return *state_; }
     [[nodiscard]] bool running() const { return static_cast<bool>(running_); }
     [[nodiscard]] bool has_replacement() const { return static_cast<bool>(replacement_); }
+    [[nodiscard]] bool can_replace() const { return replacement_ && recoveries_.empty(); }
     [[nodiscard]] bool needs_review() const { return dirty_ || traffic_pending_; }
     [[nodiscard]] bool needs_assignment() const {
-        return assignment_pending_ && !queue_.missions.empty() && !replacement_ && !running_;
+        return assignment_pending_ && !queue_.missions.empty() && !replacement_ && !running_ &&
+               !recovery_ready() && state_->unreconciled.empty();
     }
     [[nodiscard]] auto review_at() const { return review_at_; }
     [[nodiscard]] std::uint64_t input_revision() const { return input_revision_; }
@@ -120,7 +126,7 @@ public:
         return movements_ && current(movements_->result().source) ? movements_ : nullptr;
     }
 
-    [[nodiscard]] bool needs_validation() const { return pending_validation_ && !replacement_ && !running_; }
+    [[nodiscard]] bool needs_validation() const { return pending_validation_ && !replacement_ && !running_ && !recovery_ready(); }
     [[nodiscard]] auto validated_movements() const { return validated_; }
     [[nodiscard]] MapResult<Calculation> begin_validation(snapshots::SnapshotContext settings,
                                                          dispatch::Mode mode = dispatch::Mode::Observe);
@@ -133,6 +139,16 @@ public:
                                            std::uint32_t add_attempt = 0);
     [[nodiscard]] MapResult<dispatch::Handling> report_command(const dispatch::Ticket& ticket,
                                                                dispatch::Report report, snapshots::Milliseconds now);
+
+    [[nodiscard]] MapResult<recovery::Tickets> restart(const std::string& instance, std::span<const std::string> roster,
+                                                        snapshots::Milliseconds now);
+    [[nodiscard]] const std::string& dispatch_instance() const { return dispatch_instance_; }
+    [[nodiscard]] MapResult<recovery::Ticket> interrupt(const std::string& robot, std::string instance,
+                                                         snapshots::Milliseconds now, recovery::Cause cause);
+    [[nodiscard]] MapResult<> stage_recovery(const recovery::Ticket& ticket, recovery::Evidence evidence,
+                                            snapshots::ClockSample now, snapshots::Milliseconds timeout);
+    [[nodiscard]] const recovery::Completion* recovered_completion(const std::string& robot) const;
+    [[nodiscard]] bool recovering(const std::string& id) const { return recoveries_.contains(id); }
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
     [[nodiscard]] MapResult<snapshots::Change> observe(snapshots::LiveState state, snapshots::ClockSample now,
@@ -212,6 +228,10 @@ private:
         std::uint64_t move_sequence{};
         std::uint64_t revision{};
         bool binding_stopped{};
+        std::optional<std::string> recovery_hold{};
+        std::optional<recovery::Completion> completion{};
+        std::optional<std::uint32_t> add_attempt{};
+        std::uint64_t checkpoint_version{};
         bool verified{};
         bool expired{};
         metrics::BaseWait wait{};
@@ -223,6 +243,30 @@ private:
                                                                   snapshots::Milliseconds timeout) const;
         [[nodiscard]] bool awaiting_load_state(const traffic_planning_core::PlanningState& state) const;
     };
+
+    struct RestoredRobot {
+        Robot robot;
+        std::optional<traffic_planning_core::CommandFeedback> outcome{};
+        std::set<std::string> command_ids{};
+    };
+    struct Recovery {
+        recovery::Ticket ticket;
+        std::optional<RestoredRobot> staged{};
+        std::optional<snapshots::StateStamp> newest{};
+        std::uint64_t checkpoint_version{};
+        [[nodiscard]] bool remember(const snapshots::StateStamp& stamp);
+    };
+    std::map<std::string, Recovery> recoveries_;
+    std::string dispatch_instance_;
+    [[nodiscard]] MapResult<recovery::Tickets> interrupt_group(const std::set<std::string>& ids,
+        const std::string& instance, snapshots::Milliseconds now, recovery::Cause cause);
+    [[nodiscard]] std::optional<snapshots::Session> previous_session(const std::string& id) const;
+
+    [[nodiscard]] bool recovery_ready() const;
+    [[nodiscard]] MapResult<RestoredRobot> restore_robot(const recovery::Request& request,
+        recovery::Evidence evidence, snapshots::ClockSample now, snapshots::Milliseconds timeout) const;
+    [[nodiscard]] MapResult<> prepare_recovery(MapCalculation& work) const;
+    void finish_recovery(const MapCalculation& work);
 
     using Environment = std::shared_ptr<const traffic_planning_core::PlanningEnvironment>;
     Environment environment_;

@@ -2,7 +2,8 @@
 
 #include "fleet/DispatchRoute.hpp"
 #include "fleet/PlanningObservations.hpp"
-#include "move_tail.hpp"
+
+#include <google/protobuf/util/message_differencer.h>
 
 #include <algorithm>
 #include <iterator>
@@ -14,33 +15,7 @@ namespace {
 
 namespace wire = fms::dispatch::v1;
 namespace api = fms::v1;
-namespace mission = mission_planning_core;
 namespace traffic = traffic_planning_core;
-
-bool matches(const api::Action& action, const mission::ActionSignature& required) {
-    if (required.scope != mission::ActionScope::Node || action.action_type() != required.type) return false;
-    return std::ranges::all_of(required.parameter_keys, [&](const auto& key) {
-        return std::ranges::any_of(action.parameters(), [&](const auto& parameter) { return parameter.key() == key; });
-    });
-}
-
-bool valid_actions(const api::RouteNode& goal, const mission::MissionStep& step) {
-    auto required = step.required_actions;
-    std::size_t load = 0;
-    for (const auto& action : goal.actions()) {
-        if (action.action_type().empty() || action.blocking_type() == api::BLOCKING_TYPE_UNSPECIFIED) return false;
-        const bool operation = !step.load_operations.empty() && fms::move_tail::is_load_action(action.action_type());
-        if (operation) {
-            if (load == step.load_operations.size()) return false;
-            const auto kind = step.load_operations[load++].action;
-            if ((kind == mission::LoadAction::Pick) != (action.action_type() == "pick")) return false;
-        }
-        const auto match = std::ranges::find_if(required, [&](const auto& rule) { return matches(action, rule); });
-        if (match != required.end()) required.erase(match);
-        else if (!operation) return false;
-    }
-    return required.empty() && load == step.load_operations.size();
-}
 
 bool destination_only(const api::MoveStep& move) {
     if (move.nodes().empty()) return false;
@@ -97,7 +72,7 @@ std::expected<void, Issue> compose(api::Mission& mission, const Command& command
         const auto& step = steps.at(i);
         if (!std::ranges::contains(step.arrivals, goal.node_id(), &mission_planning_core::Arrival::node_id))
             return std::unexpected(Issue::WrongAssignment);
-        if (!valid_actions(goal, step)) return std::unexpected(Issue::UnsupportedAction);
+        if (!route::valid_actions(goal, step)) return std::unexpected(Issue::UnsupportedAction);
         previous = goal.node_id();
     }
     return {};
@@ -156,7 +131,7 @@ PreparedRequest::update(const Offers& offers, std::string_view robot, const wire
     const auto checked = route::check_current(*offers.environment, command, *step);
     if (!checked) return std::unexpected(checked.error());
     const auto& goal = step->nodes(step->nodes_size() - 1);
-    if (!valid_actions(goal, command.binding.mission.requirements.steps.front()))
+    if (!route::valid_actions(goal, command.binding.mission.requirements.steps.front()))
         return std::unexpected(Issue::UnsupportedAction);
 
     wire::ExtendMissionRequest request;
@@ -180,9 +155,14 @@ PreparedRequest::update(const Offers& offers, std::string_view robot, const wire
 }
 
 MapResult<Request> PreparedRequest::take(MapPlanningContext& map, const Ticket& ticket,
+                                         const fms::database::v1::StoredControlCommand& stored,
                                          snapshots::Milliseconds now) {
     if (!ticket || ticket->command != draft_ || environment_.get() != &map.environment())
         return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
+    const auto record = journal(ticket);
+    if (!record || stored.resolved() || !stored.has_command() ||
+        !google::protobuf::util::MessageDifferencer::Equals(*record, stored.command()))
+        return std::unexpected(PlanningFailure{MapFailure::JournalRequired, draft_->next.id.robot_id});
     // Сначала копируем сообщение. Ошибка выделения памяти не должна израсходовать право передачи.
     auto message = message_;
     if (auto allowed = map.take_command(ticket, now, add_attempt_); !allowed) return std::unexpected(allowed.error());

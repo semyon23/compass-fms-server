@@ -148,6 +148,14 @@ MapResult<> verify(const traffic::PlanningState& prior, const traffic::PlanningR
     for (const auto& [id, record] : table.robots) {
         if (!confirmed(record) || has_pending_command(record))
             return std::unexpected(PlanningFailure{MapFailure::UnverifiedProtection, id});
+    }
+    return check_conflicts(table);
+}
+
+MapResult<> check_conflicts(const traffic::ReservationTable& table) {
+    for (const auto& [id, record] : table.robots) {
+        if (record.unbounded || !record.occupancy)
+            return std::unexpected(PlanningFailure{MapFailure::UnverifiedProtection, id});
         if (table.blocker(id, record.occupancy->space))
             return std::unexpected(PlanningFailure{MapFailure::ConflictingProtection, id});
         for (const auto& claim : record.committed) {

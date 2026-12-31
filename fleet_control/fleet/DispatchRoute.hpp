@@ -12,6 +12,12 @@ build(const traffic_planning_core::PlanningEnvironment& environment, const Comma
 check_current(const traffic_planning_core::PlanningEnvironment& environment, const Command& command,
               const fms::v1::MoveStep& current);
 
+[[nodiscard]] bool valid_actions(const fms::v1::RouteNode& goal, const mission_planning_core::MissionStep& step);
+
+[[nodiscard]] std::expected<void, Issue>
+check_recorded(const traffic_planning_core::PlanningEnvironment& environment,
+               const traffic_planning_core::ExecutionState& prior, const fms::v1::MoveStep& current);
+
 struct Replacement {
     fms::dispatch::v1::RouteTail tail;
     fms::v1::MoveStep effective;

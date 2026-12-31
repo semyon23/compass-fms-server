@@ -3,6 +3,7 @@
 #include "move_tail.hpp"
 #include <google/protobuf/util/message_differencer.h>
 
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <numbers>
@@ -14,7 +15,15 @@ namespace {
 
 namespace traffic = traffic_planning_core;
 namespace api = fms::v1;
+namespace mission = mission_planning_core;
 using google::protobuf::util::MessageDifferencer;
+
+bool matches(const api::Action& action, const mission::ActionSignature& required) {
+    if (required.scope != mission::ActionScope::Node || action.action_type() != required.type) return false;
+    return std::ranges::all_of(required.parameter_keys, [&](const auto& key) {
+        return std::ranges::any_of(action.parameters(), [&](const auto& parameter) { return parameter.key() == key; });
+    });
+}
 
 api::RouteNode node(const traffic::Node& point, const std::string& map) {
     api::RouteNode output;
@@ -85,6 +94,24 @@ std::expected<void, Issue> append(const traffic::PlanningEnvironment& environmen
 
 } // namespace
 
+bool valid_actions(const api::RouteNode& goal, const mission::MissionStep& step) {
+    auto required = step.required_actions;
+    std::size_t load = 0;
+    for (const auto& action : goal.actions()) {
+        if (action.action_type().empty() || action.blocking_type() == api::BLOCKING_TYPE_UNSPECIFIED) return false;
+        const bool operation = !step.load_operations.empty() && fms::move_tail::is_load_action(action.action_type());
+        if (operation) {
+            if (load == step.load_operations.size()) return false;
+            const auto kind = step.load_operations[load++].action;
+            if ((kind == mission::LoadAction::Pick) != (action.action_type() == "pick")) return false;
+        }
+        const auto match = std::ranges::find_if(required, [&](const auto& rule) { return matches(action, rule); });
+        if (match != required.end()) required.erase(match);
+        else if (!operation) return false;
+    }
+    return required.empty() && load == step.load_operations.size();
+}
+
 std::expected<api::MoveStep, Issue> build(const traffic::PlanningEnvironment& environment, const Command& command) {
     api::MoveStep step;
     const auto& origin = environment.network().nodes.at(command.next.origin).point;
@@ -98,7 +125,22 @@ std::expected<api::MoveStep, Issue> build(const traffic::PlanningEnvironment& en
 std::expected<void, Issue> check_current(const traffic::PlanningEnvironment& environment, const Command& command,
                                          const api::MoveStep& current) {
     const auto& prior = command.previous->issued;
-    if (current.nodes_size() != current.edges_size() + 1 || current.edges_size() != std::ssize(prior.edges) ||
+    if (auto result = check_recorded(environment, prior, current); !result) return result;
+    if (command.decision != traffic::Decision::Extend) return {};
+    // У обычного продления неизменны и ограничения скорости уже переданного horizon.
+    if (command.next.base_end > prior.edges.size()) return std::unexpected(Issue::WrongRoute);
+    for (auto index = prior.base_end; index < command.next.base_end; ++index) {
+        const auto& sent = current.edges(static_cast<int>(index));
+        const auto speed = sent.has_maximum_speed() ? std::optional{sent.maximum_speed()} : std::nullopt;
+        if (speed != speed_at(command, index)) return std::unexpected(Issue::ChangedLimit);
+    }
+    return {};
+}
+
+std::expected<void, Issue> check_recorded(const traffic::PlanningEnvironment& environment,
+                                          const traffic::ExecutionState& prior, const api::MoveStep& current) {
+    if ((!prior.issued_speed_limits_mps.empty() && prior.issued_speed_limits_mps.size() != prior.base_end) ||
+        current.nodes_size() != current.edges_size() + 1 || current.edges_size() != std::ssize(prior.edges) ||
         !current.has_released_nodes() || current.released_nodes() != prior.base_end + 1)
         return std::unexpected(Issue::WrongRoute);
     const auto& graph = environment.network();
@@ -120,14 +162,12 @@ std::expected<void, Issue> check_current(const traffic::PlanningEnvironment& env
         if (sent.has_maximum_speed()) speed = sent.maximum_speed();
         if (speed && (!std::isfinite(*speed) || *speed <= 0.)) return std::unexpected(Issue::ChangedLimit);
         if (!MessageDifferencer::Equals(sent, edge(road->second.edge, speed))) return std::unexpected(Issue::WrongRoute);
-        // Продление не меняет скорости уже переданного horizon. Перепроверяем только выдаваемую часть.
         if (index < prior.base_end) {
             const auto prior_limit = prior.issued_speed_limits_mps.empty() ? std::optional<double>{}
                                                                            : prior.issued_speed_limits_mps.at(index);
             if (prior_limit != speed)
                 return std::unexpected(Issue::ChangedLimit);
-        } else if (command.decision == traffic::Decision::Extend && index < command.next.base_end &&
-                   speed != speed_at(command, index)) return std::unexpected(Issue::ChangedLimit);
+        }
         id = road->second.edge.to;
     }
     return {};

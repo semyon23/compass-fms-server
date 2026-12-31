@@ -256,4 +256,24 @@ TEST_CASE("An automatic map reviews installed rights without repeating the comma
     CHECK(control.errors.empty());
 }
 
+TEST_CASE("An automatic map reviews the verified new Dispatch instance without another observation") {
+    Control control;
+    std::vector<MapResult<>> reviews;
+    auto runtime = control.start(1, {}, 60s);
+    AutomaticPlanning options{fixture::context, {256}, [&](auto result) { reviews.push_back(std::move(result)); }};
+    REQUIRE(runtime.add(prepare(original), std::move(options)).has_value());
+    REQUIRE(runtime.post("floor", Update{[&](MapPlanningContext& map) {
+        const std::array roster{std::string{"R6"}};
+        const auto tickets = map.restart("dispatch-2", roster, control.time.elapsed).value();
+        auto state = fixture::reading(1);
+        state.stamp.session = {"dispatch-2", 1};
+        state.stamp.received_at = control.time.wall;
+        map.stage_recovery(tickets.at("R6"), {state, recovery::Parked{}}, control.time, 500ms).value();
+    }}));
+    REQUIRE(control.until([&] { return reviews.size() >= 2; }));
+    CHECK(reviews.at(0).has_value());
+    CHECK(reviews.at(1).has_value());
+    CHECK(control.errors.empty());
+}
+
 } // namespace fleet_control::planning::runtime::test

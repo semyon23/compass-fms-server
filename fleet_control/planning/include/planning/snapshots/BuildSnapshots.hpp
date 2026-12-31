@@ -18,6 +18,8 @@ struct ConfirmedMove {
     bool operator==(const ConfirmedMove&) const = default;
 };
 
+[[nodiscard]] bool continues(const ConfirmedMove& previous, const ConfirmedMove& next);
+
 struct AssignmentAccess {
     mission_planning_core::Availability availability{mission_planning_core::Availability::Unknown};
     std::string reason;

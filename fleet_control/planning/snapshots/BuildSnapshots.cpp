@@ -103,6 +103,29 @@ execution(const traffic::PlanningEnvironment& environment, const SnapshotContext
 
 } // namespace
 
+// Между двумя расчётами может прийти несколько подтверждений одного шага.
+bool continues(const ConfirmedMove& previous, const ConfirmedMove& next) {
+    const auto& before = previous.issued;
+    const auto& after = next.issued;
+    if (!before.id.same_step(after.id) || before.id.revision > after.id.revision ||
+        previous.mission_id != next.mission_id || previous.attempt != next.attempt ||
+        previous.order_update > next.order_update ||
+        previous.confirmed_visit > next.confirmed_visit || before.origin != after.origin ||
+        before.base_end > after.base_end) return false;
+
+    const bool rejected = before.pending_extension &&
+                          before.pending_extension->command_id == after.rejected_extension_id;
+    auto protected_end = before.base_end;
+    if (!rejected && (before.command_pending || before.pending_extension)) {
+        protected_end = before.pending_extension ? before.pending_extension->end_visit : before.edges.size();
+        const bool still_pending = after.command_pending || after.pending_extension.has_value();
+        if (after.base_end < protected_end &&
+            (before.pending_extension != after.pending_extension || !still_pending)) return false;
+    }
+    return before.edges.size() >= protected_end && after.edges.size() >= protected_end &&
+           std::equal(before.edges.begin(), before.edges.begin() + protected_end, after.edges.begin());
+}
+
 bool confirms_boundary(const traffic::PlanningEnvironment& environment, const LiveState& state,
                        const ConfirmedMove& move) {
     if (check_move(environment, state, move)) return false;

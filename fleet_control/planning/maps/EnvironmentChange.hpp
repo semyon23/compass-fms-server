@@ -9,6 +9,8 @@ namespace fleet_control::planning::change {
                                      const traffic_planning_core::PlanningState& prior,
                                      const traffic_planning_core::PlanningSnapshot& snapshot);
 
+[[nodiscard]] MapResult<> check_conflicts(const traffic_planning_core::ReservationTable& table);
+
 [[nodiscard]] MapResult<> verify(const traffic_planning_core::PlanningState& prior,
                                  const traffic_planning_core::PlanningResult& rebuilt);
 

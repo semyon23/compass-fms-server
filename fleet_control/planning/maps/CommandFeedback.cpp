@@ -58,6 +58,8 @@ MapResult<Handling> MapPlanningContext::report_command(const dispatch::Ticket& t
     const auto it = robots_.find(id);
     if (it == robots_.end() || ticket->checked_on.environment != environment_->id) return invalid;
     auto& robot = it->second;
+    if (recovering(id) && report != dispatch::Report{Delivery::CancelledBeforeSend})
+        return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired, id});
     if (robot.settled && robot.settled->ticket == ticket && robot.settled->report == report)
         return Handling::Duplicate;
     if (!robot.pending || robot.pending->ticket != ticket) return invalid;

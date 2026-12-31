@@ -44,6 +44,14 @@ struct RobotState {
 
 enum class Reconciliation { MissingHistory, Verified, Disconnected };
 
+// Событие между расчётами. При потере журнала граница возможного движения неизвестна.
+struct Interruption {
+    SnapshotId source;
+    Milliseconds at;
+    std::string robot_id;
+    Reconciliation reason{Reconciliation::Disconnected};
+};
+
 // Control проверил конкретный ответ на запрос после последнего разрыва и сверил исполнение.
 struct ReconnectConfirmation {
     std::uint64_t disconnect_snapshot;

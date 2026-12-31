@@ -322,5 +322,42 @@ TEST_CASE("The first observation of a new execution has its own sequence after a
     CHECK_FALSE(resumed.reservations.robots.at("R1").route->pending);
 }
 
+TEST_CASE("Interruption between reviews preserves every possible grant and fences old results", "[reconnect]") {
+    ReservationFixture fleet;
+    const auto decision = select_base(fleet);
+    REQUIRE_FALSE(decision.plans.front().required.empty());
+    complete(fleet, decision, Installed);
+    const auto& prior = fleet.state.reservations.robots.at("R1");
+    const auto old = fleet.plan().value();
+    const Interruption event{fleet.snapshot.id, 4010ms, "R1"};
+    const auto lost = fleet.planner.interrupt(fleet.state, event).value();
+    const auto& protected_robot = lost.reservations.robots.at("R1");
+    CHECK(protected_robot.route == prior.route);
+    CHECK(protected_robot.committed == prior.committed);
+    CHECK_FALSE(protected_robot.occupancy->confirmed);
+    CHECK(protected_robot.planned.empty());
+    CHECK(lost.commands == fleet.state.commands);
+    CHECK(lost.returns == fleet.state.returns);
+    CHECK_FALSE(fleet.planner.interrupt(lost, event));
+    CHECK_FALSE(fleet.planner.apply_feedback(lost, old, responses(old, NotIssued)));
+}
+
+TEST_CASE("A missing journal survives ordinary reviews until the exact loss is reconciled", "[reconnect]") {
+    ReservationFixture fleet;
+    fleet.state = fleet.planner.interrupt(fleet.state,
+        {fleet.snapshot.id, fleet.snapshot.now, "R1", Reconciliation::MissingHistory}).value();
+    ++fleet.snapshot.id.sequence;
+    const auto waiting = fleet.plan().value();
+    CHECK(waiting.reservations.robots.at("R1").unbounded);
+    CHECK(waiting.unreconciled.contains("R1"));
+    fleet.advance(4010ms);
+    fleet.snapshot.recovery["R1"] = Reconciliation::Verified;
+    confirm(fleet);
+    const auto verified = fleet.plan().value();
+    CHECK(verified.connection_losses.empty());
+    CHECK(verified.unreconciled.empty());
+    CHECK_FALSE(verified.reservations.robots.at("R1").unbounded);
+}
+
 } // namespace
 } // namespace traffic_planning_core::test
