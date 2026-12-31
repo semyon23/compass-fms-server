@@ -1,7 +1,9 @@
 #include "routing/Sipp.hpp"
+#include "routing/ApproachSearch.hpp"
 #include "geometry/Polygon.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace traffic_planning_core::routing {
 namespace {
@@ -87,15 +89,80 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
     if (!space->footprint) return std::unexpected(PlanningError::InsufficientData);
     space->objective = options.objective;
     if (auto result = set_goals(*space, candidate.goal_id); !result) return std::unexpected(result.error());
+    if (options.arrival_node) {
+        const std::string approach{*options.arrival_node};
+        if (!space->goals.contains(approach)) return std::unexpected(PlanningError::DestinationForbidden);
+        space->goals = {approach};
+    }
     if (start->time > deadline) return std::unexpected(PlanningError::NoRouteWithinWindow);
     if (robot.stationary) {
         if (auto check = forced_exit(graph, robot); !check) return std::unexpected(check.error());
     }
     const reservations::Resources resources(graph, request.snapshot);
     const reservations::Calendar calendar(table, robot.robot_id, request.snapshot.now, options.limits, options.exits);
-    SearchBudget budget(request.max_route_expansions);
+    SearchBudget budget(request.max_route_expansions, options.expired);
     return sipp({*space, resources, calendar, *start, candidate.goal_id, deadline,
                  {robot.robot_id, request.snapshot.required_exits, request.snapshot.minimum_robot_gap_m}, options}, budget);
+}
+
+std::expected<const Distances*, PlanningError>
+ApproachSearch::bounds(const ProbeInput& input, const RouteProbe& probe, RouteBatch& batch) {
+    const auto& graph = input.request.environment.network();
+    const auto& robot = input.robot;
+    if (!robot.stationary) return std::unexpected(PlanningError::InsufficientData);
+    if (!graph.nodes.contains(robot.node_id)) return std::unexpected(PlanningError::UnknownStart);
+    const auto speed = robot.load_speed_limit_mps.value_or(robot.max_speed_mps);
+    if (!std::isfinite(speed) || speed <= 0 || !std::isfinite(robot.max_speed_mps) || robot.max_speed_mps <= 0)
+        return std::unexpected(PlanningError::InvalidSpeedLimit);
+    const Key key{probe.arrival_node_id, std::min(robot.max_speed_mps, speed)};
+    SearchSpace space{graph, key.second, {}};
+    space.objective = Objective::EarliestArrival;
+    if (auto valid = set_goals(space, probe.target_id); !valid) return std::unexpected(valid.error());
+    if (!space.goals.contains(key.first)) return std::unexpected(PlanningError::DestinationForbidden);
+    const auto cached = bounds_.find(key);
+    if (cached != bounds_.end()) return &cached->second;
+
+    space.goals = {key.first};
+    SearchBudget budget({}, input.expired);
+    ++batch.reverse_searches;
+    auto distances = reverse_dijkstra(space, budget);
+    if (!distances) return std::unexpected(distances.error());
+    return &bounds_.emplace(key, std::move(*distances)).first->second;
+}
+
+std::expected<Approach, PlanningError>
+ApproachSearch::evaluate(const ProbeInput& input, ProbeMode mode, const RouteProbe& probe, RouteBatch& batch) {
+    const auto distances = bounds(input, probe, batch);
+    if (!distances) return std::unexpected(distances.error());
+    const auto& request = input.request;
+    const auto& start = input.robot.node_id;
+    const auto found = (*distances)->find(start);
+    // Внутренние точки транзитного перехода отсутствуют в обратном индексе.
+    if (found == (*distances)->end() &&
+        request.environment.network().nodes.at(start).point.rules.usage != NodeUsage::Transit)
+        return std::unexpected(PlanningError::NoRoute);
+    if (mode == ProbeMode::LowerBound) {
+        const auto ms = found == (*distances)->end() ? 0.L : std::floor(found->second * 1000.L);
+        if (!std::isfinite(ms) || ms >= static_cast<long double>(Milliseconds::max().count()))
+            return std::unexpected(PlanningError::RouteOutOfRange);
+        const Milliseconds lower{static_cast<Milliseconds::rep>(ms)};
+        if (lower > window_.latest_arrival - request.snapshot.now)
+            return std::unexpected(PlanningError::NoRouteWithinWindow);
+        return Approach{lower};
+    }
+
+    if (input.expired && input.expired()) return std::unexpected(PlanningError::SearchLimitReached);
+    const MovementRequest move{probe.request_id, probe.robot_id, probe.target_id, window_};
+    TimedOptions options{Objective::EarliestArrival};
+    options.bounds = *distances;
+    options.arrival_node = probe.arrival_node_id;
+    options.expired = input.expired;
+    ++batch.timed_searches;
+    const auto route = evaluate_timed(request, move, input.robot, input.profile, input.table, input.estimates, options);
+    if (!route) return std::unexpected(route.error());
+    if (!route->schedule || route->schedule->visits.empty() || route->nodes.empty() ||
+        route->nodes.back() != probe.arrival_node_id) return std::unexpected(PlanningError::InsufficientData);
+    return Approach{route->schedule->visits.back().arrival - request.snapshot.now, route->length_m};
 }
 
 } // namespace traffic_planning_core::routing

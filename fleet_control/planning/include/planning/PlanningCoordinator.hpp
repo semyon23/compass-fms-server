@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mission_planning_core/MissionPlanner.hpp"
+#include "planning/assignment/Assignment.hpp"
 #include "traffic_planning_core/TrafficPlanner.hpp"
 
 #include <expected>
@@ -19,6 +19,9 @@ public:
     prepare_candidates(const mission_planning_core::AssignmentSnapshot& assignments,
                        const traffic_planning_core::SnapshotId& traffic_source,
                        const mission_planning_core::PlanningOptions& options) const;
+
+    [[nodiscard]] assignment::Review
+    assign(assignment::Work work, assignment::Clock now = std::chrono::steady_clock::now) const;
 
     [[nodiscard]] std::expected<traffic_planning_core::PlanningResult, traffic_planning_core::PlanningError>
     assess_traffic(const traffic_planning_core::PlanningEnvironment& environment,

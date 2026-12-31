@@ -51,6 +51,8 @@ struct PlanningSnapshots {
     traffic_planning_core::PlanningSnapshot traffic;
 };
 
+[[nodiscard]] mission_planning_core::RobotSnapshot assignment_robot(const RobotFrame& frame, bool fresh);
+
 // Сборка выполняется в потоке владельца карты. Оба результата владеют всеми входными данными.
 [[nodiscard]] std::expected<PlanningSnapshots, Problem>
 build_snapshots(const traffic_planning_core::PlanningEnvironment& environment, const SnapshotContext& context,

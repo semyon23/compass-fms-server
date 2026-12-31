@@ -15,11 +15,13 @@ enum class MapFailure {
     InvalidEnvironment, DuplicateMap, WrongMap, OutdatedEnvironment, NoReplacement,
     Running, OutdatedResult, InvalidTime, SequenceExhausted, UnknownRobot, UnverifiedRobot,
     WrongExecution, PendingCommand, PendingLoad, UnconfirmedStop, UnconfirmedLoad, AwaitingLoadState,
-    IncompatibleRoute, UnverifiedProtection, ConflictingProtection
+    IncompatibleRoute, UnverifiedProtection, ConflictingProtection, InvalidAssignmentPolicy,
+    AlreadyAssigned, WrongAssignment
 };
 
 struct PlanningFailure {
-    std::variant<MapFailure, snapshots::Issue, traffic_planning_core::PlanningError> reason;
+    std::variant<MapFailure, snapshots::Issue, traffic_planning_core::PlanningError,
+                 mission_planning_core::PlanningError> reason;
     std::string robot_id{};
 };
 
@@ -51,6 +53,7 @@ struct MapCalculation {
     std::shared_ptr<const traffic_planning_core::PlanningState> previous_version{};
 
     [[nodiscard]] const traffic_planning_core::SnapshotId& id() const { return inputs.traffic.id; }
+    [[nodiscard]] bool lost_freshness(snapshots::Milliseconds now) const;
     [[nodiscard]] MapReview assess(const traffic_planning_core::GroupSearchOptions& search) const;
 
 private:
@@ -79,7 +82,10 @@ public:
     [[nodiscard]] const auto& state() const { return *state_; }
     [[nodiscard]] bool running() const { return static_cast<bool>(running_); }
     [[nodiscard]] bool has_replacement() const { return static_cast<bool>(replacement_); }
-    [[nodiscard]] bool needs_review() const { return dirty_; }
+    [[nodiscard]] bool needs_review() const { return dirty_ || traffic_pending_; }
+    [[nodiscard]] bool needs_assignment() const {
+        return assignment_pending_ && !queue_.missions.empty() && !replacement_ && !running_;
+    }
     [[nodiscard]] auto review_at() const { return review_at_; }
     [[nodiscard]] bool current(const traffic_planning_core::SnapshotId& source) const;
 
@@ -98,8 +104,17 @@ public:
     [[nodiscard]] MapResult<> stage(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] bool discard_replacement(const traffic_planning_core::EnvironmentId& candidate);
     [[nodiscard]] MapResult<Calculation> begin(snapshots::SnapshotContext settings);
+    [[nodiscard]] MapResult<assignment::Work> begin_assignment(snapshots::SnapshotContext settings,
+                                                                assignment::Policy policy);
+    [[nodiscard]] MapResult<assignment::Applied>
+    apply_assignments(assignment::Review review, snapshots::ClockSample now,
+                      std::span<const mission_planning_core::Candidate> accepted);
+    [[nodiscard]] const assignment::Binding* binding(const std::string& robot_id) const;
+    [[nodiscard]] MapResult<> release_assignment(const std::string& robot_id,
+                                                 const traffic_planning_core::SnapshotId& source);
     [[nodiscard]] MapResult<Calculation> begin_replacement(snapshots::SnapshotContext settings);
     [[nodiscard]] MapResult<> finish(MapReview review, snapshots::Milliseconds now);
+    [[nodiscard]] bool abandon_assignment(const assignment::Work& work);
     [[nodiscard]] bool abandon(const traffic_planning_core::SnapshotId& source);
 
 private:
@@ -116,6 +131,7 @@ private:
     struct Robot {
         snapshots::ObservationHistory history;
         snapshots::AssignmentAccess access{};
+        std::optional<assignment::Binding> binding{};
         std::optional<std::string> station_id{};
         std::optional<snapshots::ConfirmedMove> move{};
         std::optional<traffic_planning_core::ExecutionId> retired{};
@@ -138,6 +154,23 @@ private:
     std::optional<snapshots::Milliseconds> review_at_;
     Calculation running_;
     bool dirty_{true};
+    bool traffic_pending_{};
+    bool assignment_pending_{};
+
+    assignment::Work assignment_;
+    assignment::Work paused_;
+
+    void traffic_changed() {
+        dirty_ = true;
+        paused_.reset();
+    }
+
+    void inputs_changed() {
+        traffic_changed();
+        assignment_pending_ = true;
+    }
+
+    [[nodiscard]] bool assignment_current(const assignment::Task& task, snapshots::ClockSample now) const;
 
     [[nodiscard]] MapResult<Calculation> start(const Environment& target, snapshots::SnapshotContext settings);
     [[nodiscard]] MapResult<Robot*> verified_robot(const std::string& id);

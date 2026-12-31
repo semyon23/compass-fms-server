@@ -20,7 +20,9 @@ bool same_facts(const LiveState& a, const LiveState& b) {
     if (a.facts != b.facts || a.robot.assignment.has_value() != b.robot.assignment.has_value()) return false;
     const auto& left = *a.robot.motion.geometry;
     const auto& right = *b.robot.motion.geometry;
-    if (left.profile_id != right.profile_id || left.heading_rad != right.heading_rad ||
+    if (a.robot.motion.max_speed_mps != b.robot.motion.max_speed_mps ||
+        left.device_height_m != right.device_height_m ||
+        left.profile_id != right.profile_id || left.heading_rad != right.heading_rad ||
         left.loads != right.loads || a.robot.motion.load_speed_limit_mps != b.robot.motion.load_speed_limit_mps)
         return false;
     return !a.robot.assignment || std::ranges::equal(a.robot.assignment->current_loads,

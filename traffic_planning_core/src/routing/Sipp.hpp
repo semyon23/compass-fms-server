@@ -25,6 +25,9 @@ struct TimedOptions {
     std::span<const reservations::PassageLimit> limits{};
     std::span<const reservations::ForecastExit> exits{};
     std::string_view rejected_exit{};
+    const Distances* bounds{}; // Для одной заранее проверенной цели и скорости.
+    std::optional<std::string_view> arrival_node{};
+    std::function<bool()> expired{};
 };
 
 struct TimedSearch {

@@ -3,6 +3,7 @@
 #include "traffic_planning_core/ExecutionFeedback.hpp"
 #include "traffic_planning_core/PlanningRequest.hpp"
 #include "traffic_planning_core/PlanningResult.hpp"
+#include "traffic_planning_core/RouteEvaluation.hpp"
 
 #include <expected>
 
@@ -21,6 +22,11 @@ public:
 
     [[nodiscard]] std::expected<PlanningResult, PlanningError>
     plan(const PlanningRequest& request) const;
+
+    [[nodiscard]] std::expected<RouteEvaluation, PlanningError>
+    prepare_routes(std::shared_ptr<const PlanningEnvironment> environment,
+                   std::shared_ptr<const PlanningSnapshot> snapshot, std::shared_ptr<const PlanningState> state,
+                   RoutingWindow window, const std::function<bool()>& expired = {}) const;
 
     [[nodiscard]] std::expected<RouteEstimate, PlanningError>
     evaluate_route(const PlanningRequest& request, const MovementRequest& candidate) const;

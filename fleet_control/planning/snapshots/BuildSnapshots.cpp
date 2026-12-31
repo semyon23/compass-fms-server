@@ -101,7 +101,9 @@ execution(const traffic::PlanningEnvironment& environment, const SnapshotContext
     return route;
 }
 
-mission::RobotSnapshot assignment(const RobotFrame& frame, bool fresh) {
+} // namespace
+
+mission::RobotSnapshot assignment_robot(const RobotFrame& frame, bool fresh) {
     const auto& state = frame.observation.state;
     const auto& source = state.robot.assignment;
     const auto& facts = state.facts;
@@ -130,6 +132,8 @@ mission::RobotSnapshot assignment(const RobotFrame& frame, bool fresh) {
     }
     return robot;
 }
+
+namespace {
 
 std::expected<void, Problem> append_robot(const traffic::PlanningEnvironment& environment,
                                          const SnapshotContext& context, const RobotFrame& frame,
@@ -171,7 +175,7 @@ std::expected<void, Problem> append_robot(const traffic::PlanningEnvironment& en
                                                          facts.position, frame.station_id};
     }
     const bool fresh = context.clock.elapsed - seen.observed_at <= context.state_timeout;
-    output.assignments.robots.push_back(assignment(frame, fresh));
+    output.assignments.robots.push_back(assignment_robot(frame, fresh));
     output.traffic.robots.push_back(std::move(robot));
     return {};
 }

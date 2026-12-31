@@ -9,6 +9,7 @@
 #include "state/PlanningCycle.hpp"
 #include "state/Reconnection.hpp"
 #include "network/NetworkBuilder.hpp"
+#include "routing/ApproachSearch.hpp"
 #include "routing/StaticRouting.hpp"
 #include "routing/Junctions.hpp"
 #include "routing/Sipp.hpp"
@@ -17,7 +18,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
+#include <string_view>
 #include <utility>
 
 namespace traffic_planning_core {
@@ -60,6 +63,19 @@ struct RobotInput {
     const GeometryProfile* profile;
 };
 
+std::expected<RobotInput, PlanningError> resolve_profile(const PlanningRequest& request, const RobotState& robot) {
+    const auto& profiles = request.environment.profiles();
+    const GeometryProfile* profile = nullptr;
+    if (robot.geometry) {
+        const auto it = profiles.find(robot.geometry->profile_id);
+        if (it == profiles.end()) return std::unexpected(PlanningError::UnknownProfile);
+        profile = &it->second;
+    } else if (!profiles.empty()) {
+        return std::unexpected(PlanningError::UnknownProfile);
+    }
+    return RobotInput{robot, profile};
+}
+
 std::expected<RobotInput, PlanningError> resolve_robot(const PlanningRequest& request, const std::string& robot_id) {
     const RobotState* robot = nullptr;
     for (const auto& state : request.snapshot.robots) {
@@ -68,16 +84,7 @@ std::expected<RobotInput, PlanningError> resolve_robot(const PlanningRequest& re
         robot = &state;
     }
     if (!robot) return std::unexpected(PlanningError::UnknownRobot);
-    const auto& profiles = request.environment.profiles();
-    const GeometryProfile* profile = nullptr;
-    if (robot->geometry) {
-        const auto it = profiles.find(robot->geometry->profile_id);
-        if (it == profiles.end()) return std::unexpected(PlanningError::UnknownProfile);
-        profile = &it->second;
-    } else if (!profiles.empty()) {
-        return std::unexpected(PlanningError::UnknownProfile);
-    }
-    return RobotInput{*robot, profile};
+    return resolve_profile(request, *robot);
 }
 
 std::expected<reservations::Estimate, PlanningError> estimate(const PlanningRequest& request,
@@ -194,7 +201,8 @@ struct FleetAssessment {
     }
 };
 
-std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest& request) {
+std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest& request,
+                                                              const std::function<bool()>& expired = {}) {
     FleetAssessment fleet{{request.snapshot.id, {}}, {}};
     auto& result = fleet.result;
     auto& estimates = fleet.estimates;
@@ -202,12 +210,14 @@ std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest
     result.now = request.snapshot.now;
     std::set<std::string> seen;
     for (const auto& execution : request.snapshot.executions) {
+        if (expired && expired()) return std::unexpected(PlanningError::SearchLimitReached);
         if (!seen.insert(execution.id.robot_id).second) return std::unexpected(PlanningError::InvalidExecution);
         auto value = estimate(request, execution);
         if (!value) return std::unexpected(value.error());
         estimates.push_back(std::move(*value));
     }
     // Сначала собираем все действующие права. Порядок роботов в снимке не даёт приоритета.
+    if (expired && expired()) return std::unexpected(PlanningError::SearchLimitReached);
     auto table = reservations::collect(request, estimates);
     if (!table) return std::unexpected(table.error());
     result.reservations = std::move(*table);
@@ -215,6 +225,7 @@ std::expected<FleetAssessment, PlanningError> assess_fleet(const PlanningRequest
     fleet.protect_returns(request);
     const auto input = fleet.input(request);
     for (std::size_t i = 0; i < estimates.size(); ++i) {
+        if (expired && expired()) return std::unexpected(PlanningError::SearchLimitReached);
         auto checked = assess_execution(input, input.snapshot.executions[i], estimates[i], result);
         if (!checked) return std::unexpected(checked.error());
     }
@@ -432,6 +443,78 @@ TrafficPlanner::plan(const PlanningRequest& original) const {
     if (request.admission && !jobs.empty()) reconsider_exits(request, fleet->result, jobs, check);
     fleet->result.review_at = state::review_time(request.state, fleet->result);
     return std::move(fleet->result);
+}
+
+struct RouteEvaluation::Data {
+    std::shared_ptr<const PlanningEnvironment> environment;
+    std::shared_ptr<const PlanningSnapshot> snapshot;
+    std::shared_ptr<const PlanningState> state;
+    ReservationTable table;
+    std::vector<reservations::Estimate> estimates;
+    routing::ApproachSearch search;
+    std::map<std::string_view, const RobotState*, std::less<>> robots{};
+};
+
+RouteEvaluation::RouteEvaluation(std::unique_ptr<Data> data) : data_(std::move(data)) {}
+RouteEvaluation::RouteEvaluation(RouteEvaluation&&) noexcept = default;
+RouteEvaluation::~RouteEvaluation() = default;
+
+std::expected<RouteEvaluation, PlanningError>
+TrafficPlanner::prepare_routes(std::shared_ptr<const PlanningEnvironment> environment,
+                               std::shared_ptr<const PlanningSnapshot> snapshot,
+                               std::shared_ptr<const PlanningState> state,
+                               RoutingWindow window, const std::function<bool()>& expired) const {
+    if (!environment || !snapshot || !state) return std::unexpected(PlanningError::InsufficientData);
+    const PlanningRequest original{*environment, *snapshot, *state};
+    if (auto valid = check_request(original); !valid) return std::unexpected(valid.error());
+    if (window.latest_arrival < snapshot->now || window.latest_arrival == Milliseconds::max())
+        return std::unexpected(PlanningError::InvalidTimeWindow);
+    if (!window.idle_surroundings) return std::unexpected(PlanningError::InsufficientData);
+    if (expired && expired()) return std::unexpected(PlanningError::SearchLimitReached);
+
+    auto local = with_observed_loads(original);
+    if (local) environment = std::make_shared<const PlanningEnvironment>(std::move(*local));
+    auto fleet = assess_fleet({*environment, *snapshot, *state}, expired);
+    if (!fleet) return std::unexpected(fleet.error());
+    if (fleet->annotated) snapshot = std::make_shared<const PlanningSnapshot>(std::move(*fleet->annotated));
+    auto data = std::make_unique<RouteEvaluation::Data>(std::move(environment), std::move(snapshot),
+        std::move(state), std::move(fleet->result.reservations), std::move(fleet->estimates),
+        routing::ApproachSearch{std::move(window)});
+    // collect уже проверил уникальность ID. Снимок принадлежит сессии и остаётся неизменным.
+    for (const auto& robot : data->snapshot->robots) data->robots.emplace(robot.robot_id, &robot);
+    return RouteEvaluation{std::move(data)};
+}
+
+RouteBatch RouteEvaluation::evaluate_routes(ProbeMode mode, std::span<const RouteProbe> probes,
+                                            const std::function<bool()>& expired) {
+    auto& data = *data_;
+    const PlanningRequest request{*data.environment, *data.snapshot, *data.state};
+    RouteBatch batch{request.snapshot.id};
+    batch.results.reserve(probes.size());
+    for (const auto& probe : probes) {
+        if (expired && expired()) {
+            batch.interrupted = true;
+            break;
+        }
+        const auto found = data.robots.find(probe.robot_id);
+        if (found == data.robots.end()) {
+            batch.results.push_back({probe, std::unexpected(PlanningError::UnknownRobot)});
+            continue;
+        }
+        const auto robot = resolve_profile(request, *found->second);
+        if (!robot) {
+            batch.results.push_back({probe, std::unexpected(robot.error())});
+            continue;
+        }
+        auto result = data.search.evaluate({request, data.table, data.estimates, robot->robot,
+                                            robot->profile, expired}, mode, probe, batch);
+        if (!result && result.error() == PlanningError::SearchLimitReached) {
+            batch.interrupted = true;
+            break;
+        }
+        batch.results.push_back({probe, std::move(result)});
+    }
+    return batch;
 }
 
 std::expected<RouteEstimate, PlanningError>

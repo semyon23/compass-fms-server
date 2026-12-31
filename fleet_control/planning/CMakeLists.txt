@@ -14,6 +14,8 @@ endif()
 
 add_library(fleet_control_planning STATIC
     PlanningCoordinator.cpp
+    assignment/Selection.cpp
+    assignment/Application.cpp
     maps/MapPlanningContext.cpp
     maps/RobotRecords.cpp
     maps/EnvironmentChange.cpp
@@ -57,6 +59,8 @@ if(FMS_BUILD_TESTS)
     include(Catch)
     add_executable(fleet_control_planning_tests
         tests/test_planning_coordinator.cpp
+        tests/test_assignment_selection.cpp
+        tests/test_assignment_application.cpp
         tests/test_map_adapter.cpp
         tests/test_editor_maps.cpp
         tests/test_robot_profile.cpp

@@ -51,6 +51,7 @@ bool continues(const snapshots::ConfirmedMove& previous, const snapshots::Confir
 
 snapshots::RobotFrame MapPlanningContext::Robot::frame() const {
     snapshots::RobotFrame result{*history.latest(), access, move, station_id};
+    if (binding) result.access = {mission_planning_core::Availability::Busy, "ASSIGNED", {}};
     if (!load) return result;
     result.pending_loads = load->previous;
     result.pending_loads.insert(result.pending_loads.end(), load->expected.begin(), load->expected.end());
@@ -98,11 +99,14 @@ MapResult<snapshots::Change> MapPlanningContext::observe(snapshots::LiveState st
     auto change = robot.history.accept(std::move(state), now, timeout);
     if (!change) {
         robot.verified = false;
-        dirty_ = true;
+        inputs_changed();
         return std::unexpected(PlanningFailure{change.error().issue, id});
     }
     if (*change == snapshots::Change::Duplicate || *change == snapshots::Change::OutOfOrder) return *change;
-    if (!robot.verified || *change == snapshots::Change::Updated) dirty_ = true;
+    if (!robot.verified || *change == snapshots::Change::Updated) {
+        if (robot.move && robot.verified) traffic_changed();
+        else inputs_changed();
+    }
     robot.verified = true;
     return *change;
 }
@@ -116,13 +120,13 @@ MapResult<> MapPlanningContext::set_access(const std::string& id, snapshots::Ass
         robot.access.allowed == access.allowed && robot.station_id == station_id) return {};
     robot.access = std::move(access);
     robot.station_id = std::move(station_id);
-    dirty_ = true;
+    inputs_changed();
     return {};
 }
 
 void MapPlanningContext::set_queue(snapshots::MissionQueue queue) {
     queue_ = std::move(queue);
-    dirty_ = true;
+    inputs_changed();
 }
 
 MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
@@ -131,6 +135,8 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
     auto entry = verified_robot(id);
     if (!entry) return std::unexpected(entry.error());
     auto& robot = **entry;
+    if (robot.binding && robot.binding->mission.mission_id != move.mission_id)
+        return std::unexpected(PlanningFailure{MapFailure::WrongAssignment, id});
     const auto& extension = route.pending_extension;
     if (route.id.environment != environment_->id || route.base_end > route.edges.size() ||
         move.confirmed_visit > route.base_end || robot.retired ||
@@ -138,9 +144,13 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
                        extension->end_visit > route.edges.size())) ||
         (robot.move && !continues(*robot.move, move)))
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution, id});
-    if (!robot.move) robot.move_sequence = robot.history.latest()->sequence;
+    if (!robot.move) {
+        robot.move_sequence = robot.history.latest()->sequence;
+        inputs_changed();
+    } else {
+        traffic_changed();
+    }
     robot.move = std::move(move);
-    dirty_ = true;
     return {};
 }
 
@@ -161,7 +171,7 @@ MapResult<> MapPlanningContext::confirm_stop(const traffic::ExecutionId& executi
     // Право остаётся в PlanningState, пока ядро не подтвердит стоянку по новому снимку.
     robot.retired = execution;
     robot.move.reset();
-    dirty_ = true;
+    inputs_changed();
     return {};
 }
 
@@ -189,7 +199,7 @@ MapResult<> MapPlanningContext::begin_load_change(const std::string& id, LoadCha
     robot.load = LoadHold{std::move(change.operation_id), seen.sequence, *current,
                           std::move(change.expected_loads), limit};
     robot.load_changed_at = seen.sequence;
-    dirty_ = true;
+    inputs_changed();
     return {};
 }
 
@@ -205,7 +215,7 @@ MapResult<> MapPlanningContext::confirm_load_change(const std::string& id, std::
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
     robot.load.reset();
     robot.load_changed_at = seen.sequence;
-    dirty_ = true;
+    inputs_changed();
     return {};
 }
 

@@ -40,6 +40,7 @@ add_executable(traffic_planning_core_tests
     integration/test_motion_time.cpp
     integration/test_reservation_lifecycle.cpp
     integration/test_route_evaluation.cpp
+    integration/test_route_batch.cpp
     integration/test_timed_evaluation.cpp
     integration/test_transport_network.cpp
     scenarios/test_network_maps.cpp

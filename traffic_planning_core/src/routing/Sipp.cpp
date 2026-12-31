@@ -251,7 +251,10 @@ public:
                 if (!entry.next_in_transit) return std::unexpected(PlanningError::InvalidArrival);
                 expand(*current, graph.edges.at(*entry.next_in_transit));
             } else {
-                for (const auto& id : node.outgoing) expand(*current, graph.edges.at(id));
+                for (const auto& id : node.outgoing) {
+                    if (budget.expired()) return std::unexpected(PlanningError::SearchLimitReached);
+                    expand(*current, graph.edges.at(id));
+                }
             }
         }
         if (failure_) return std::unexpected(*failure_);
@@ -353,8 +356,13 @@ std::expected<RouteEstimate, PlanningError> sipp(const TimedSearch& search, Sear
     auto start = initial(search);
     if (!start) return std::unexpected(start.error());
     if (can_finish(search, *start)) return reconstruct(search, *start);
-    auto bounds = reverse_dijkstra(search.space, budget);
-    if (!bounds) return std::unexpected(bounds.error());
+    std::optional<Distances> local;
+    const auto* bounds = search.options.bounds;
+    if (!bounds) {
+        auto result = reverse_dijkstra(search.space, budget);
+        if (!result) return std::unexpected(result.error());
+        bounds = &local.emplace(std::move(*result));
+    }
     const auto& node = search.space.graph.nodes.at(search.start.node);
     if (node.point.rules.usage != NodeUsage::Transit && !bounds->contains(search.start.node)) {
         return std::unexpected(PlanningError::NoRoute);

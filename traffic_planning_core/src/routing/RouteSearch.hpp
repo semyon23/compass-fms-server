@@ -6,7 +6,9 @@
 #include "motion/MotionAssessment.hpp"
 
 #include <expected>
+#include <functional>
 #include <span>
+#include <utility>
 
 namespace traffic_planning_core::routing {
 
@@ -60,8 +62,12 @@ double entry_heading(const TransportNetwork& graph, const Edge& edge);
 
 class SearchBudget {
 public:
-    explicit SearchBudget(std::optional<std::size_t> limit) : remaining_(limit) {}
+    explicit SearchBudget(std::optional<std::size_t> limit, std::function<bool()> expired = {})
+        : remaining_(limit), expired_(std::move(expired)) {}
+
+    [[nodiscard]] bool expired() const { return expired_ && expired_(); }
     [[nodiscard]] bool consume() {
+        if (expired()) return false;
         if (!remaining_) return true;
         if (*remaining_ == 0) return false;
         --*remaining_;
@@ -70,6 +76,7 @@ public:
 
 private:
     std::optional<std::size_t> remaining_;
+    std::function<bool()> expired_;
 };
 
 std::expected<Distances, PlanningError> reverse_dijkstra(const SearchSpace& space, SearchBudget& budget);

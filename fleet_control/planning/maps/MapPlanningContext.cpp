@@ -20,11 +20,13 @@ bool newer(const traffic::EnvironmentId& next, const traffic::EnvironmentId& cur
     return next.revision > current.revision;
 }
 
-bool lost_freshness(const MapCalculation& work, Milliseconds now) {
-    const auto& snapshot = work.inputs.traffic;
+} // namespace
+
+bool MapCalculation::lost_freshness(Milliseconds now) const {
+    const auto& snapshot = inputs.traffic;
     const auto invalid = [&](Milliseconds observed, Milliseconds timeout) {
         // Для смены среды нужны свежие данные обо всех. Обычная оценка учитывает и известную потерю свежести.
-        return now - observed > timeout && (work.previous_version || snapshot.now - observed <= timeout);
+        return now - observed > timeout && (previous_version || snapshot.now - observed <= timeout);
     };
     for (const auto& robot : snapshot.robots) {
         const auto& stop = robot.stationary;
@@ -35,8 +37,6 @@ bool lost_freshness(const MapCalculation& work, Milliseconds now) {
     }
     return false;
 }
-
-} // namespace
 
 MapResult<> PlanningRegistry::add(traffic::PlanningEnvironment environment) {
     if (!prepared(environment)) return std::unexpected(PlanningFailure{MapFailure::InvalidEnvironment});
@@ -62,14 +62,14 @@ MapResult<> MapPlanningContext::stage(traffic::PlanningEnvironment candidate) {
     if (!newer(candidate.id, replacement_ ? replacement_->id : environment_->id))
         return std::unexpected(PlanningFailure{MapFailure::OutdatedEnvironment});
     replacement_ = std::make_shared<const traffic::PlanningEnvironment>(std::move(candidate));
-    dirty_ = true;
+    inputs_changed();
     return {};
 }
 
 bool MapPlanningContext::discard_replacement(const traffic::EnvironmentId& candidate) {
     if (!replacement_ || replacement_->id != candidate) return false;
     replacement_.reset();
-    dirty_ = true;
+    inputs_changed();
     return true;
 }
 
@@ -113,6 +113,7 @@ MapResult<Calculation> MapPlanningContext::start(const Environment& target, snap
         work.previous_version = state_;
         work.prior = std::make_shared<const traffic::PlanningState>();
     }
+    paused_.reset();
     running_ = std::make_shared<const MapCalculation>(std::move(work));
     sequence_ = settings.sequence;
     dirty_ = false;
@@ -134,11 +135,11 @@ MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) cons
 }
 
 bool MapPlanningContext::current(const traffic::SnapshotId& source) const {
-    return !dirty_ && !running_ && !replacement_ && state_->last_applied == source;
+    return !needs_review() && !running_ && !replacement_ && state_->last_applied == source;
 }
 
 bool MapPlanningContext::abandon(const traffic::SnapshotId& source) {
-    if (!running_ || running_->id() != source) return false;
+    if (assignment_ || !running_ || running_->id() != source) return false;
     running_.reset();
     dirty_ = true;
     return true;
@@ -146,7 +147,7 @@ bool MapPlanningContext::abandon(const traffic::SnapshotId& source) {
 
 MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     const auto outdated = std::unexpected(PlanningFailure{MapFailure::OutdatedResult});
-    if (!running_ || running_->id() != review.source) return outdated;
+    if (assignment_ || !running_ || running_->id() != review.source) return outdated;
     const auto work = std::move(running_);
     if (dirty_) return outdated;
     dirty_ = true;
@@ -155,7 +156,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     if (!next || next->last_applied != review.source || next->last_time != work->inputs.traffic.now)
         return outdated;
     if (now < work->inputs.traffic.now) return std::unexpected(PlanningFailure{MapFailure::InvalidTime});
-    if (lost_freshness(*work, now))
+    if (work->lost_freshness(now))
         return std::unexpected(PlanningFailure{MapFailure::UnverifiedProtection});
 
     if (work->previous_version) {
@@ -169,6 +170,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
         environment_ = std::move(replacement_);
     }
     state_ = next;
+    traffic_pending_ = false;
     review_at_ = review.review_at;
     for (auto& [id, robot] : robots_) {
         robot.load_changed_at.reset();
