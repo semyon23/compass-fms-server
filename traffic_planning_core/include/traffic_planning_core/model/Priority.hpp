@@ -43,7 +43,7 @@ struct PassageReceipt {
     bool operator==(const PassageReceipt&) const = default;
 };
 
-enum class QueueReason { Protected, Inheritance, Mission, WaitingTime, GroupCost, FeasibleOrder };
+enum class QueueReason { Protected, Inheritance, Mission, WaitingTime, GroupCost, FeasibleOrder, Extension };
 
 struct QueueDecision {
     PassageKey first;

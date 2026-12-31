@@ -39,6 +39,52 @@ TEST_CASE("The more urgent mission wins every unequal pair before group loss", "
     }
 }
 
+TEST_CASE("PBS prefers a continuation to a new start without bypassing a protected turn", "[priority]") {
+    auto fleet = pbs_crossing();
+    fleet.snapshot.executions.pop_back();
+    fleet.snapshot.robots.back().stationary = StationaryObservation{10, fleet.snapshot.now, 1s, {0, -3}};
+    auto& start = fleet.snapshot.movements.back();
+    start.timing->idle_surroundings.emplace();
+    SECTION("both orders are possible") {
+        const auto group = crossing_order(fleet);
+        REQUIRE_FALSE(group.failure);
+        CHECK(group.queue.at(0).first == west());
+        CHECK(group.queue.at(0).reason == QueueReason::Extension);
+        CHECK(disjoint(group));
+    }
+    SECTION("an urgent start retains mission priority") {
+        start.priority = MissionPriority::Critical;
+        const auto group = crossing_order(fleet);
+        REQUIRE_FALSE(group.failure);
+        CHECK(group.queue.at(0).first == south());
+        CHECK(group.queue.at(0).reason == QueueReason::Mission);
+    }
+    SECTION("longer waiting time still decides a tie in mission priority") {
+        fleet.snapshot.now += 100ms;
+        fleet.state.queue[south()].since = 0ms;
+        const auto group = crossing_order(fleet);
+        REQUIRE_FALSE(group.failure);
+        CHECK(group.queue.at(0).first == south());
+        CHECK(group.queue.at(0).reason == QueueReason::WaitingTime);
+    }
+    SECTION("the waiting start has earned a protected turn") {
+        fleet.state.queue[south()].passed = {west()};
+        const auto group = crossing_order(fleet, 1);
+        REQUIRE_FALSE(group.failure);
+        CHECK(group.queue.at(0).first == south());
+        CHECK(group.queue.at(0).reason == QueueReason::Protected);
+        CHECK(disjoint(group));
+    }
+    SECTION("only the opposite order fits the arrival window") {
+        start.timing->latest_arrival = 6s;
+        const auto group = crossing_order(fleet);
+        REQUIRE_FALSE(group.failure);
+        CHECK(group.queue.at(0).first == south());
+        CHECK(group.queue.at(0).reason == QueueReason::FeasibleOrder);
+        CHECK(disjoint(group));
+    }
+}
+
 TEST_CASE("PBS explores the preferred order first even when only one child fits", "[priority]") {
     const auto group = crossing_order(contest(), 2, 2);
     REQUIRE_FALSE(group.failure);

@@ -171,6 +171,8 @@ MapResult<> MapPlanningContext::confirm_stop(const traffic::ExecutionId& executi
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
     // Право остаётся в PlanningState, пока ядро не подтвердит стоянку по новому снимку.
     robot.retired = execution;
+    // Закрытый шаг нельзя запустить снова по тому же назначению после снятия защиты.
+    robot.binding_stopped = robot.binding.has_value();
     robot.move.reset();
     inputs_changed();
     return {};

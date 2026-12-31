@@ -121,7 +121,8 @@ bool EscapeSearch::check_path(WaitCycle& cycle, const flow::Participant& robot, 
     const auto deadline = robot.movement ? robot.movement->timing->latest_arrival : Milliseconds::max();
     if (stop->arrival > deadline) return false;
     const auto targets = graph.destinations(goal);
-    if (std::ranges::find(targets, destination) != targets.end()) {
+    const auto arrival = robot.movement ? robot.movement->arrival_node_id : std::nullopt;
+    if ((!arrival || *arrival == destination) && std::ranges::find(targets, destination) != targets.end()) {
         cycle.action = CycleAction::Detour;
     } else {
         // Карман должен иметь геометрически проходимый путь к прежней цели.
@@ -133,7 +134,7 @@ bool EscapeSearch::check_path(WaitCycle& cycle, const flow::Participant& robot, 
         state.geometry->heading_rad = stop->heading_rad;
         const auto& profile = request.environment.profiles().at(state.geometry->profile_id);
         const auto onward = routing::evaluate(graph, state, goal, request.max_route_expansions, &profile,
-                                              robot.execution.position_tolerance_m);
+                                              robot.execution.position_tolerance_m, arrival);
         if (!onward) {
             if (onward.error() == PlanningError::SearchLimitReached) cycle.action = CycleAction::SearchLimitReached;
             return false;

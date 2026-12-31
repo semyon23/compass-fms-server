@@ -116,14 +116,21 @@ std::optional<long double> SearchSpace::cost(std::size_t transition) const {
     return objective == Objective::EarliestArrival ? metrics->seconds : metrics->cost();
 }
 
-std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal) {
+std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal,
+                                             const std::optional<std::string>& arrival_node) {
     const auto& graph = space.graph;
     if (!graph.nodes.contains(goal) && !graph.stations.contains(goal)) {
         return std::unexpected(PlanningError::UnknownGoal);
     }
     const auto destinations = graph.destinations(goal);
     if (destinations.empty()) return std::unexpected(PlanningError::DestinationForbidden);
-    space.goals.insert(destinations.begin(), destinations.end());
+    if (arrival_node) {
+        if (std::ranges::find(destinations, *arrival_node) == destinations.end())
+            return std::unexpected(PlanningError::DestinationForbidden);
+        space.goals = {*arrival_node};
+    } else {
+        space.goals.insert(destinations.begin(), destinations.end());
+    }
     return {};
 }
 
@@ -131,10 +138,11 @@ std::expected<RouteEstimate, PlanningError> evaluate(const TransportNetwork& gra
                                                      const std::string& goal,
                                                      std::optional<std::size_t> max_expansions,
                                                      const GeometryProfile* profile,
-                                                     double position_tolerance_m) {
+                                                     double position_tolerance_m,
+                                                     const std::optional<std::string>& arrival_node) {
     auto space = robot_space(graph, robot, profile, position_tolerance_m);
     if (!space) return std::unexpected(space.error());
-    if (auto result = set_goals(*space, goal); !result) return std::unexpected(result.error());
+    if (auto result = set_goals(*space, goal, arrival_node); !result) return std::unexpected(result.error());
     auto prefix = forced_exit(graph, robot);
     if (!prefix) return std::unexpected(prefix.error());
     const auto& start = prefix->empty() ? robot.node_id : graph.edges.at(prefix->back()).edge.to;

@@ -10,7 +10,9 @@ std::strong_ordering PassageRank::operator<=>(const PassageRank& other) const {
     // В защищённой очереди новые срочные заявки не должны оттеснять старые.
     if (protected_turn && waiting != other.waiting) return waiting <=> other.waiting;
     if (priority != other.priority) return priority <=> other.priority;
-    return waiting <=> other.waiting;
+    if (waiting != other.waiting) return waiting <=> other.waiting;
+    // При равной очереди предпочтительнее продолжить действующий путь.
+    return continuing <=> other.continuing;
 }
 
 PriorityPolicy::PriorityPolicy(const PlanningRequest& request, const ReservationTable& live,
@@ -55,6 +57,7 @@ bool PriorityPolicy::starts_now(const Passage& point, const Paths& paths) const 
 
 PassageRank PriorityPolicy::rank(const Passage& point, const Transfers& transfers) const {
     PassageRank value{false, starts_.at(point.robot_id).job.movement.priority};
+    value.continuing = live_.robots.at(point.robot_id).route.has_value();
     for (const auto& transfer : transfers) {
         if (transfer.through.robot_id == point.robot_id && point.visit <= transfer.through.visit) {
             value.priority = std::max(value.priority, transfer.priority);
@@ -117,6 +120,7 @@ QueueDecision PriorityPolicy::decision(const PassageOrder& order, const Transfer
         reason = first.priority > starts_.at(order.before.robot_id).job.movement.priority
             ? QueueReason::Inheritance : QueueReason::Mission;
     } else if (first.waiting != second.waiting) reason = QueueReason::WaitingTime;
+    else if (first.continuing != second.continuing) reason = QueueReason::Extension;
     return {key(order.before), key(order.after), reason, starts_now(order.after, initial_)};
 }
 

@@ -24,6 +24,7 @@ struct MovementRequest {
     std::string goal_id;
     std::optional<RoutingWindow> timing{};
     MissionPriority priority{MissionPriority::Normal};
+    std::optional<std::string> arrival_node_id{}; // Закреплённый подъезд к цели, включая станцию.
 };
 
 struct RobotState {

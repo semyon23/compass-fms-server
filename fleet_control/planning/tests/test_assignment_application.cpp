@@ -25,7 +25,10 @@ TEST_CASE("Only applied pairs leave the queue and make their robots busy") {
     CHECK(snapshot.missions.front().confirmed_skips == 0);
     CHECK(snapshot.robots.at(0).availability == mission::Availability::Busy);
     CHECK(snapshot.robots.at(1).availability == mission::Availability::Ready);
-    CHECK(next->inputs.traffic.movements.empty());
+    const auto& movements = next->inputs.traffic.movements;
+    REQUIRE(movements.size() == 1);
+    CHECK(movements.front().robot_id == pairs.front().robot_id);
+    CHECK(movements.front().arrival_node_id == pairs.front().arrival_node_id);
 }
 
 TEST_CASE("A confirmed competing job accounts for one skip exactly once") {

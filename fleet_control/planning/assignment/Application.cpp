@@ -96,7 +96,7 @@ MapResult<assignment::Work> MapPlanningContext::begin_assignment(snapshots::Snap
             return std::unexpected(PlanningFailure{MapFailure::AlreadyAssigned, id});
     }
     const bool pending = needs_review();
-    auto work = begin(settings);
+    auto work = start(Purpose::Assignment, settings);
     if (!work) return std::unexpected(work.error());
     traffic_pending_ = pending;
     assignment_.reset(new assignment::Task{*work, std::move(settings), policy});
@@ -156,7 +156,8 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
         return changes;
     }
 
-    for (const auto& binding : changes->bindings) {
+    for (auto& binding : changes->bindings) {
+        binding.approach_window = task->policy_.approach_window;
         const auto& pair = binding.assignment.candidate;
         robots_.at(pair.robot_id).binding = binding;
     }
@@ -188,6 +189,7 @@ MapResult<> MapPlanningContext::release_assignment(const std::string& id,
         facts.next_edge || facts.operating || !facts.mission_id.empty())
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
     robot.binding.reset();
+    robot.binding_stopped = false;
     inputs_changed();
     return {};
 }

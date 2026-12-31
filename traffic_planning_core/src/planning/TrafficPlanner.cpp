@@ -544,7 +544,7 @@ TrafficPlanner::evaluate_route(const PlanningRequest& original, const MovementRe
     });
     const auto tolerance = path == paths.end() ? 0. : path->position_tolerance_m;
     return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions,
-                             input->profile, tolerance);
+                             input->profile, tolerance, candidate.arrival_node_id);
 }
 
 std::expected<PlanningState, PlanningError>

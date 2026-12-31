@@ -87,22 +87,23 @@ bool MapPlanningContext::discard_replacement(const traffic::EnvironmentId& candi
 }
 
 MapResult<Calculation> MapPlanningContext::begin(snapshots::SnapshotContext settings) {
-    return start(environment_, std::move(settings));
+    return start(Purpose::Traffic, std::move(settings));
 }
 
 MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::SnapshotContext settings) {
     if (!replacement_) return std::unexpected(PlanningFailure{MapFailure::NoReplacement});
-    return start(replacement_, std::move(settings));
+    return start(Purpose::Replacement, std::move(settings));
 }
 
-MapResult<Calculation> MapPlanningContext::start(const Environment& target, snapshots::SnapshotContext settings) {
+MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::SnapshotContext settings) {
     if (running_) return std::unexpected(PlanningFailure{MapFailure::Running});
     if (sequence_ == std::numeric_limits<std::uint64_t>::max())
         return std::unexpected(PlanningFailure{MapFailure::SequenceExhausted});
     if (state_->last_time && settings.clock.elapsed < *state_->last_time)
         return std::unexpected(PlanningFailure{MapFailure::InvalidTime});
 
-    const bool replacing = target != environment_;
+    const bool replacing = purpose == Purpose::Replacement;
+    const auto& target = replacing ? replacement_ : environment_;
     std::vector<snapshots::RobotFrame> frames;
     frames.reserve(robots_.size());
     std::vector<traffic::ExecutionId> retired;
@@ -120,6 +121,7 @@ MapResult<Calculation> MapPlanningContext::start(const Environment& target, snap
     if (!inputs) return std::unexpected(PlanningFailure{inputs.error().issue, inputs.error().robot_id});
     inputs->traffic.retired = std::move(retired);
     MapCalculation work{target, state_, std::move(*inputs)};
+    if (purpose != Purpose::Assignment) prepare_movements(work, settings);
     if (replacing) {
         const auto safe = change::compatible(*environment_, *target, *state_, work.inputs.traffic);
         if (!safe) return std::unexpected(safe.error());
@@ -134,7 +136,7 @@ MapResult<Calculation> MapPlanningContext::start(const Environment& target, snap
 }
 
 MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) const {
-    const auto result = PlanningCoordinator{}.assess_traffic(*environment, inputs.traffic, *prior, search);
+    auto result = PlanningCoordinator{}.assess_traffic(*environment, inputs.traffic, *prior, search);
     if (!result) return {id(), std::unexpected(PlanningFailure{result.error()})};
     if (previous_version) {
         const auto safe = change::verify(*previous_version, *result);
@@ -144,8 +146,9 @@ MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) cons
     const traffic::ExecutionFeedback feedback{id(), traffic::ApplicationStatus::Applied};
     auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, *result, feedback);
     if (!next) return {id(), std::unexpected(PlanningFailure{next.error()})};
+    auto movements = std::make_shared<const movement::Review>(id(), std::move(result->proposals), holds);
     return {id(), std::make_shared<const traffic::PlanningState>(std::move(*next)), result->review_at,
-            next_motion_review(*result)};
+            next_motion_review(*result), std::move(movements)};
 }
 
 bool MapPlanningContext::current(const traffic::SnapshotId& source) const {
@@ -184,6 +187,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
         environment_ = std::move(replacement_);
     }
     state_ = next;
+    movements_ = std::move(review.movements);
     traffic_pending_ = false;
     review_at_ = review.review_at;
     motion_at_ = review.motion_at;

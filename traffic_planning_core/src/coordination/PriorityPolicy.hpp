@@ -8,6 +8,7 @@ struct PassageRank {
     bool protected_turn{};
     MissionPriority priority{};
     Milliseconds waiting{};
+    bool continuing{};
     bool operator==(const PassageRank&) const = default;
     std::strong_ordering operator<=>(const PassageRank& other) const;
 };

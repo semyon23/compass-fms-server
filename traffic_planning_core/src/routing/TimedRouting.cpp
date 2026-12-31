@@ -88,12 +88,8 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
     if (!space) return std::unexpected(space.error());
     if (!space->footprint) return std::unexpected(PlanningError::InsufficientData);
     space->objective = options.objective;
-    if (auto result = set_goals(*space, candidate.goal_id); !result) return std::unexpected(result.error());
-    if (options.arrival_node) {
-        const std::string approach{*options.arrival_node};
-        if (!space->goals.contains(approach)) return std::unexpected(PlanningError::DestinationForbidden);
-        space->goals = {approach};
-    }
+    if (auto result = set_goals(*space, candidate.goal_id, candidate.arrival_node_id); !result)
+        return std::unexpected(result.error());
     if (start->time > deadline) return std::unexpected(PlanningError::NoRouteWithinWindow);
     if (robot.stationary) {
         if (auto check = forced_exit(graph, robot); !check) return std::unexpected(check.error());
@@ -117,12 +113,11 @@ ApproachSearch::bounds(const ProbeInput& input, const RouteProbe& probe, RouteBa
     const Key key{probe.arrival_node_id, std::min(robot.max_speed_mps, speed)};
     SearchSpace space{graph, key.second, {}};
     space.objective = Objective::EarliestArrival;
-    if (auto valid = set_goals(space, probe.target_id); !valid) return std::unexpected(valid.error());
-    if (!space.goals.contains(key.first)) return std::unexpected(PlanningError::DestinationForbidden);
+    if (auto valid = set_goals(space, probe.target_id, probe.arrival_node_id); !valid)
+        return std::unexpected(valid.error());
     const auto cached = bounds_.find(key);
     if (cached != bounds_.end()) return &cached->second;
 
-    space.goals = {key.first};
     SearchBudget budget({}, input.expired);
     ++batch.reverse_searches;
     auto distances = reverse_dijkstra(space, budget);
@@ -152,10 +147,10 @@ ApproachSearch::evaluate(const ProbeInput& input, ProbeMode mode, const RoutePro
     }
 
     if (input.expired && input.expired()) return std::unexpected(PlanningError::SearchLimitReached);
-    const MovementRequest move{probe.request_id, probe.robot_id, probe.target_id, window_};
+    const MovementRequest move{probe.request_id, probe.robot_id, probe.target_id, window_,
+                               MissionPriority::Normal, probe.arrival_node_id};
     TimedOptions options{Objective::EarliestArrival};
     options.bounds = *distances;
-    options.arrival_node = probe.arrival_node_id;
     options.expired = input.expired;
     ++batch.timed_searches;
     const auto route = evaluate_timed(request, move, input.robot, input.profile, input.table, input.estimates, options);

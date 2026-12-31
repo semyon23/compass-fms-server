@@ -56,7 +56,8 @@ struct SearchSpace {
 
 std::expected<SearchSpace, PlanningError> robot_space(const TransportNetwork& graph,
     const RobotState& robot, const GeometryProfile* profile, double position_tolerance_m);
-std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal);
+std::expected<void, PlanningError> set_goals(SearchSpace& space, const std::string& goal,
+                                             const std::optional<std::string>& arrival_node = {});
 std::expected<EdgeIds, PlanningError> forced_exit(const TransportNetwork& graph, const RobotState& robot);
 double entry_heading(const TransportNetwork& graph, const Edge& edge);
 

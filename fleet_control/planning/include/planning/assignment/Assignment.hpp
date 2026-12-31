@@ -81,6 +81,7 @@ struct Binding {
     traffic_planning_core::SnapshotId source;
     mission_planning_core::MissionRequest mission;
     mission_planning_core::Assignment assignment;
+    snapshots::Milliseconds approach_window{};
 };
 
 struct Applied {

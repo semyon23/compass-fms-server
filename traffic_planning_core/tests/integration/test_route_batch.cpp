@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 
@@ -76,6 +77,42 @@ TEST_CASE("An assignment optimizes arrival and leaves the single probe's map cos
     CHECK(timed.results.at(0).outcome.value().time == 6s);
     CHECK(timed.results.at(0).outcome->distance_m == 6.);
     CHECK(timed.reverse_searches == 0);
+}
+
+TEST_CASE("Static search, SIPP and PBS keep the selected station entrance", "[assignment]") {
+    auto map = timed_path();
+    map.stations.push_back({"dock", StationKind::Loading, {10, 1}, {"C", "D"}});
+    auto fleet = parked(map);
+    const PlanningRequest input{fleet.environment, fleet.snapshot, fleet.state, {}, GroupSearchOptions{256}};
+    MovementRequest move{"M", "R1", "dock"};
+    CHECK(fleet.planner.evaluate_route(input, move).value().nodes.back() == "C");
+    move.arrival_node_id = "D";
+    CHECK(fleet.planner.evaluate_route(input, move).value().nodes.back() == "D");
+    move.timing = RoutingWindow{60s, StopContext{}};
+    CHECK(fleet.planner.evaluate_route(input, move).value().nodes.back() == "D");
+    fleet.snapshot.movements = {move};
+    const auto plan = fleet.planner.plan(input).value();
+    REQUIRE(plan.proposals.size() == 1);
+    const auto& route = plan.proposals.front().routes.at("R1").route;
+    CHECK(route.nodes.back() == "D");
+    REQUIRE(route.schedule);
+    CHECK(uses(route.schedule->reservations.back().space, StationUse{"dock"}));
+    CHECK(plan.plans.empty());
+
+    fleet.add_idle("R2", "D", {12, 0});
+    const auto blocked = fleet.planner.plan(input).value();
+    REQUIRE(blocked.proposals.size() == 1);
+    CHECK_FALSE(blocked.proposals.front().routes.contains("R1"));
+}
+
+TEST_CASE("A forbidden entrance cannot fall back to another entrance", "[assignment]") {
+    const auto fleet = parked();
+    const PlanningRequest input{fleet.environment, fleet.snapshot, fleet.state};
+    MovementRequest move{"M", "R1", "D"};
+    move.arrival_node_id = "C";
+    CHECK(fleet.planner.evaluate_route(input, move) == std::unexpected(PlanningError::DestinationForbidden));
+    move.timing = RoutingWindow{60s, StopContext{}};
+    CHECK(fleet.planner.evaluate_route(input, move) == std::unexpected(PlanningError::DestinationForbidden));
 }
 
 TEST_CASE("The selected approach cannot silently change to a nearer station entrance", "[assignment]") {

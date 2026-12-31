@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -198,7 +199,12 @@ TEST_CASE("Mission binding follows the traffic review and triggers one new traff
     REQUIRE(assigned->has_value());
     REQUIRE(assigned->value().bindings.size() == 1);
     CHECK(order == std::vector<std::string>{"traffic", "assignment", "traffic"});
-    CHECK(replies.back().has_value());
+    REQUIRE(replies.back().has_value());
+    std::shared_ptr<const movement::Review> report;
+    REQUIRE(runtime.post("floor", Update{[&](MapPlanningContext& map) { report = map.movement_review(); }}));
+    REQUIRE(control.until([&] { return static_cast<bool>(report); }));
+    REQUIRE(report->groups.size() == 1);
+    CHECK(report->groups.front().routes.at("R6").request_id == "M");
     CHECK(control.errors.empty());
 }
 
