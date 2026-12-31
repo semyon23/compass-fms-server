@@ -52,6 +52,9 @@ struct PlanningSnapshots {
     traffic_planning_core::PlanningSnapshot traffic;
 };
 
+[[nodiscard]] bool confirms_boundary(const traffic_planning_core::PlanningEnvironment& environment,
+                                      const LiveState& state, const ConfirmedMove& move);
+
 [[nodiscard]] mission_planning_core::RobotSnapshot assignment_robot(const RobotFrame& frame, bool fresh);
 
 // Сборка выполняется в потоке владельца карты. Оба результата владеют всеми входными данными.

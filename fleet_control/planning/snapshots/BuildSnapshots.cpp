@@ -24,10 +24,9 @@ bool moving(const MotionFacts& facts) {
     return facts.driving || facts.speed_mps.value_or(0.) > 0. || facts.angular_speed.value_or(0.) != 0.;
 }
 
-std::optional<Issue> check_move(const traffic::PlanningEnvironment& environment, const RobotFrame& frame) {
-    const auto& move = *frame.move;
+std::optional<Issue> check_move(const traffic::PlanningEnvironment& environment, const LiveState& state,
+                                const ConfirmedMove& move) {
     const auto& route = move.issued;
-    const auto& state = frame.observation.state;
     const auto& facts = state.facts;
     if (route.id.environment != environment.id || route.id.robot_id != state.robot.motion.robot_id ||
         move.mission_id.empty() || move.mission_id != facts.mission_id || route.id.step_id.empty() ||
@@ -70,7 +69,7 @@ traffic::MotionStatus motion_status(const MotionFacts& facts, bool on_edge) {
 std::expected<traffic::ExecutionState, Problem>
 execution(const traffic::PlanningEnvironment& environment, const SnapshotContext& context,
           const RobotFrame& frame, traffic::RobotState& robot) {
-    if (const auto issue = check_move(environment, frame))
+    if (const auto issue = check_move(environment, frame.observation.state, *frame.move))
         return std::unexpected(Problem{*issue, robot.robot_id});
     const auto& seen = frame.observation;
     const auto& facts = seen.state.facts;
@@ -103,6 +102,16 @@ execution(const traffic::PlanningEnvironment& environment, const SnapshotContext
 }
 
 } // namespace
+
+bool confirms_boundary(const traffic::PlanningEnvironment& environment, const LiveState& state,
+                       const ConfirmedMove& move) {
+    if (check_move(environment, state, move)) return false;
+    const auto& nodes = environment.network().nodes;
+    const auto node = nodes.find(move.confirmed_node);
+    if (node == nodes.end()) return false;
+    return on_node(state.facts, node->second.point.position, move.issued.position_tolerance_m) ||
+           (!move.waiting_for_release && state.facts.next_edge.has_value());
+}
 
 mission::RobotSnapshot assignment_robot(const RobotFrame& frame, bool fresh) {
     const auto& state = frame.observation.state;

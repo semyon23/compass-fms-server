@@ -68,6 +68,7 @@ TEST_CASE("A lossless departure chain needs only one joint departure check", "[p
     CHECK(checks.sizes == std::vector<std::size_t>{5});
     CHECK(group.branches == 5);
     CHECK_FALSE(group.limited);
+    CHECK_FALSE(group.branch_limit_reached);
     CHECK(group.routes.size() == 5);
     CHECK(group.cost == GroupCost{});
     CHECK(group.alternatives.empty());
@@ -117,6 +118,7 @@ TEST_CASE("Stopping at the branch limit still checks the partial chain", "[pbs][
     const auto group = checks.run(fleet, 4, 3);
     CHECK(checks.sizes == std::vector<std::size_t>{2, 3, 4});
     CHECK(group.limited);
+    CHECK(group.branch_limit_reached);
     CHECK(group.branches == 4);
     CHECK(group.routes.size() == 3);
     CHECK(group.routes.contains("R3"));
@@ -289,6 +291,7 @@ TEST_CASE("Search budgets distinguish a partial branch from a checked incumbent"
         const auto group = proposal(fleet, n);
         CHECK(group.branches == n);
         CHECK(group.limited == (n < 3));
+        CHECK(group.branch_limit_reached == (n < 3));
         if (n < 2) {
             CHECK(group.failure == PlanningError::SearchLimitReached);
             CHECK(group.routes.empty());
@@ -305,6 +308,7 @@ TEST_CASE("A low-level search limit never masquerades as an impossible route", "
     const auto fleet = pbs_crossing();
     const auto group = coordinate(fleet, 40, 0ms, 0).value().proposals.at(0);
     CHECK(group.limited);
+    CHECK_FALSE(group.branch_limit_reached);
     CHECK(group.failure == PlanningError::SearchLimitReached);
     CHECK(group.routes.empty());
 }

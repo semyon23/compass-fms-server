@@ -154,6 +154,13 @@ struct GroupProposal {
     std::vector<ClearPath> clearances{};
     std::vector<PriorityTransfer> transfers{};
     std::vector<ScheduleAlternative> alternatives{}; // Другие рассмотренные расписания без прав на движение.
+    bool branch_limit_reached{}; // PBS остановлен при наличии ещё не проверенной ветви.
+
+    void mark_branch_limit() {
+        limited = true;
+        branch_limit_reached = true;
+    }
+
     bool operator==(const GroupProposal&) const = default;
 };
 

@@ -2,6 +2,7 @@
 
 #include "compass_config/FmsConfig.hpp"
 #include "planning/MapPlanningContext.hpp"
+#include "planning/metrics/PlanningMetrics.hpp"
 
 #include <boost/asio/io_context.hpp>
 
@@ -71,6 +72,8 @@ struct Calculations {
         [](Calculation work, const Search& search) { return work->assess(search); };
     std::function<assignment::Review(assignment::Work)> assign =
         [](assignment::Work work) { return PlanningCoordinator{}.assign(std::move(work)); };
+    // Вызывается в Control и в пуле. Часы снимка остаются только у владельца карты.
+    metrics::Clock worker_clock = metrics::Steady::now;
 };
 
 [[nodiscard]] std::size_t worker_count(std::optional<std::uint32_t> planning_threads, unsigned hardware_threads);
@@ -90,6 +93,8 @@ public:
     // На автоматической карте запросы расчёта формирует только владелец.
     [[nodiscard]] bool post_state(snapshots::LiveState state, StateReceived received);
     [[nodiscard]] bool post(std::string_view map_id, Request request);
+
+    [[nodiscard]] std::optional<metrics::PlanningMetrics> measurements(std::string_view map_id) const;
 
     // Закрывает вход и отбрасывает невыполненные запросы и поздние ответы.
     // Деструктор дожидается уже начатых вычислений. io_context должен жить дольше.

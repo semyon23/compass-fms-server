@@ -59,8 +59,8 @@ struct Control {
     }
 
     template<class Predicate>
-    bool until(Predicate ready) {
-        const auto limit = std::chrono::steady_clock::now() + 5s;
+    bool until(Predicate ready, std::chrono::seconds timeout = 5s) {
+        const auto limit = std::chrono::steady_clock::now() + timeout;
         while (!ready()) {
             if (std::chrono::steady_clock::now() >= limit || !io.run_one_until(limit)) return ready();
         }

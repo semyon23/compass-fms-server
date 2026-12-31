@@ -28,12 +28,13 @@ namespace fleet_control::planning::runtime {
 namespace {
 
 namespace asio = boost::asio;
-using Message = std::variant<Request, Outcome, Signal>;
+using Message = std::variant<Request, WorkerReply, Signal>;
 using Inbox = asio::experimental::concurrent_channel<void(boost::system::error_code, Message)>;
 
 struct Channel {
     std::shared_ptr<Inbox> inbox;
     std::unique_ptr<ScheduledMap> automatic;
+    metrics::Workload workload{};
 
     void close() {
         if (automatic) automatic->stop();
@@ -62,9 +63,14 @@ Outcome compute(const MapJob::Compute& calculate) {
     }
 }
 
-void submit(asio::thread_pool& pool, const std::shared_ptr<Inbox>& inbox, MapJob::Compute calculate) {
-    asio::post(pool, [inbox, calculate = std::move(calculate)] {
-        auto result = compute(calculate);
+void submit(asio::thread_pool& pool, const std::shared_ptr<Inbox>& inbox, MapJob::Compute calculate,
+            metrics::Clock clock) {
+    const auto queued = metrics::read(clock);
+    asio::post(pool, [inbox, calculate = std::move(calculate), clock = std::move(clock), queued] {
+        const auto started = metrics::read(clock);
+        auto outcome = compute(calculate);
+        const auto finished = metrics::read(clock);
+        WorkerReply result{std::move(outcome), metrics::elapsed(queued, started), metrics::elapsed(started, finished)};
         // Закрытый канал означает, что Control остановлен.
         inbox->try_send(boost::system::error_code{}, Message{std::move(result)});
     });
@@ -102,14 +108,14 @@ struct PlanningRuntime::Impl {
 
     void handle(MapPlanningContext& map, Channel& channel, MapJob::Finish& pending, Message&& message) {
         auto& automatic = channel.automatic;
-        if (auto* result = std::get_if<Outcome>(&message)) {
+        if (auto* reply = std::get_if<WorkerReply>(&message)) {
             try {
                 if (automatic) automatic->check(map, now().elapsed);
             } catch (...) {
                 // Возвращаем ошибку через то же завершение, чтобы освободить снимок.
-                *result = std::current_exception();
+                reply->result = std::current_exception();
             }
-            std::exchange(pending, {})(map, now, std::move(*result));
+            std::exchange(pending, {})(map, now, std::move(*reply));
             return;
         }
         if (auto* signal = std::get_if<Signal>(&message)) {
@@ -119,7 +125,7 @@ struct PlanningRuntime::Impl {
             }
             automatic->check(map, now().elapsed);
             if (auto request = automatic->next(map))
-                start(map, channel.inbox, pending, std::move(*request));
+                start(map, channel, pending, std::move(*request));
             return;
         }
         auto request = std::get<Request>(std::move(message));
@@ -127,20 +133,20 @@ struct PlanningRuntime::Impl {
             automatic->update(map, std::get<Update>(std::move(request)));
             return;
         }
-        start(map, channel.inbox, pending, std::move(request));
+        start(map, channel, pending, std::move(request));
     }
 
-    void start(MapPlanningContext& map, const std::shared_ptr<Inbox>& inbox,
+    void start(MapPlanningContext& map, Channel& channel,
                MapJob::Finish& pending, Request request) {
         if (pending && !map.running())
             throw std::logic_error("Only the map loop can finish an active calculation");
-        auto job = prepare_job(map, std::move(request), now, calculations);
+        auto job = prepare_job(map, std::move(request), now, calculations, channel.workload);
         if (!job) return;
         pending = std::move(job->finish);
         try {
-            submit(pool, inbox, std::move(job->calculate));
+            submit(pool, channel.inbox, std::move(job->calculate), calculations.worker_clock);
         } catch (...) {
-            std::exchange(pending, {})(map, now, std::current_exception());
+            std::exchange(pending, {})(map, now, WorkerReply{std::current_exception()});
         }
     }
 
@@ -209,6 +215,12 @@ bool PlanningRuntime::post(std::string_view map_id, Request request) {
     const auto& channel = found->second;
     if (channel.automatic && !std::holds_alternative<Update>(request)) return false;
     return channel.inbox->try_send(boost::system::error_code{}, Message{std::move(request)});
+}
+
+std::optional<metrics::PlanningMetrics> PlanningRuntime::measurements(std::string_view map_id) const {
+    const auto found = impl_->channels.find(map_id);
+    if (found == impl_->channels.end()) return {};
+    return metrics::PlanningMetrics{impl_->registry.find(map_id)->observation_metrics(), found->second.workload};
 }
 
 void PlanningRuntime::stop() {

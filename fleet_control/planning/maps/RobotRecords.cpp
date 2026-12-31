@@ -72,6 +72,16 @@ bool MapPlanningContext::Robot::awaiting_load_state(const traffic::PlanningState
     return moving != state.observations.end() && moving->second.sequence == seen.sequence;
 }
 
+void MapPlanningContext::Robot::observe_wait(const traffic::PlanningEnvironment& environment,
+                                             metrics::WaitMetrics& totals,
+                                             const snapshots::ConfirmedMove& confirmed) {
+    if (!verified || expired || (!confirmed.waiting_for_release && !wait.active())) return;
+    const auto& seen = *history.latest();
+    // Данные о ходе заказа и State могут поступить в разном порядке.
+    if (!snapshots::confirms_boundary(environment, seen.state, confirmed)) return;
+    wait.confirm(totals, confirmed.issued.base_end, confirmed.waiting_for_release);
+}
+
 const snapshots::Observation* MapPlanningContext::observation(const std::string& id) const {
     const auto it = robots_.find(id);
     if (it == robots_.end() || !it->second.verified) return nullptr;
@@ -87,6 +97,13 @@ MapResult<MapPlanningContext::Robot*> MapPlanningContext::verified_robot(const s
 
 MapResult<snapshots::Change> MapPlanningContext::observe(snapshots::LiveState state, snapshots::ClockSample now,
                                                          snapshots::Milliseconds timeout) {
+    auto result = accept_state(std::move(state), now, timeout);
+    observations_.received(result ? std::optional{*result} : std::nullopt, now.elapsed);
+    return result;
+}
+
+MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveState state, snapshots::ClockSample now,
+                                                              snapshots::Milliseconds timeout) {
     const auto id = state.robot.motion.robot_id;
     if (state.facts.map_id != environment_->id.map_id)
         return std::unexpected(PlanningFailure{MapFailure::WrongMap, id});
@@ -98,6 +115,7 @@ MapResult<snapshots::Change> MapPlanningContext::observe(snapshots::LiveState st
     auto& robot = it->second;
     auto change = robot.history.accept(std::move(state), now, timeout);
     if (!change) {
+        robot.wait.interrupt(observations_.waits());
         robot.verified = false;
         inputs_changed();
         return std::unexpected(PlanningFailure{change.error().issue, id});
@@ -110,6 +128,8 @@ MapResult<snapshots::Change> MapPlanningContext::observe(snapshots::LiveState st
     }
     robot.verified = true;
     robot.expired = false;
+    robot.wait.observe(observations_.waits(), *robot.history.latest(), now.elapsed, timeout);
+    if (robot.move) robot.observe_wait(*environment_, observations_.waits(), *robot.move);
     return *change;
 }
 
@@ -147,6 +167,7 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
                        extension->end_visit > route.edges.size())) ||
         (robot.move && !continues(*robot.move, move)))
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution, id});
+    robot.observe_wait(*environment_, observations_.waits(), move);
     if (robot.move && *robot.move == move) return {};
     if (!robot.move) {
         robot.move_sequence = robot.history.latest()->sequence;
@@ -175,6 +196,7 @@ MapResult<> MapPlanningContext::confirm_stop(const traffic::ExecutionId& executi
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
     // Право остаётся в PlanningState, пока ядро не подтвердит стоянку по новому снимку.
     ++robot.revision;
+    robot.wait.interrupt(observations_.waits());
     robot.retired = execution;
     // Закрытый шаг нельзя запустить снова по тому же назначению после снятия защиты.
     robot.binding_stopped = robot.binding.has_value();

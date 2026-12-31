@@ -1,6 +1,7 @@
 #pragma once
 
 #include "planning/PlanningCoordinator.hpp"
+#include "planning/metrics/PlanningMetrics.hpp"
 #include "planning/movement/Review.hpp"
 #include "planning/snapshots/BuildSnapshots.hpp"
 
@@ -36,17 +37,23 @@ class MapReview {
     friend class MapPlanningContext;
     using Outcome = MapResult<std::shared_ptr<const traffic_planning_core::PlanningState>>;
 
-    MapReview(const MapCalculation& work, Outcome result, snapshots::Milliseconds deadline = {},
+    MapReview(const MapCalculation& work, Outcome result, metrics::TrafficReview measured,
+              snapshots::Milliseconds deadline = {},
               std::optional<snapshots::Milliseconds> motion_deadline = {},
               std::shared_ptr<const movement::Review> proposals = {});
 
     std::shared_ptr<const traffic_planning_core::PlanningEnvironment> environment;
     traffic_planning_core::SnapshotId source;
     Outcome outcome;
+    metrics::TrafficReview measured_;
     snapshots::Milliseconds review_at;
     std::optional<snapshots::Milliseconds> motion_at;
     std::shared_ptr<const movement::Review> movements;
     std::shared_ptr<const traffic_planning_core::DecisionValidation> validation;
+
+public:
+    [[nodiscard]] const metrics::TrafficReview& measurements() const & { return measured_; }
+    const metrics::TrafficReview& measurements() const && = delete;
 };
 
 // Рабочему потоку нужны только неизменяемые данные одного прохода.
@@ -65,7 +72,8 @@ struct MapCalculation {
 
     [[nodiscard]] const traffic_planning_core::SnapshotId& id() const { return inputs.traffic.id; }
     [[nodiscard]] bool lost_freshness(snapshots::Milliseconds now) const;
-    [[nodiscard]] MapReview assess(const traffic_planning_core::GroupSearchOptions& search) const;
+    [[nodiscard]] MapReview assess(const traffic_planning_core::GroupSearchOptions& search,
+                                   const metrics::Clock& measure = metrics::Steady::now) const;
 
 private:
     friend class MapPlanningContext;
@@ -99,6 +107,7 @@ public:
     }
     [[nodiscard]] auto review_at() const { return review_at_; }
     [[nodiscard]] std::uint64_t input_revision() const { return input_revision_; }
+    [[nodiscard]] metrics::Observations observation_metrics() const { return observations_.totals(); }
     [[nodiscard]] bool has_paused_assignment() const { return static_cast<bool>(paused_); }
     [[nodiscard]] bool current(const traffic_planning_core::SnapshotId& source) const;
 
@@ -165,6 +174,9 @@ private:
         bool binding_stopped{};
         bool verified{};
         bool expired{};
+        metrics::BaseWait wait{};
+        void observe_wait(const traffic_planning_core::PlanningEnvironment& environment, metrics::WaitMetrics& totals,
+                          const snapshots::ConfirmedMove& confirmed);
 
         [[nodiscard]] snapshots::RobotFrame frame() const;
         [[nodiscard]] std::optional<movement::Hold> movement_hold(const MapCalculation& work,
@@ -178,6 +190,7 @@ private:
     std::optional<traffic_planning_core::BaseHorizon> horizon_;
     std::shared_ptr<const traffic_planning_core::PlanningState> state_;
     std::map<std::string, Robot> robots_;
+    metrics::ObservationTracker observations_;
     snapshots::MissionQueue queue_;
     std::uint64_t sequence_{};
     std::optional<snapshots::Milliseconds> review_at_;
@@ -214,6 +227,8 @@ private:
     enum class Purpose { Traffic, Assignment, Replacement, Validation };
     [[nodiscard]] MapResult<Calculation> start(Purpose purpose, snapshots::SnapshotContext settings);
     void prepare_movements(MapCalculation& work, const snapshots::SnapshotContext& settings) const;
+    [[nodiscard]] MapResult<snapshots::Change> accept_state(snapshots::LiveState state, snapshots::ClockSample now,
+                                                            snapshots::Milliseconds timeout);
     [[nodiscard]] MapResult<Robot*> verified_robot(const std::string& id);
 };
 

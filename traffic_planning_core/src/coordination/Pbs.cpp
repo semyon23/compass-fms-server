@@ -62,6 +62,7 @@ public:
             if (start.error) {
                 group_.failure = start.error;
                 group_.limited = *start.error == PlanningError::SearchLimitReached;
+                if (options_.max_branches == 0) group_.mark_branch_limit();
                 return {};
             }
             group_.limited |= start.limited;
@@ -164,7 +165,7 @@ private:
     std::optional<std::string> explore(std::deque<Task>& queue) {
         while (!queue.empty()) {
             if (group_.branches >= options_.max_branches) {
-                group_.limited = true;
+                group_.mark_branch_limit();
                 break;
             }
             ++group_.branches;

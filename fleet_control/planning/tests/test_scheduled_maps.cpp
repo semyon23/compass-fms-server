@@ -270,6 +270,15 @@ TEST_CASE("The worker rechecks one interrupted movement batch before the next co
     CHECK(replies.back().has_value());
     CHECK(checks.load() == 1);
     CHECK(searches.load() == 2);
+    const auto stats = runtime.measurements("floor").value();
+    CHECK(stats.workload.validation.submitted == 1);
+    CHECK(stats.workload.validation.succeeded == (fail ? 0 : 1));
+    CHECK(stats.workload.validation.failed == (fail ? 1 : 0));
+    CHECK(stats.workload.deferred == (fail ? 0 : 1));
+    CHECK(stats.workload.traffic.outdated == 1);
+    CHECK(stats.workload.outdated_proposals == 1);
+    CHECK(stats.workload.proposals.starts == 0);
+    CHECK(stats.observations.states.pending == 0);
 }
 
 TEST_CASE("A failed worker does not spin and a change received while it ran is retained") {

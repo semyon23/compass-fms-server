@@ -350,7 +350,7 @@ void reconsider_exits(const PlanningRequest& request, PlanningResult& result,
         auto& group = result.proposals[i];
         if (!std::ranges::any_of(group.members, [&](const auto& id) { return exits.contains(id); })) continue;
         if (group.branches >= request.group_search->max_branches) {
-            group.limited = true;
+            group.mark_branch_limit();
             continue;
         }
         // Одна попытка в остатке бюджета группы. Пробный пакет проходит тот же полный допуск.

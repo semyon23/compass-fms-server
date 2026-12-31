@@ -36,6 +36,7 @@ std::optional<Time> MapPlanningContext::advance_time(Time now, Time state_timeou
             consider(next, expiry);
             continue;
         }
+        robot.wait.interrupt(observations_.waits());
         robot.expired = true;
         inputs_changed();
     }

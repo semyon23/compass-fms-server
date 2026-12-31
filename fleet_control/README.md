@@ -94,6 +94,18 @@ Supply `AutomaticPlanning` to `add` for an event-driven map. Use the same snapsh
 
 The running service still uses its existing dispatch path. Admission in Control, persistent assignment records and command handling remain separate integration steps.
 
+### Measuring the planning cycle
+
+Call [PlanningRuntime::measurements](planning/include/planning/runtime/PlanningRuntime.hpp) on the Control thread. It returns a copy of the [totals](planning/include/planning/metrics/PlanningMetrics.hpp) for one map ID, or an empty optional for an unknown map. Each series stores a count, total, minimum, maximum and last value. Check the count before using a value. Compare runs with the same input load and map settings.
+
+- `observations.states` classifies messages delivered to the map. For each changed State, `state_to_decision` runs from arrival in Control to acceptance of the next current traffic result. A batch contributes one sample per change, including the time spent waiting for older work. Refreshes, duplicates, rejected messages and out-of-order messages have separate counters. An obsolete result leaves changes pending. Map replacement moves pending changes to `superseded`.
+- `workload` separates traffic, decision validation, map replacement and assignment. `pool_wait` runs from submission to worker start. `worker_time` covers the entire job on the worker. For traffic, `core_time` covers the decision or validation call inside that job. Assignment uses the existing selection time including route estimates. These intervals overlap. Use `std::chrono::duration_cast` to display steady-clock durations. A custom `worker_clock` must support concurrent calls. A clock failure skips the affected measurement.
+- `search` includes the work of obsolete traffic reviews. `extension_checks` counts robots with a confirmed execution whose boundary was reconsidered. A group reports `branch_limit_reached` when PBS runs out of branches with work left. A limit in the individual route search has a separate meaning.
+- `proposals` counts new rights proposed by current reviews. `remaining_m` records the distance left on the previous base at each proposed extension, including a changed continuation. `outdated_proposals`, `revalidated` and `deferred` are separate. Dispatch has yet to confirm any command from this path.
+- `observations.waits` starts a stop when a fresh State and confirmed progress agree on a robot waiting at its base boundary. A later observation with a confirmed longer base ends the interval. Expiry, loss of verification, an operation, charging or an interruption breaks the interval. Only completed intervals contribute to `until_extension`. Wait and State latencies use milliseconds.
+
+The [load scenarios](planning/tests/test_planning_load.cpp) use independent routes for 10, 20, 50 and 100 robots. The [timing scenarios](planning/tests/test_planning_metrics.cpp) use controlled clocks. They check accounting and event order. Measure throughput and response times separately with FMS and robot simulators.
+
 The `fleet_control_planning_tests` target covers the coordinator, adapters, observation history, snapshots, assignment, joint movement, selective base review, map isolation and shutdown. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and State evidence in `fleet_dispatch_unit`.
 
 ## Build

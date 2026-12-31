@@ -160,31 +160,36 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     return running_;
 }
 
-MapReview::MapReview(const MapCalculation& work, Outcome result, Milliseconds deadline,
+MapReview::MapReview(const MapCalculation& work, Outcome result, metrics::TrafficReview measured,
+                     Milliseconds deadline,
                      std::optional<Milliseconds> motion_deadline, std::shared_ptr<const movement::Review> proposals)
-    : environment(work.environment), source(work.id()), outcome(std::move(result)), review_at(deadline),
-      motion_at(motion_deadline), movements(std::move(proposals)) {}
+    : environment(work.environment), source(work.id()), outcome(std::move(result)), measured_(measured),
+      review_at(deadline), motion_at(motion_deadline), movements(std::move(proposals)) {}
 
-MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) const {
+MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search, const metrics::Clock& measure) const {
     const PlanningCoordinator coordinator;
+    const auto started = metrics::read(measure);
     if (to_validate) {
         auto validation = coordinator.validate_decision(*to_validate, *this, search);
-        if (!validation) return {*this, std::unexpected(PlanningFailure{validation.error()})};
-        MapReview reply{*this, prior};
+        const metrics::TrafficReview measured{metrics::elapsed(started, metrics::read(measure)), {}, {}};
+        if (!validation) return {*this, std::unexpected(PlanningFailure{validation.error()}), measured};
+        MapReview reply{*this, prior, measured};
         reply.validation = std::make_shared<const traffic::DecisionValidation>(std::move(*validation));
         return reply;
     }
     auto batch = coordinator.plan_decisions(*this, search);
-    if (!batch) return {*this, std::unexpected(PlanningFailure{batch.error()})};
+    const auto elapsed = metrics::elapsed(started, metrics::read(measure));
+    if (!batch) return {*this, std::unexpected(PlanningFailure{batch.error()}), {elapsed, {}, {}}};
     const auto& result = (*batch)->result();
+    const auto measured = metrics::summarize(result, elapsed);
     if (previous_version) {
         const auto safe = change::verify(*previous_version, result);
-        if (!safe) return {*this, std::unexpected(safe.error())};
+        if (!safe) return {*this, std::unexpected(safe.error()), measured};
     }
     auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, result, observation_feedback(result));
-    if (!next) return {*this, std::unexpected(PlanningFailure{next.error()})};
+    if (!next) return {*this, std::unexpected(PlanningFailure{next.error()}), measured};
     auto movements = std::make_shared<const movement::Review>(std::move(*batch), holds);
-    return {*this, std::make_shared<const traffic::PlanningState>(std::move(*next)), result.review_at,
+    return {*this, std::make_shared<const traffic::PlanningState>(std::move(*next)), measured, result.review_at,
             next_motion_review(result), std::move(movements)};
 }
 
@@ -237,6 +242,9 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
             environment.revision = replacement_->id.revision;
         }
         environment_ = std::move(replacement_);
+        observations_.replaced();
+    } else {
+        observations_.applied(now);
     }
     validated_.reset();
     state_ = next;

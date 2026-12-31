@@ -136,6 +136,10 @@ TEST_CASE("An assignment holds the slot until the owner checks the result agains
     }}));
     control.io.poll();
     CHECK(activated);
+    const auto workload = runtime.measurements("floor")->workload;
+    CHECK(workload.replacement.succeeded == 1);
+    CHECK(workload.assignment.outdated == 1);
+    CHECK(workload.traffic.submitted == 0);
     CHECK(control.errors.empty());
 }
 

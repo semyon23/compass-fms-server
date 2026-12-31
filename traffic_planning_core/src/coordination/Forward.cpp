@@ -96,7 +96,9 @@ std::optional<GroupProposal> forward_alternative(
     solve(trial, starts, routes, *request.group_search, policy, {local, check});
     group.branches = trial.branches;
     group.limited |= trial.limited;
+    group.branch_limit_reached |= trial.branch_limit_reached;
     trial.limited = group.limited;
+    trial.branch_limit_reached = group.branch_limit_reached;
     if (trial.failure || !std::ranges::equal(trial.routes | std::views::keys, group.routes | std::views::keys) ||
         !independent(request, result, trial)) return {};
     return trial;

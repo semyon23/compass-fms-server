@@ -28,6 +28,12 @@ TEST_CASE("A worker exception abandons its snapshot and a later assessment succe
     REQUIRE(control.until([&] { return next.has_value(); }));
     CHECK(next->has_value());
     CHECK(control.errors.size() == 1);
+    const auto jobs = runtime.measurements("floor")->workload.traffic;
+    CHECK(jobs.submitted == 2);
+    CHECK(jobs.failed == 1);
+    CHECK(jobs.succeeded == 1);
+    CHECK(jobs.worker_time.count == 2);
+    CHECK(jobs.core_time.count == 1);
 }
 
 TEST_CASE("A failed selection releases the exact task and preserves the queued mission") {
