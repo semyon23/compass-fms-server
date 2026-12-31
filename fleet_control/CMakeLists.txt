@@ -4,6 +4,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Boost REQUIRED COMPONENTS headers)
 find_package(asio-grpc CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+
+add_subdirectory(planning)
+
 add_executable(fleet_control fc_main.cpp
         services/Services.cpp
         api/HealthApi.cpp
@@ -137,6 +140,7 @@ add_executable(fleet_control fc_main.cpp
 )
 target_include_directories(fleet_control PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fleet_control PRIVATE
+        fleet_control_planning
         http_server
         api_json
         compass_config::compass_config

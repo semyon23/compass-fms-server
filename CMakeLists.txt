@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.21)
 
 # Тесты на C++ (Catch2). Выключить для сборки на стенд: -DFMS_BUILD_TESTS=OFF.
 # Должно стоять до project(): vcpkg читает список features в момент project()
@@ -13,7 +13,9 @@ project(FleetManagerSystem CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-cmake_policy(SET CMP0167 OLD)
+if(POLICY CMP0167)
+    cmake_policy(SET CMP0167 OLD)
+endif()
 
 
 find_package(Boost REQUIRED COMPONENTS headers)
@@ -26,10 +28,15 @@ if(FMS_BUILD_TESTS)
     enable_testing()
 endif()
 
-#add_subdirectory(shared/mqtt_client)
+include(CMakeDependentOption)
+cmake_dependent_option(MISSION_PLANNING_CORE_BUILD_TESTS "Build mission planner tests" ON "FMS_BUILD_TESTS" OFF)
+cmake_dependent_option(TRAFFIC_PLANNING_CORE_BUILD_TESTS "Build traffic planner tests" ON "FMS_BUILD_TESTS" OFF)
+
 add_subdirectory(vda5050)
 add_subdirectory(proto)
 add_subdirectory(shared)
+add_subdirectory(mission_planning_core)
+add_subdirectory(traffic_planning_core)
 add_subdirectory(fleet_control)
 add_subdirectory(fleet_dispatch)
 add_subdirectory(fleet_database)

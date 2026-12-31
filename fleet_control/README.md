@@ -6,6 +6,15 @@
 
 Assigns missions to available robots and reserves the nodes and lanes they need. A robot waits when another robot holds the next section of its route. Operators use this service to create or cancel missions and see how far each robot is allowed to travel.
 
+## Planning boundary
+
+The [planning coordinator](planning/include/planning/PlanningCoordinator.hpp) links Control to the public APIs of both planning libraries. Its inputs are immutable snapshots. The running service still uses `MissionAssigner` and `MissionRunner` for live decisions. The coordinator has no connection to Dispatch.
+
+- `prepare_candidates` checks that the mission and traffic snapshots share a map, map version and sequence. The result retains the traffic environment revision for later route estimates.
+- `assess_traffic` asks the traffic planner for a schedule without requesting permission to move. Existing reservations remain protected. The caller owns the planning state.
+
+The `fleet_control_planning_tests` target exercises both calls. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers and Catch2 3 for tests.
+
 ## Build
 
 Run the commands from the repository root. For the first build, set `VCPKG_ROOT` to your vcpkg installation and configure the build directory:

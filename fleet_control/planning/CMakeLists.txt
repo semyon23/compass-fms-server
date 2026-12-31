@@ -1,0 +1,29 @@
+cmake_minimum_required(VERSION 3.21)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(fleet_control_planning LANGUAGES CXX)
+    option(FMS_BUILD_TESTS "Build Control planning tests" ON)
+    if(FMS_BUILD_TESTS)
+        enable_testing()
+    endif()
+    add_subdirectory(../../mission_planning_core mission_planning_core)
+    add_subdirectory(../../traffic_planning_core traffic_planning_core)
+endif()
+
+add_library(fleet_control_planning STATIC PlanningCoordinator.cpp)
+target_compile_features(fleet_control_planning PUBLIC cxx_std_23)
+set_target_properties(fleet_control_planning PROPERTIES CXX_EXTENSIONS OFF)
+target_include_directories(fleet_control_planning PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(fleet_control_planning PUBLIC
+    mission_planning_core::mission_planning_core
+    traffic_planning_core::traffic_planning_core
+)
+
+if(FMS_BUILD_TESTS)
+    find_package(Catch2 3 CONFIG REQUIRED)
+    include(Catch)
+    add_executable(fleet_control_planning_tests tests/test_planning_coordinator.cpp)
+    set_target_properties(fleet_control_planning_tests PROPERTIES CXX_EXTENSIONS OFF)
+    target_link_libraries(fleet_control_planning_tests PRIVATE fleet_control_planning Catch2::Catch2WithMain)
+    catch_discover_tests(fleet_control_planning_tests TEST_PREFIX "control.planning.")
+endif()
