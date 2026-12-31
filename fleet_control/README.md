@@ -139,6 +139,14 @@ The [load scenarios](planning/tests/test_planning_load.cpp) use independent rout
 
 The `fleet_control_planning_tests` target covers the coordinator, adapters, observation history, snapshots, assignment, joint movement, selective base review, map isolation and shutdown. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and State evidence in `fleet_dispatch_unit`.
 
+### Planning scenarios with simulated Dispatch
+
+The [mission scenarios](scenarios/test_mission_cycle.cpp) run the automatic Control map loop with both planning libraries and the same protobuf adapter as the service. They submit a mission to the queue and observe the actual assignment, reservations and outgoing commands. The [Dispatch double](scenarios/DispatchDouble.cpp) accepts the wire requests. The [scenario driver](scenarios/PlanningScenario.cpp) keeps the command journal in memory and controls delivery order and timestamps. These tests run without a broker, database or gRPC server. The cancellation input stands in for the external service handler.
+
+The route has two 4 m edges, a 3 m base target and a 2 m extension threshold. The first grant reaches B. If the robot confirms the order at A, the next guaranteed State can be at B, so Control can already request the extension to C. Another scenario delivers the first confirmation at B. The timing checks use a simulated clock. Measure system performance on the stand.
+
+Configure the root project with `FMS_BUILD_TESTS=ON`. After the full build, select these scenarios with `ctest --test-dir cmake-build-debug -L '^planning_e2e$' --output-on-failure --no-tests=error`. The target is `fleet_control_planning_scenarios`.
+
 ## Build
 
 Run the commands from the repository root. For the first build, set `VCPKG_ROOT` to your vcpkg installation and configure the build directory:

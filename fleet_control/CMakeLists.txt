@@ -7,12 +7,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_subdirectory(planning)
 
-add_executable(fleet_control fc_main.cpp
-        services/Services.cpp
-        api/HealthApi.cpp
-        api/RobotApi.cpp
-        fleet/FleetSync.cpp
-        fleet/FetchProfile.cpp
+add_library(fleet_control_dispatch_adapter STATIC
         fleet/PlanningInputs.cpp
         fleet/PlanningObservations.cpp
         fleet/DispatchCommands.cpp
@@ -20,6 +15,19 @@ add_executable(fleet_control fc_main.cpp
         fleet/CommandJournal.cpp
         fleet/ExecutionRecovery.cpp
         fleet/DispatchRoute.cpp
+)
+target_include_directories(fleet_control_dispatch_adapter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fleet_control_dispatch_adapter
+        PUBLIC fleet_control_planning fleet_control_robot_adapter proto_lib
+        PRIVATE nlohmann_json::nlohmann_json vda5050
+)
+
+add_executable(fleet_control fc_main.cpp
+        services/Services.cpp
+        api/HealthApi.cpp
+        api/RobotApi.cpp
+        fleet/FleetSync.cpp
+        fleet/FetchProfile.cpp
         fleet/Availability.cpp
         fleet/AvailabilityTracker.cpp
         api/ApiCommon.cpp
@@ -150,7 +158,7 @@ target_include_directories(fleet_control PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fleet_control PRIVATE
         fleet_control_planning_runtime
         fleet_control_map_adapter
-        fleet_control_robot_adapter
+        fleet_control_dispatch_adapter
         http_server
         api_json
         compass_config::compass_config
@@ -167,13 +175,6 @@ if(FMS_BUILD_TESTS)
     include(Catch)
 
     add_executable(fleet_control_unit
-            fleet/PlanningInputs.cpp
-            fleet/PlanningObservations.cpp
-            fleet/DispatchCommands.cpp
-            fleet/DispatchReplies.cpp
-            fleet/CommandJournal.cpp
-            fleet/ExecutionRecovery.cpp
-            fleet/DispatchRoute.cpp
             unit_tests/test_planning_inputs.cpp
             unit_tests/test_planning_observations.cpp
             unit_tests/test_dispatch_commands.cpp
@@ -327,14 +328,27 @@ if(FMS_BUILD_TESTS)
     target_include_directories(fleet_control_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(fleet_control_unit PRIVATE
             Catch2::Catch2WithMain
-            fleet_control_planning
-            fleet_control_robot_adapter
+            fleet_control_dispatch_adapter
             vda5050
             Boost::headers
             nlohmann_json::nlohmann_json
             proto_lib
     )
     catch_discover_tests(fleet_control_unit)
+
+    add_executable(fleet_control_planning_scenarios
+            scenarios/DispatchDouble.cpp
+            scenarios/PlanningScenario.cpp
+            scenarios/test_mission_cycle.cpp
+    )
+    target_link_libraries(fleet_control_planning_scenarios PRIVATE
+            Catch2::Catch2WithMain
+            fleet_control_planning_runtime
+            fleet_control_dispatch_adapter
+            vda5050
+            nlohmann_json::nlohmann_json
+    )
+    catch_discover_tests(fleet_control_planning_scenarios PROPERTIES LABELS planning_e2e)
 
     # Бенчмарк: не тест, в ctest не регистрируется, свой main. Запускать в Release
     add_executable(fleet_control_bench
