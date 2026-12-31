@@ -1,0 +1,59 @@
+#pragma once
+
+#include "planning/snapshots/ObservationHistory.hpp"
+
+#include <span>
+#include <vector>
+
+namespace fleet_control::planning::snapshots {
+
+struct ConfirmedMove {
+    traffic_planning_core::ExecutionState issued;
+    std::string mission_id;
+    std::uint32_t order_update{}; // VDA orderUpdateId может отличаться от ревизии маршрута Control.
+    std::size_t confirmed_visit{};
+    std::string confirmed_node;
+    bool waiting_for_release{};
+};
+
+struct AssignmentAccess {
+    mission_planning_core::Availability availability{mission_planning_core::Availability::Unknown};
+    std::string reason;
+    std::vector<mission_planning_core::MissionType> allowed;
+};
+
+struct RobotFrame {
+    const Observation& observation;
+    AssignmentAccess access;
+    std::optional<ConfirmedMove> move{};
+    std::optional<std::string> station_id{};
+    // Прежний и ожидаемый габариты остаются до подтверждения операции.
+    std::vector<traffic_planning_core::LoadFootprint> pending_loads{};
+    std::optional<double> pending_speed_limit_mps{};
+};
+
+struct SnapshotContext {
+    std::string dispatch_instance;
+    std::uint64_t sequence{};
+    ClockSample clock;
+    Milliseconds state_timeout{};
+    double idle_tolerance_m{};
+    double minimum_robot_gap_m{};
+};
+
+struct MissionQueue {
+    std::vector<mission_planning_core::MissionRequest> missions;
+    std::vector<mission_planning_core::PairConstraint> constraints;
+};
+
+struct PlanningSnapshots {
+    mission_planning_core::AssignmentSnapshot assignments;
+    traffic_planning_core::PlanningSnapshot traffic;
+};
+
+// Сборка выполняется в потоке владельца карты. Оба результата владеют всеми входными данными.
+[[nodiscard]] std::expected<PlanningSnapshots, Problem>
+build_snapshots(const traffic_planning_core::PlanningEnvironment& environment, const SnapshotContext& context,
+                std::span<const RobotFrame> robots, MissionQueue queue = {});
+
+} // namespace fleet_control::planning::snapshots

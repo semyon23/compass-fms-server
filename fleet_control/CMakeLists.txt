@@ -14,6 +14,7 @@ add_executable(fleet_control fc_main.cpp
         fleet/FleetSync.cpp
         fleet/FetchProfile.cpp
         fleet/PlanningInputs.cpp
+        fleet/PlanningObservations.cpp
         fleet/Availability.cpp
         fleet/AvailabilityTracker.cpp
         api/ApiCommon.cpp
@@ -162,7 +163,9 @@ if(FMS_BUILD_TESTS)
 
     add_executable(fleet_control_unit
             fleet/PlanningInputs.cpp
+            fleet/PlanningObservations.cpp
             unit_tests/test_planning_inputs.cpp
+            unit_tests/test_planning_observations.cpp
             unit_tests/test_router.cpp
             unit_tests/test_mission.cpp
             unit_tests/test_assignment_choice.cpp
@@ -312,6 +315,7 @@ if(FMS_BUILD_TESTS)
     target_include_directories(fleet_control_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(fleet_control_unit PRIVATE
             Catch2::Catch2WithMain
+            fleet_control_planning
             fleet_control_robot_adapter
             vda5050
             Boost::headers

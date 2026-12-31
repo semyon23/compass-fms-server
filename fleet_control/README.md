@@ -26,7 +26,16 @@ The [robot adapter](planning/include/planning/robot/RobotAdapter.hpp) separates 
 - Measured load dimensions and positions take precedence. For incomplete observations, protect all matching passport configurations and use their lowest speed limit. If the angle is unknown, the protected square covers every rotation about the reported center.
 - With no load observation, an exhaustive set of known configurations can protect the robot during traffic planning. Assignment remains unavailable. An unbounded load returns an error. Keep existing reservations and block dependent grants until the uncertainty is resolved.
 
-The `fleet_control_planning_tests` target covers the coordinator and both adapters. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and the load observations in the Dispatch tests.
+### Planning snapshots
+
+1. [Read the live status](fleet/PlanningObservations.cpp) with the Dispatch instance from the stream and the matching robot profile. The State carries the passport timestamp at reception. A later passport change requires a new State. A stored status cannot confirm progress.
+2. Keep one [observation history](planning/include/planning/snapshots/ObservationHistory.hpp) per robot and verified connection. Sample UTC and the Control monotonic clock together. Account for delivery time once. A repeated or older header leaves the last observation unchanged. A new State with unchanged facts can refresh it without a new calculation. Reconcile a changed session before creating its history and carry the last Control sequence forward.
+3. Use `confirm_move` to match a running step and attempt to the issued route. Match the Control revision to Dispatch progress and the VDA update ID to the observed order. The visit index distinguishes repeated nodes. Only the matching State can request a base review.
+4. On the map owner's thread, [build both snapshots](planning/include/planning/snapshots/BuildSnapshots.hpp) from the same observation set, map version, queue and clock sample. Provide assignment access and any outstanding load changes. The results own their data. Keep the original observation time and sequence across recalculations so the traffic core can reject expired or repeated requests.
+
+On a missing or contradictory input, preserve existing commitments and defer dependent grants until the data agree. An old observation cannot establish readiness. The snapshot builder neither sends orders nor releases resources.
+
+The `fleet_control_planning_tests` target covers the coordinator, adapters, observation history and snapshot builder. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and State evidence in `fleet_dispatch_unit`.
 
 ## Build
 

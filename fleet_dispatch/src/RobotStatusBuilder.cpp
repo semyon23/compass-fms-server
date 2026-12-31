@@ -118,6 +118,44 @@ std::optional<double> traffic_body_radius(const vda5050::Factsheet& factsheet) {
     return std::isfinite(radius) ? std::optional{radius} : std::nullopt;
 }
 
+void fill_observed_order(const vda5050::State& state, std::uint64_t observation_epoch,
+                         fms::v1::RobotStatus& status) {
+    const auto finished = [](const vda5050::ActionState& action) {
+        return action.action_status == vda5050::ActionStatus::Finished ||
+               action.action_status == vda5050::ActionStatus::Failed;
+    };
+    const auto active = [&](const vda5050::ActionState& action) {
+        return !finished(action) && action.action_status != vda5050::ActionStatus::Waiting;
+    };
+    auto* observed = status.mutable_observed_order();
+    observed->set_order_id(state.order_id);
+    observed->set_update_id(state.order_update_id);
+    observed->set_node_sequence(state.last_node_sequence_id);
+    observed->set_idle(vda5050::is_idle(state) && std::ranges::all_of(state.instant_action_states, finished));
+
+    auto* sample = observed->mutable_sample();
+    sample->Clear();
+    sample->set_header_id(state.header.header_id);
+    sample->set_observation_epoch(observation_epoch);
+    sample->set_new_base_request(state.new_base_request.value_or(false));
+    sample->set_route_pending(!state.node_states.empty() || !state.edge_states.empty());
+    sample->set_action_active(std::ranges::any_of(state.action_states, active) ||
+                              std::ranges::any_of(state.instant_action_states, active) ||
+                              (state.zone_action_states && std::ranges::any_of(*state.zone_action_states, active)));
+    if (status.has_factsheet_received_at())
+        *sample->mutable_factsheet_received_at() = status.factsheet_received_at();
+    if (const auto& velocity = state.velocity) {
+        if (velocity->vx) sample->set_vx(*velocity->vx);
+        if (velocity->vy) sample->set_vy(*velocity->vy);
+        if (velocity->omega) sample->set_omega(*velocity->omega);
+    }
+    if (!state.edge_states.empty() && state.edge_states.front().released) {
+        const auto& edge = state.edge_states.front();
+        sample->set_next_edge_id(edge.edge_id);
+        sample->set_next_edge_sequence(edge.sequence_id);
+    }
+}
+
 void fill_status(const vda5050::State& state, fms::v1::RobotStatus& status) {
     status.set_operating_mode(to_proto(state.operating_mode));
 

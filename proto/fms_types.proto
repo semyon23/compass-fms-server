@@ -248,12 +248,29 @@ message ProtocolHealth {
   google.protobuf.Timestamp last_error_at = 3;   // не задано — ошибок не было
 }
 
+// Только факты из одного принятого State. Последующий статус связи или миссии
+// не создаёт новое наблюдение и не меняет номер сообщения робота.
+message StateEvidence {
+  uint32 header_id = 1;
+  uint64 observation_epoch = 2;
+  bool new_base_request = 3;
+  optional double vx = 4;
+  optional double vy = 5;
+  optional double omega = 6;
+  bool action_active = 7;
+  string next_edge_id = 8;       // Первое оставшееся released-ребро, не доказательство въезда.
+  uint32 next_edge_sequence = 9;
+  google.protobuf.Timestamp factsheet_received_at = 10;
+  bool route_pending = 11;      // Остались узлы или рёбра, включая невыданный horizon.
+}
+
 // Accepted VDA state in this dispatch connection. Never restored from storage.
 message ObservedOrder {
   string order_id = 1;
   uint32 update_id = 2;
   uint32 node_sequence = 3;
   bool idle = 4;
+  StateEvidence sample = 5;
 }
 
 message RobotStatus {

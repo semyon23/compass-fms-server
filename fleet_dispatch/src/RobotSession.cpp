@@ -43,6 +43,8 @@ std::uint64_t next_action_number() {
 fms::v1::RobotStatus without_frequent_fields(fms::v1::RobotStatus status) {
     status.clear_pose();
     status.clear_last_state_at();
+    // Номер каждого State нужен в потоке, но не должен инициировать запись в БД.
+    if (status.has_observed_order()) status.mutable_observed_order()->clear_sample();
     status.mutable_power()->clear_state_of_charge();
     status.mutable_power()->clear_voltage();
     status.mutable_power()->clear_range();
@@ -299,17 +301,10 @@ void RobotSession::handle(const VdaMessage& message) {
                 observation_token_.clear();
                 observed_header_ = state.header.header_id;
                 observation_deadline_ = std::chrono::steady_clock::now() + timing_.state_timeout;
-                auto* observed = status_.mutable_observed_order();
-                observed->set_order_id(state.order_id);
-                observed->set_update_id(state.order_update_id);
-                observed->set_node_sequence(state.last_node_sequence_id);
-                const bool instant_actions_done = std::ranges::all_of(state.instant_action_states, [](const auto& action) {
-                    return action.action_status == vda5050::ActionStatus::Finished ||
-                           action.action_status == vda5050::ActionStatus::Failed;
-                });
-                observed->set_idle(vda5050::is_idle(state) && instant_actions_done);
+                fill_observed_order(state, observation_epoch_, status_);
             }
             fill_status(state, status_);
+            *status_.mutable_last_state_at() = TimeUtil::GetCurrentTime();
             awaiting_live_state_ = false;
             check_instant_actions(state);
             if (attached_now) {
@@ -327,8 +322,6 @@ void RobotSession::handle(const VdaMessage& message) {
                 }
                 on_mission_changed();
             }
-
-            *status_.mutable_last_state_at() = TimeUtil::GetCurrentTime();
 
             last_state_time_ = std::chrono::steady_clock::now();
             if (status_.connection() == fms::v1::CONNECTION_STATE_STALE) {

@@ -12,7 +12,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     find_package(nlohmann_json CONFIG REQUIRED)
 endif()
 
-add_library(fleet_control_planning STATIC PlanningCoordinator.cpp)
+add_library(fleet_control_planning STATIC
+    PlanningCoordinator.cpp
+    snapshots/ObservationHistory.cpp
+    snapshots/BuildSnapshots.cpp
+)
 target_compile_features(fleet_control_planning PUBLIC cxx_std_23)
 set_target_properties(fleet_control_planning PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(fleet_control_planning PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -54,6 +58,8 @@ if(FMS_BUILD_TESTS)
         tests/test_editor_maps.cpp
         tests/test_robot_profile.cpp
         tests/test_load_geometry.cpp
+        tests/test_observation_history.cpp
+        tests/test_snapshots.cpp
     )
     set_target_properties(fleet_control_planning_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_definitions(fleet_control_planning_tests PRIVATE

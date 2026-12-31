@@ -49,6 +49,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_startup_inventory.cpp
             unit_tests/test_probe_queue.cpp
             unit_tests/test_traffic_geometry.cpp
+            unit_tests/test_state_evidence.cpp
             src/MoveRecovery.cpp
             src/OrderBuilder.cpp
             src/ActiveMission.cpp
