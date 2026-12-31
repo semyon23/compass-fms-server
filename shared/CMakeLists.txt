@@ -1,3 +1,5 @@
+add_subdirectory(compass_config)
+
 add_library(mqtt_client STATIC
         src/mqtt_client.cpp
         include/mqtt_client.hpp

@@ -1,0 +1,79 @@
+schema_version: 2                 # Версия формата файла. Меняет разработчик при изменении схемы.
+revision: 1                       # Номер сохранённой редакции. Увеличивает Control при записи.
+
+mqtt:
+  tcp:
+    host: "127.0.0.1"             # Куда Dispatch подключается к брокеру.
+    port: 1883                    # MQTT TCP. На стенде с другим портом указать его явно.
+  websocket:
+    host: "127.0.0.1"             # Куда nginx пересылает WebSocket от браузера.
+    port: 9001                    # Внутренний порт WebSocket брокера.
+
+postgresql:
+  host: "127.0.0.1"               # Сервер PostgreSQL для Fleet Database.
+  port: 5432
+  database: "fms"                 # Имя рабочей базы.
+  username: "fms"                 # Роль приложения. Пароль хранится отдельно.
+
+fleet_database:
+  grpc:
+    listen: "127.0.0.1"           # На каком интерфейсе Database принимает gRPC.
+    host: "127.0.0.1"             # Куда подключаются Dispatch и Control.
+    port: 5002                    # Один порт для службы и её клиентов.
+  http:
+    listen: "127.0.0.1"           # HTTP для чтения данных через nginx.
+    host: "127.0.0.1"             # Адрес Database со стороны nginx.
+    port: 8002
+
+fleet_dispatch:
+  grpc:
+    listen: "127.0.0.1"           # На каком интерфейсе Dispatch принимает gRPC.
+    host: "127.0.0.1"             # Куда подключается Control.
+    port: 5001
+  mqtt_client_id: "fleet_dispatch"  # Уникальный ID клиента в пределах брокера.
+  mqtt_username: "fleet-dispatch"   # Учётная запись Dispatch с правами на команды.
+
+fleet_control:
+  http:
+    listen: "127.0.0.1"           # HTTP API управления за nginx.
+    host: "127.0.0.1"             # Адрес Control со стороны nginx.
+    port: 8003
+
+  traffic:
+    base_length_m: 8.0            # Целевая длина разрешённого пути с учётом остатка.
+    base_extension_threshold_m: 4.0  # При таком остатке и меньше проверить продление.
+    pbs_max_branches: 256         # Предел поиска на группу, включая корень и неудачные попытки.
+    route_switch_margin_ms: 1000  # Порог выигрыша при замене ещё допустимого пути.
+    minimum_robot_gap_m: 0.30     # Для испытаний. Зазор между габаритами с грузом.
+    max_priority_passes: 2        # Подтверждённые пропуски до защиты очереди проезда.
+    planning_review_interval_ms: 200  # Контрольная проверка в дополнение к событиям.
+    planning_threads: auto        # Параллельная работа с независимыми картами.
+
+  missions:
+    assignment_time_limit_ms: 50  # Весь цикл назначения на одной карте, включая оценки путей.
+    protection_after_skips: 2     # Защита после двух фактических пропусков миссии.
+    protection_after_wait_sec: 60 # Или через минуту в очереди. CRITICAL остаётся первым.
+    addressed_robot_warning_sec: 300  # Предупредить о недоступности адресного робота.
+
+  automation:
+    clear_path: false             # Разрешить автоматическое задание на освобождение проезда.
+    auto_parking: false           # Разрешить автоматическую парковку.
+    parking_idle_timeout_sec: 60  # Простой до парковки. 0 — без задержки.
+    auto_charging: false          # Разрешить автоматические задания на зарядку.
+    charging_interrupt_enabled: true  # Разрешить рассмотрение досрочного выхода из зарядки.
+    charging_interrupt_level: 50  # Нижняя граница в процентах для такого рассмотрения.
+
+  monitoring:
+    state_timeout_ms: 30000       # Предлагаемый предел возраста State для новых решений.
+    order_ack_timeout_ms: 10000   # Пора сверить принятие заказа или его обновления.
+    connection_timeout_ms: 60000  # Предел тишины по State до отметки о потере актуальности связи.
+
+gateway:
+  listen: "0.0.0.0"               # nginx принимает подключения на всех интерфейсах сервера.
+  port: 8080                      # Внешний HTTP-порт для операторов.
+  mqtt_path: "/mqtt"              # Путь WebSocket для браузера через nginx.
+
+logging:
+  log_level: "INFO"               # Уровень записи для трёх служб FMS.
+  planning_diagnostics: false     # Подробная запись решений обоих планировщиков.
+  log_retention_days: 14          # Предлагаемый срок хранения файловых журналов.

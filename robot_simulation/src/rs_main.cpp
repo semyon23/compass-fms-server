@@ -1,10 +1,10 @@
 #include <behaviortree_cpp/behavior_tree.h>
-#include <print>
 #include "behaviortree_cpp/bt_factory.h"
 #include <boost/asio/signal_set.hpp>
 
 #include "../include/app/RobotMessageRouter.hpp"
-#include <yaml-cpp/yaml.h>
+#include <string_view>
+#include <unordered_set>
 
 #include "include/behavior/action_nodes.hpp"
 #include "../shared/include/logger.hpp"
@@ -35,15 +35,17 @@ void validateAndFilterRobots(AppConfig& config) {
     }
 }
 
-int main(){
+int main(int argc, char** argv) {
     if (!Logger::init()) return 1;
     spdlog::info("[system] Robot simulation started");
     AppConfig app_config{};
     try{
-        app_config = ConfigLoader::load("/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml");
-
-        spdlog::trace("[System][config] Mqtt broker address: "
-                     "host {}:{}, (username = {}, password = {}) ", app_config.mqtt.host, app_config.mqtt.port, app_config.mqtt.username, app_config.mqtt.password);
+        if (argc != 1 && (argc != 3 || std::string_view(argv[1]) != "--config")) {
+            spdlog::error("Usage: robot_simulation [--config FILE]");
+            return 1;
+        }
+        app_config = ConfigLoader::load(argc == 3 ? argv[2] : ROBOT_CONFIG_YAML);
+        spdlog::trace("[System][config] MQTT broker {}:{}", app_config.mqtt.host, app_config.mqtt.port);
         spdlog::trace("[System][config] Total robots : {}", app_config.robots.size());
     } catch (const std::exception& e){
         spdlog::error("[System] Initialization failed: {}", e.what());

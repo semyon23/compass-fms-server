@@ -27,9 +27,9 @@ Check the following settings in [config.yaml](config/config.yaml):
 
 - `mqtt` sets the broker address, port, and credentials. Use the same broker as fleet_dispatch.
 - `robots` lists the simulated robots. `initial_state` sets their starting map, position, and battery level. Use the mission’s map when testing in COMPASS.
-- `behavior_tree.xml_path` must point to [robot_tree.xml](trees/robot_tree.xml).
+- If set, `behavior_tree.xml_path` must point to [robot_tree.xml](trees/robot_tree.xml).
 
-On the WSL test machine, the simulator reads `/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml`. If your checkout is elsewhere, update the path in [rs_main.cpp](src/rs_main.cpp) before building and adjust the XML path in the configuration.
+By default the executable reads the source checkout’s config/config.yaml. Pass `--config FILE` to select another file. The [two-robot example](config/robot_simulator.example.yaml) uses port 1883 and contains no password. Use a private copy for broker credentials. If you omit `behavior_tree.xml_path`, the simulator uses the tree from the build checkout. A robot-specific section replaces the corresponding common section. Omitted values within that section use simulator defaults.
 
 Start the broker and simulator:
 

@@ -1,0 +1,38 @@
+# A standalone simulator. Use the same broker port as fleet_dispatch.
+mqtt:
+  host: "127.0.0.1"
+  port: 1883
+  client_id: "simulator"
+  username: "fms-dev"
+
+publisher:
+  min_state_interval_ms: 100
+  max_state_interval_ms: 30000
+  visualization_interval_ms: 200
+
+simulation:
+  tick_period_ms: 100
+
+motion:
+  max_speed: 1.0
+  max_accel: 0.5
+
+physical:
+  length: 0.8
+  width: 0.6
+
+battery_config:
+  critical_low_level: 10
+  minimum_desired_level: 30
+  maximum_desired_level: 90
+
+load_handling:
+  max_load_mass: 500.0
+  pick_time: 5.0
+  drop_time: 5.0
+
+robots:
+  - serial_number: "1"
+    initial_state: {map_id: "map_1", x: 0.0, y: 0.0, battery_soc: 80}
+  - serial_number: "2"
+    initial_state: {map_id: "map_1", x: 3.0, y: 0.0, battery_soc: 65}
