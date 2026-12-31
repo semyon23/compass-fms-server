@@ -31,7 +31,8 @@ bool continues(const snapshots::ConfirmedMove& previous, const snapshots::Confir
     const auto& before = previous.issued;
     const auto& after = next.issued;
     if (!before.id.same_step(after.id) || before.id.revision > after.id.revision ||
-        previous.mission_id != next.mission_id || previous.order_update > next.order_update ||
+        previous.mission_id != next.mission_id || previous.attempt != next.attempt ||
+        previous.order_update > next.order_update ||
         previous.confirmed_visit > next.confirmed_visit || before.origin != after.origin ||
         before.base_end > after.base_end) return false;
 
@@ -51,6 +52,7 @@ bool continues(const snapshots::ConfirmedMove& previous, const snapshots::Confir
 
 snapshots::RobotFrame MapPlanningContext::Robot::frame() const {
     snapshots::RobotFrame result{*history.latest(), access, move, station_id};
+    result.pending_command = pending.has_value();
     if (binding) result.access = {mission_planning_core::Availability::Busy, "ASSIGNED", {}};
     if (!load) return result;
     result.pending_loads = load->previous;
@@ -158,6 +160,7 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
     auto entry = verified_robot(id);
     if (!entry) return std::unexpected(entry.error());
     auto& robot = **entry;
+    if (robot.pending) return std::unexpected(PlanningFailure{MapFailure::PendingCommand, id});
     if (robot.binding && robot.binding->mission.mission_id != move.mission_id)
         return std::unexpected(PlanningFailure{MapFailure::WrongAssignment, id});
     const auto& extension = route.pending_extension;
@@ -185,6 +188,7 @@ MapResult<> MapPlanningContext::confirm_stop(const traffic::ExecutionId& executi
     auto entry = verified_robot(id);
     if (!entry) return std::unexpected(entry.error());
     auto& robot = **entry;
+    if (robot.pending) return std::unexpected(PlanningFailure{MapFailure::PendingCommand, id});
     if (!robot.move || robot.move->issued.id != execution)
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution, id});
     if (pending(robot.move->issued)) return std::unexpected(PlanningFailure{MapFailure::PendingCommand, id});
@@ -209,6 +213,7 @@ MapResult<> MapPlanningContext::begin_load_change(const std::string& id, LoadCha
     auto entry = verified_robot(id);
     if (!entry) return std::unexpected(entry.error());
     auto& robot = **entry;
+    if (robot.pending) return std::unexpected(PlanningFailure{MapFailure::PendingCommand, id});
     if (robot.load) return std::unexpected(PlanningFailure{MapFailure::PendingLoad, id});
     const auto& seen = *robot.history.latest();
     const auto& motion = seen.state.robot.motion;

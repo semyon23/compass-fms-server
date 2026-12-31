@@ -1,6 +1,7 @@
 #pragma once
 
 #include "planning/PlanningCoordinator.hpp"
+#include "planning/dispatch/Commands.hpp"
 #include "planning/metrics/PlanningMetrics.hpp"
 #include "planning/movement/Review.hpp"
 #include "planning/snapshots/BuildSnapshots.hpp"
@@ -9,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -20,7 +22,7 @@ enum class MapFailure {
     Running, OutdatedResult, InvalidTime, SequenceExhausted, UnknownRobot, UnverifiedRobot,
     WrongExecution, PendingCommand, PendingLoad, UnconfirmedStop, UnconfirmedLoad, AwaitingLoadState,
     IncompatibleRoute, UnverifiedProtection, ConflictingProtection, InvalidAssignmentPolicy,
-    AlreadyAssigned, WrongAssignment
+    AlreadyAssigned, WrongAssignment, InvalidCommand, AlreadyHandedOff
 };
 
 struct PlanningFailure {
@@ -65,6 +67,8 @@ struct MapCalculation {
     std::shared_ptr<const traffic_planning_core::PlanningState> prior;
     snapshots::PlanningSnapshots inputs;
     movement::Holds holds;
+    dispatch::Mode command_mode{dispatch::Mode::Observe};
+    double start_tolerance_m{};
     std::optional<traffic_planning_core::AdmissionOptions> admission{};
     std::shared_ptr<const traffic_planning_core::DecisionBatch> to_validate{};
     // Только для смены версии. Старая защита нужна для сверки после пересчёта.
@@ -117,7 +121,14 @@ public:
 
     [[nodiscard]] bool needs_validation() const { return pending_validation_ && !replacement_ && !running_; }
     [[nodiscard]] auto validated_movements() const { return validated_; }
-    [[nodiscard]] MapResult<Calculation> begin_validation(snapshots::SnapshotContext settings);
+    [[nodiscard]] MapResult<Calculation> begin_validation(snapshots::SnapshotContext settings,
+                                                         dispatch::Mode mode = dispatch::Mode::Observe);
+
+    [[nodiscard]] std::shared_ptr<const dispatch::Offers> command_offers() const;
+    [[nodiscard]] MapResult<dispatch::Tickets> install_commands(const dispatch::Offers& offers,
+                                                                std::span<const dispatch::Selection> selected,
+                                                                snapshots::Milliseconds now);
+    [[nodiscard]] MapResult<> take_command(const dispatch::Ticket& ticket, snapshots::Milliseconds now);
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
     [[nodiscard]] MapResult<snapshots::Change> observe(snapshots::LiveState state, snapshots::ClockSample now,
@@ -133,7 +144,8 @@ public:
 
     [[nodiscard]] MapResult<> stage(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] bool discard_replacement(const traffic_planning_core::EnvironmentId& candidate);
-    [[nodiscard]] MapResult<Calculation> begin(snapshots::SnapshotContext settings);
+    [[nodiscard]] MapResult<Calculation> begin(snapshots::SnapshotContext settings,
+                                               dispatch::Mode mode = dispatch::Mode::Observe);
     [[nodiscard]] MapResult<assignment::Work> begin_assignment(snapshots::SnapshotContext settings,
                                                                 assignment::Policy policy);
     [[nodiscard]] MapResult<assignment::Applied>
@@ -160,8 +172,16 @@ private:
         std::vector<traffic_planning_core::LoadFootprint> expected;
         std::optional<double> speed_limit_mps;
     };
+    struct PendingCommand {
+        dispatch::Ticket ticket;
+        std::uint64_t revision;
+        snapshots::Milliseconds installed_at;
+        snapshots::Milliseconds expires_at;
+        bool handed_off{};
+    };
     struct Robot {
         snapshots::ObservationHistory history;
+        std::optional<PendingCommand> pending{};
         snapshots::AssignmentAccess access{};
         std::optional<assignment::Binding> binding{};
         std::optional<std::string> station_id{};
@@ -196,6 +216,14 @@ private:
     std::optional<snapshots::Milliseconds> review_at_;
     std::optional<snapshots::Milliseconds> motion_at_;
     std::uint64_t input_revision_{};
+    struct CommandWindow {
+        Calculation work;
+        std::shared_ptr<const traffic_planning_core::PlanningResult> result;
+        std::shared_ptr<const dispatch::Offers> offers;
+        snapshots::Milliseconds checked_at;
+        snapshots::Milliseconds expires_at;
+    };
+    std::optional<CommandWindow> window_;
     Calculation running_;
     std::shared_ptr<const movement::Review> movements_;
     std::shared_ptr<const traffic_planning_core::DecisionBatch> pending_validation_;
@@ -209,6 +237,7 @@ private:
 
     void traffic_changed() {
         ++input_revision_;
+        window_.reset();
         validated_.reset();
         dirty_ = true;
         paused_.reset();
@@ -225,7 +254,9 @@ private:
     [[nodiscard]] bool assignment_current(const assignment::Task& task, snapshots::ClockSample now) const;
 
     enum class Purpose { Traffic, Assignment, Replacement, Validation };
-    [[nodiscard]] MapResult<Calculation> start(Purpose purpose, snapshots::SnapshotContext settings);
+    [[nodiscard]] MapResult<Calculation> start(Purpose purpose, snapshots::SnapshotContext settings,
+                                               dispatch::Mode mode = dispatch::Mode::Observe);
+    void offer_commands(const Calculation& work, const MapReview& review, snapshots::Milliseconds now);
     void prepare_movements(MapCalculation& work, const snapshots::SnapshotContext& settings) const;
     [[nodiscard]] MapResult<snapshots::Change> accept_state(snapshots::LiveState state, snapshots::ClockSample now,
                                                             snapshots::Milliseconds timeout);

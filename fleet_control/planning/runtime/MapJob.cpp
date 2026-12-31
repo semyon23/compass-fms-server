@@ -66,11 +66,12 @@ MapResult<> finish_review(MapPlanningContext& map, MapReview review, snapshots::
 }
 
 MapResult<Calculation> begin_review(MapPlanningContext& map, Assess& request) {
+    const auto mode = request.commands ? dispatch::Mode::Prepare : dispatch::Mode::Observe;
     auto settings = std::move(request.settings);
     switch (request.target) {
-    case Target::Active: return map.begin(std::move(settings));
+    case Target::Active: return map.begin(std::move(settings), mode);
     case Target::Replacement: return map.begin_replacement(std::move(settings));
-    case Target::Validation: return map.begin_validation(std::move(settings));
+    case Target::Validation: return map.begin_validation(std::move(settings), mode);
     }
     throw std::invalid_argument("Unknown review target");
 }
@@ -78,6 +79,8 @@ MapResult<Calculation> begin_review(MapPlanningContext& map, Assess& request) {
 std::optional<MapJob> assess(MapPlanningContext& map, Assess request, const Clock& now,
                              const Calculations& calculations, metrics::Workload& workload) {
     if (!request.complete) throw std::invalid_argument("Missing assessment completion");
+    if (request.commands && (!request.commands->select || !request.commands->complete))
+        throw std::invalid_argument("Missing Dispatch callbacks");
     request.settings.clock = now();
     auto started = begin_review(map, request);
     if (!started) {
@@ -89,7 +92,8 @@ std::optional<MapJob> assess(MapPlanningContext& map, Assess request, const Cloc
     try {
         MapJob job{
             [work, search = request.search, run = calculations.assess] { return run(work, search); },
-            [id = work->id(), target = request.target, complete = std::move(request.complete), &workload]
+            [id = work->id(), target = request.target, complete = std::move(request.complete),
+             commands = std::move(request.commands), &workload]
             (MapPlanningContext& owner, const Clock& clock, WorkerReply reply) {
                 auto& jobs = jobs_for(workload, target);
                 MapResult<> result;
@@ -101,7 +105,11 @@ std::optional<MapJob> assess(MapPlanningContext& map, Assess request, const Cloc
                     (void)owner.abandon(id);
                     throw;
                 }
+                const auto offers = result && commands ? owner.command_offers() : nullptr;
                 complete(std::move(result));
+                if (!offers) return;
+                const auto selected = commands->select(*offers);
+                commands->complete(owner.install_commands(*offers, selected, clock().elapsed));
             }
         };
         ++jobs_for(workload, request.target).submitted;

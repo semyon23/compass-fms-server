@@ -14,6 +14,7 @@ struct ConfirmedMove {
     std::size_t confirmed_visit{};
     std::string confirmed_node;
     bool waiting_for_release{};
+    std::uint32_t attempt{1};
     bool operator==(const ConfirmedMove&) const = default;
 };
 
@@ -31,6 +32,7 @@ struct RobotFrame {
     // Прежний и ожидаемый габариты остаются до подтверждения операции.
     std::vector<traffic_planning_core::LoadFootprint> pending_loads{};
     std::optional<double> pending_speed_limit_mps{};
+    bool pending_command{};
 };
 
 struct SnapshotContext {

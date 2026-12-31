@@ -238,7 +238,8 @@ bool same_grant(const RobotPlan& original, const RobotPlan& fresh) {
            fresh.origin == original.origin && fresh.edges == original.edges &&
            fresh.previous_end == original.previous_end && fresh.base_end == original.base_end &&
            fresh.required == original.required && fresh.return_exit == original.return_exit &&
-           fresh.stations == original.stations && fresh.speed_limits_mps == original.speed_limits_mps;
+           fresh.stations == original.stations && fresh.speed_limits_mps == original.speed_limits_mps &&
+           fresh.horizon_speed_limits_mps == original.horizon_speed_limits_mps;
 }
 
 std::expected<void, PlanningError> recheck_grants(const PlanningRequest& input, const DecisionBatch& batch,
@@ -317,6 +318,13 @@ TrafficPlanner::validate_decision(const DecisionBatch& batch, const PlanningRequ
     if (current.admission) {
         auto check = recheck_grants(request, batch, *live, review);
         if (!check) return std::unexpected(check.error());
+        if (!review.grants.empty() && source.id != snapshot.id) {
+            // Старые расписания нужны были только для проверки. Переносить их в очередь нельзя.
+            live->proposals.clear();
+            live->waiting.cycles.clear();
+            live->plans = review.grants;
+            review.checked_result = std::make_shared<const PlanningResult>(std::move(*live));
+        }
     } else {
         for (const auto& group : batch.result_.proposals) {
             if (!group.failure && !group.routes.empty() && usable_group(group, review))

@@ -124,7 +124,7 @@ confirm_move(const IssuedMove& issued, const fms::v1::MissionStatus& status) {
     if (progress.last_node_id().empty()) return fail(Issue::WrongVisit);
     // Состояние исполнения подтверждает прогресс. Запрос продления читаем только из текущего State.
     return ConfirmedMove{route, issued.mission_id, issued.order_update, progress.last_node_index(),
-                         progress.last_node_id(), progress.waiting_for_release()};
+                         progress.last_node_id(), progress.waiting_for_release(), issued.attempt};
 }
 
 } // namespace fleet_control::planning::snapshots

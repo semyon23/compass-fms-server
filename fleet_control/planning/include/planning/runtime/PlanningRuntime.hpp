@@ -31,11 +31,18 @@ using Update = std::function<void(MapPlanningContext&)>;
 
 enum class Target { Active, Replacement, Validation };
 
+// Оба обработчика работают у владельца карты. Подготовка запросов не запускает RPC.
+struct CommandSelection {
+    std::function<std::vector<dispatch::Selection>(const dispatch::Offers&)> select;
+    std::function<void(MapResult<dispatch::Tickets>)> complete;
+};
+
 struct Assess {
     snapshots::SnapshotContext settings;
     Search search;
     std::function<void(MapResult<>)> complete;
     Target target{Target::Active};
+    std::optional<CommandSelection> commands{};
 };
 
 struct Assign {
@@ -59,6 +66,7 @@ struct AutomaticPlanning {
     std::function<void(MapResult<>)> assessed;
     std::optional<MissionSelection> missions{};
     std::function<void(MapResult<std::shared_ptr<const traffic_planning_core::DecisionValidation>>)> validated{};
+    std::optional<CommandSelection> commands{};
 };
 
 // Обработчик видит результат каждого State до чтения следующего сообщения карты.

@@ -15,7 +15,9 @@ ScheduledMap::ScheduledMap(boost::asio::io_context& control, Time interval,
     : options_(std::move(options)), schedule_(interval, options_.settings.state_timeout),
       notify_(std::move(notify)), timer_(control) {
     const auto& missions = options_.missions;
-    if (!options_.assessed || (missions && (!missions->select || !missions->complete)))
+    const auto& commands = options_.commands;
+    if (!options_.assessed || (missions && (!missions->select || !missions->complete)) ||
+        (commands && (!commands->select || !commands->complete)))
         throw std::invalid_argument("Missing automatic planning callbacks");
 }
 
@@ -83,6 +85,14 @@ std::optional<Request> ScheduledMap::next(MapPlanningContext& map) {
                       }};
     }
 
+    auto commands = options_.commands;
+    if (commands) {
+        commands->complete = [this](MapResult<dispatch::Tickets> result) {
+            // Следующий проход учитывает установленную защиту, даже пока Dispatch не ответил.
+            if (result && !result->empty()) schedule_.request();
+            options_.commands->complete(std::move(result));
+        };
+    }
     if (*step == PlanningStep::Assess && map.needs_validation()) {
         // Полный проход нужен и при исключении в рабочем потоке до вызова обработчика.
         schedule_.request();
@@ -90,13 +100,13 @@ std::optional<Request> ScheduledMap::next(MapPlanningContext& map) {
             if (!options_.validated) return;
             if (result) options_.validated(map.validated_movements());
             else options_.validated(std::unexpected(result.error()));
-        }, Target::Validation};
+        }, Target::Validation, std::move(commands)};
     }
     const auto target = *step == PlanningStep::Replace ? Target::Replacement : Target::Active;
     return Assess{options_.settings, options_.search, [this, &map](MapResult<> result) {
         if (result && options_.missions && map.needs_assignment()) schedule_.request();
         options_.assessed(std::move(result));
-    }, target};
+    }, target, std::move(commands)};
 }
 
 void ScheduledMap::stop() {

@@ -67,6 +67,9 @@ RobotPlan propose(const Review& review, const reservations::Resources& resources
         plan.required.push_back(resources.lane(path, edge, *leg.swept));
         plan.required.push_back(resources.node(path, edge + 1, *leg.at_end));
     }
+    // При обычном продлении Dispatch меняет только released_nodes. Скорости нужны уже в horizon.
+    for (auto edge = end; edge < path.edges.size(); ++edge)
+        plan.horizon_speed_limits_mps.push_back(geometry.legs.at(edge - accepted.visit).speed_mps);
     // Крайняя поза удерживает и те ресурсы за опорной точкой, которых касается хвост.
     auto stopped = accepted;
     stopped.visit = end;

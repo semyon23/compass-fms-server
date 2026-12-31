@@ -183,6 +183,7 @@ MapResult<> MapPlanningContext::release_assignment(const std::string& id,
     auto entry = verified_robot(id);
     if (!entry) return std::unexpected(entry.error());
     auto& robot = **entry;
+    if (robot.pending) return std::unexpected(PlanningFailure{MapFailure::PendingCommand, id});
     if (!robot.binding || robot.binding->source != source)
         return std::unexpected(PlanningFailure{MapFailure::WrongAssignment, id});
     // Control подтвердил завершение или отмену. Действующие права закрываются отдельно.

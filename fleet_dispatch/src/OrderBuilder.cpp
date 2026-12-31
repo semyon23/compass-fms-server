@@ -2,6 +2,7 @@
 #include "move_tail.hpp"
 #include "vda5050.hpp"
 #include <google/protobuf/util/json_util.h>
+#include <cmath>
 
 namespace {
 
@@ -74,9 +75,9 @@ vda5050::Node to_vda(const fms::v1::RouteNode& node, std::uint32_t sequence_id, 
         position.theta = node.theta();
     }
     if (node.has_allowed_deviation_xy()) {
-        // в proto одно число — круг; в VDA эллипс, задаём a = b
-        double radius = node.allowed_deviation_xy();
-        position.allowed_deviation_xy = vda5050::AllowedDeviationXY{radius, radius, 0.0};
+        const auto major = node.allowed_deviation_xy();
+        const auto minor = node.has_deviation_minor_axis() ? node.deviation_minor_axis() : major;
+        position.allowed_deviation_xy = vda5050::AllowedDeviationXY{major, minor, node.deviation_angle()};
     }
     if (node.has_allowed_deviation_theta()) {
         position.allowed_deviation_theta = node.allowed_deviation_theta();
@@ -91,7 +92,25 @@ vda5050::Node to_vda(const fms::v1::RouteNode& node, std::uint32_t sequence_id, 
     return out;
 }
 
-vda5050::Edge to_vda(const fms::v1::RouteEdge& edge, std::uint32_t sequence_id, bool released, const std::string& action_id_prefix) {
+vda5050::Trajectory polyline(const fms::v1::RouteEdge& edge, const fms::v1::RouteNode& from,
+                             const fms::v1::RouteNode& to) {
+    vda5050::Trajectory result;
+    result.degree = 1;
+    auto& points = result.control_points;
+    points.push_back({from.x(), from.y()});
+    for (const auto& point : edge.shape()) points.push_back({point.x(), point.y()});
+    points.push_back({to.x(), to.y()});
+    auto& knots = result.knot_vector.emplace();
+    knots.push_back(0.);
+    for (std::size_t i = 0; i < points.size(); ++i)
+        knots.push_back(static_cast<double>(i) / static_cast<double>(points.size() - 1));
+    knots.push_back(1.);
+    return result;
+}
+
+vda5050::Edge to_vda(const fms::v1::RouteEdge& edge, const fms::v1::RouteNode& from,
+                     const fms::v1::RouteNode& to, std::uint32_t sequence_id, bool released,
+                     const std::string& action_id_prefix) {
     vda5050::Edge out;
     out.edge_id = edge.edge_id();
     out.sequence_id = sequence_id;
@@ -105,8 +124,44 @@ vda5050::Edge to_vda(const fms::v1::RouteEdge& edge, std::uint32_t sequence_id, 
                                    ? vda5050::OrientationType::Global
                                    : vda5050::OrientationType::Tangential;
     }
+    if (!edge.shape().empty()) out.trajectory = polyline(edge, from, to);
+    if (edge.has_corridor()) {
+        const auto& lane = edge.corridor();
+        using Reference = vda5050::CorridorReferencePoint;
+        out.corridor = vda5050::Corridor{lane.left_width(), lane.right_width(),
+                                         lane.contour() ? Reference::Contour : Reference::KinematicCenter};
+    }
+    if (edge.has_maximum_rotation_speed()) out.maximum_rotation_speed = edge.maximum_rotation_speed();
+    if (edge.has_maximum_mobile_robot_height()) out.maximum_mobile_robot_height = edge.maximum_mobile_robot_height();
+    if (edge.has_minimum_load_handling_device_height())
+        out.minimum_load_handling_device_height = edge.minimum_load_handling_device_height();
+    if (edge.has_reach_orientation_before_entering())
+        out.reach_orientation_before_entering = edge.reach_orientation_before_entering();
     out.actions = to_vda(edge.actions(), action_id_prefix);
     return out;
+}
+
+bool nonnegative(double value) {
+    return std::isfinite(value) && value >= 0.;
+}
+
+bool valid_geometry(const fms::v1::RouteNode& node) {
+    if ((node.has_deviation_minor_axis() || node.has_deviation_angle()) && !node.has_allowed_deviation_xy())
+        return false;
+    return std::isfinite(node.x()) && std::isfinite(node.y()) && std::isfinite(node.theta()) &&
+           nonnegative(node.allowed_deviation_xy()) && nonnegative(node.allowed_deviation_theta()) &&
+           nonnegative(node.deviation_minor_axis()) && node.deviation_minor_axis() <= node.allowed_deviation_xy() &&
+           std::isfinite(node.deviation_angle());
+}
+
+bool valid_geometry(const fms::v1::RouteEdge& edge) {
+    for (const auto& point : edge.shape()) {
+        if (!std::isfinite(point.x()) || !std::isfinite(point.y())) return false;
+    }
+    return std::isfinite(edge.orientation()) && nonnegative(edge.maximum_rotation_speed()) &&
+           nonnegative(edge.maximum_mobile_robot_height()) && nonnegative(edge.minimum_load_handling_device_height()) &&
+           nonnegative(edge.corridor().left_width()) && nonnegative(edge.corridor().right_width()) &&
+           (!edge.has_maximum_speed() || (std::isfinite(edge.maximum_speed()) && edge.maximum_speed() > 0.));
 }
 
 }  // namespace
@@ -126,6 +181,7 @@ std::string validate_move_step(const fms::v1::MoveStep& step) {
         if (node.node_id().empty() || node.map_id().empty()) {
             return "move: node_id and map_id are required";
         }
+        if (!valid_geometry(node)) return "move: invalid node geometry";
         if (auto error = validate_actions(node.actions()); !error.empty()) {
             return "move: node " + node.node_id() + ": " + error;
         }
@@ -134,6 +190,7 @@ std::string validate_move_step(const fms::v1::MoveStep& step) {
         if (edge.edge_id().empty()) {
             return "move: edge_id is required";
         }
+        if (!valid_geometry(edge)) return "move: invalid edge geometry";
         if (auto error = validate_actions(edge.actions()); !error.empty()) {
             return "move: edge " + edge.edge_id() + ": " + error;
         }
@@ -178,7 +235,8 @@ vda5050::Order build_move_order(const std::string& order_id, const fms::v1::Move
     }
     for (int i = 0; i < step.edges_size(); ++i) {
         // ребро i между узлами i и i+1: sequenceId 1, 3, 5, ...; released, если released его конечный узел
-        order.edges.push_back(to_vda(step.edges(i), 2 * i + 1, i + 1 < released_count,
+        order.edges.push_back(to_vda(step.edges(i), step.nodes(i), step.nodes(i + 1),
+                                     2 * i + 1, i + 1 < released_count,
                                      order_id + "-e" + std::to_string(i)));
     }
     return order;

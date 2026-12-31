@@ -126,7 +126,7 @@ mission::RobotSnapshot assignment_robot(const RobotFrame& frame, bool fresh) {
         if (!fresh) robot.unavailability_reason = "STALE_STATE";
         else if (facts.interrupted) robot.unavailability_reason = "INTERRUPTED";
         else robot.unavailability_reason = "UNKNOWN_LOAD";
-    } else if (frame.move || facts.operating || !facts.mission_id.empty() || !frame.pending_loads.empty()) {
+    } else if (frame.pending_command || frame.move || facts.operating || !facts.mission_id.empty() || !frame.pending_loads.empty()) {
         robot.availability = mission::Availability::Busy;
         robot.unavailability_reason = "EXECUTING";
     } else if (facts.charging) {
@@ -171,7 +171,10 @@ std::expected<void, Problem> append_robot(const traffic::PlanningEnvironment& en
         robot.load_speed_limit_mps = std::min(*frame.pending_speed_limit_mps,
                                              robot.load_speed_limit_mps.value_or(robot.max_speed_mps));
     }
-    if (frame.move) {
+    if (frame.pending_command) {
+        // Пока неизвестен исход, сохраняем прежнюю защиту. Не подтверждаем ни остановку, ни новую base.
+        robot.stationary.reset();
+    } else if (frame.move) {
         robot.stationary.reset();
         auto active = execution(environment, context, frame, robot);
         if (!active) return std::unexpected(active.error());

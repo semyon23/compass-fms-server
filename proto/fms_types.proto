@@ -66,12 +66,26 @@ message RouteNode {
   optional double allowed_deviation_xy = 6;   // -> nodePosition.allowedDeviationXY
   optional double allowed_deviation_theta = 7;
   repeated Action actions = 8;                // действия на этом узле -> node.actions
+  // Если малая полуось отсутствует, allowed_deviation_xy задаёт радиус круга.
+  optional double deviation_minor_axis = 9;
+  optional double deviation_angle = 10;
 }
 
 enum OrientationType {
   ORIENTATION_TYPE_UNSPECIFIED = 0;   // = TANGENTIAL (по умолчанию в VDA)
   ORIENTATION_TYPE_TANGENTIAL = 1;    // orientation — относительно касательной к ребру (π — ехать задом)
   ORIENTATION_TYPE_GLOBAL = 2;        // orientation — абсолютный угол на карте
+}
+
+message RoutePoint {
+  double x = 1;
+  double y = 2;
+}
+
+message RouteCorridor {
+  double left_width = 1;
+  double right_width = 2;
+  bool contour = 3;                           // иначе отсчёт от кинематического центра
 }
 
 // Ребро между двумя соседними узлами маршрута.
@@ -81,7 +95,12 @@ message RouteEdge {
   optional double orientation = 3;            // рад -> edge.orientation
   repeated Action actions = 4;                // действия на ребре -> edge.actions
   OrientationType orientation_type = 5;       // -> edge.orientationType; задаётся вместе с orientation
-  // Позже: trajectory (NURBS), corridor, maximumMobileRobotHeight и т.п.
+  repeated RoutePoint shape = 6;              // внутренние точки ломаной по ходу движения
+  RouteCorridor corridor = 7;
+  optional double maximum_rotation_speed = 8;
+  optional double maximum_mobile_robot_height = 9;
+  optional double minimum_load_handling_device_height = 10;
+  optional bool reach_orientation_before_entering = 11;
 }
 
 // =================================================================== миссия

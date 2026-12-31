@@ -64,7 +64,7 @@ The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps 
 1. [PlanningRuntime](planning/runtime/PlanningRuntime.cpp) passes `base_length_m` and `base_extension_threshold_m` from the validated traffic settings to each map. A standalone `PlanningRegistry` without a horizon only requests forecasts. Assignment and map replacement never request new rights.
 2. The core checks the remaining distance, a fresh request from the robot and the last opportunity to extend before the boundary. Any one can trigger a review. The Control timer provides no guarantee of another State on an edge. A robot waiting at its confirmed boundary can receive an extension if the other conditions hold. A stopped robot on an edge must wait.
 3. Keep the full map in each review. Read `result().base_checks` for the IDs checked again and `result().plans` for all decisions. A fresh observation from the leader can unblock a follower whose own State is still valid. Elapsed time alone cannot release a node.
-4. An execution without an eligible mission uses `ExtensionAccess::ProtectOnly`. Its occupied space, issued path and pending commands remain protected. Until Dispatch is connected, Control records `NotIssued` for every proposed command. The owner retains the last confirmed boundary and any open request for that boundary.
+4. An execution without an eligible mission uses `ExtensionAccess::ProtectOnly`. Its occupied space, issued path and pending commands remain protected. By default Control records `NotIssued` for every proposed command. The owner retains the last confirmed boundary and any open request for that boundary.
 
 ### Checking decisions after an update
 
@@ -73,6 +73,15 @@ The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps 
 3. [validate_decision](../traffic_planning_core/src/planning/DecisionValidation.cpp) compares the original participants with the current snapshot and checks new occupancy and commitments across the map. A changed dependency defers the connected proposals. Missing bounds prevent proof of independence. Validation does not run SIPP or PBS.
 4. Read `validated_movements()` on the owner after a successful check or use the optional `AutomaticPlanning::validated` callback. The report identifies both snapshots. Retained schedules refer to their original times. A new input or calculation clears the owner's report. An update during validation discards the reply. The fresh pass is still required to update planning state.
 5. The runtime uses the same base policy for planning and validation. The core verifies the combined rights again and returns only matching original grants. Validation alone never installs a reservation or sends a command.
+
+### Preparing Dispatch commands
+
+1. Enable `dispatch::Mode::Prepare` on a map calculation or supply `CommandSelection` to `Assess` or `AutomaticPlanning`. The worker validates the proposed rights. The [owner](planning/maps/Dispatch.cpp) publishes immutable offers only for matching bindings. After an input change the core returns current occupancy with the independent grants. Control never installs the old snapshot.
+2. On the owner, use [PreparedRequest](fleet/DispatchCommands.hpp) for each selected robot. Start takes an optional mission template. Supply actual action parameters and all later steps when present. The first movement uses the route from the core. Each later movement releases only its origin. Map action types alone cannot supply an action payload.
+3. For an update, supply a verified `GetMissionResponse` and the expected AddMission attempt. Check the Dispatch instance, step attempt, confirmed revision, observation, route and released count. An extension increases the absolute count including the origin. If a new edge limit differs from the transmitted horizon, defer the extension. A reroute requires a confirmed stop at the released boundary. [Tail validation](../proto/move_tail.cpp) preserves the stitch node, destination and eligible load actions.
+4. Return only prepared robot and command IDs from the selector. The owner calls `install_commands` once for the selection. The core applies all selected reservations together as `Installed`. Other proposals remain `NotIssued`. The next review retains the pending path without assuming progress. An invalid selection leaves the prior state unchanged.
+5. For each ticket call `PreparedRequest::take` on the owner immediately before handing the request to the transport. This checks identity, freshness and protection again. A ticket can be used once. If handoff fails, keep the pending protection until the outcome is reconciled. Preserve the request for reconciliation.
+6. Rebuild Control and Dispatch together with [the shared schema](../proto/fms_types.proto). The route carries speed limits, intermediate polyline points, corridor dimensions, orientation, equipment constraints and position tolerances. An older Dispatch can ignore these additional fields.
 
 ### Running independent maps
 
@@ -92,7 +101,7 @@ Supply `AutomaticPlanning` to `add` for an event-driven map. Use the same snapsh
 3. Review traffic or a staged replacement before selecting missions. Enable selection by supplying a mission policy, a selector and a completion handler. A successful binding requests another traffic review. An unfinished selection with a saved checkpoint can resume at a control check.
 4. The per-map timer uses the earliest future robot deadline, observation expiry or periodic check. The YAML setting `planning_review_interval_ms` defaults to 200 ms. The aggregate core deadline also includes a heartbeat. Use individual motion and plan deadlines to distinguish these causes. A check alone neither starts a full search nor cancels work. Deadlines at the snapshot time have already been considered. Expiry preserves existing rights until the owner can reconcile them.
 
-The running service still uses its existing dispatch path. Admission in Control, persistent assignment records and command handling remain separate integration steps.
+The running service still uses its existing dispatch path. RPC delivery, per-robot outcome handling and durable recovery remain separate integration steps.
 
 ### Measuring the planning cycle
 

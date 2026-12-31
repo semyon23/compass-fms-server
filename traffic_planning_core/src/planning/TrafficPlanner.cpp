@@ -450,6 +450,9 @@ std::expected<PlanningResult, PlanningError> validation::observe(const PlanningR
     if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
     auto fleet = assess_fleet(request);
     if (!fleet) return std::unexpected(fleet.error());
+    fleet->publish_motion();
+    // Проверка не выбирает заново направление потока и не меняет порядок очереди.
+    fleet->result.flow.memory = request.state.flow;
     return std::move(fleet->result);
 }
 

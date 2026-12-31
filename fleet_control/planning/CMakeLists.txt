@@ -17,10 +17,12 @@ add_library(fleet_control_planning STATIC
     PlanningCoordinator.cpp
     assignment/Selection.cpp
     assignment/Application.cpp
+    dispatch/Commands.cpp
     movement/Requests.cpp
     metrics/Observations.cpp
     metrics/PlanningMetrics.cpp
     maps/MapPlanningContext.cpp
+    maps/Dispatch.cpp
     maps/ReviewSchedule.cpp
     maps/RobotRecords.cpp
     maps/EnvironmentChange.cpp
@@ -87,6 +89,7 @@ if(FMS_BUILD_TESTS)
         tests/test_assignment_application.cpp
         tests/test_movement_requests.cpp
         tests/test_decision_validation.cpp
+        tests/test_dispatch.cpp
         tests/test_base_admission.cpp
         tests/test_planning_metrics.cpp
         tests/test_planning_load.cpp

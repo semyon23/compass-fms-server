@@ -4,6 +4,7 @@
 #include "traffic_planning_core/PlanningResult.hpp"
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -46,6 +47,9 @@ struct DecisionValidation {
     std::vector<GroupProposal> schedules{};
     std::vector<RobotPlan> grants{};
     std::map<std::string, DecisionIssue, std::less<>> deferred{};
+    // Для установки независимых прав после изменения снимка. Содержит только проверенные команды
+    // и текущую защиту. Исходный результат с устаревшей занятостью применять нельзя.
+    std::shared_ptr<const PlanningResult> checked_result{};
 };
 
 } // namespace traffic_planning_core

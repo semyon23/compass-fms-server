@@ -77,6 +77,12 @@ TEST_CASE("A new robot can occupy a free node or reserve an intersecting edge", 
     only_third(checked);
     CHECK(checked.deferred.at("R1") == DecisionIssue::NewConflict);
     CHECK_FALSE(batch->result().reservations.robots.contains("R4"));
+    REQUIRE(checked.checked_result);
+    CHECK(checked.checked_result->source == fleet.snapshot.id);
+    CHECK(checked.checked_result->reservations.robots.contains("R4"));
+    CHECK(checked.checked_result->plans == checked.grants);
+    CHECK(checked.checked_result->proposals.empty());
+    CHECK(checked.checked_result->flow.memory == fleet.state.flow);
 }
 
 TEST_CASE("The new footprint and minimum gap matter even when the node ids differ", "[validation]") {
