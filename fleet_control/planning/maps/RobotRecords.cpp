@@ -1,0 +1,212 @@
+#include "planning/MapPlanningContext.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace fleet_control::planning {
+namespace {
+
+namespace traffic = traffic_planning_core;
+
+bool pending(const traffic::ExecutionState& move) {
+    return move.command_pending || move.pending_extension.has_value();
+}
+
+bool stopped_on_route(const traffic::TransportNetwork& graph, const traffic::ExecutionState& route,
+                      const snapshots::MotionFacts& facts) {
+    if (!facts.idle || facts.driving || facts.route_pending || facts.next_edge || facts.operating ||
+        facts.interrupted || facts.speed_mps.value_or(0.) != 0. || facts.angular_speed.value_or(0.) != 0.)
+        return false;
+    if (facts.node_sequence % 2 != 0 || facts.order_id != route.id.order_id) return false;
+    const auto visit = facts.node_sequence / 2;
+    if (visit > route.base_end) return false;
+    if (!visit) return facts.node_id == route.origin;
+    const auto edge = graph.edges.find(route.edges[visit - 1]);
+    return edge != graph.edges.end() && edge->second.edge.to == facts.node_id;
+}
+
+// Между двумя расчётами может прийти несколько подтверждений одного шага.
+bool continues(const snapshots::ConfirmedMove& previous, const snapshots::ConfirmedMove& next) {
+    const auto& before = previous.issued;
+    const auto& after = next.issued;
+    if (!before.id.same_step(after.id) || before.id.revision > after.id.revision ||
+        previous.mission_id != next.mission_id || previous.order_update > next.order_update ||
+        previous.confirmed_visit > next.confirmed_visit || before.origin != after.origin ||
+        before.base_end > after.base_end) return false;
+
+    const bool rejected = before.pending_extension &&
+                          before.pending_extension->command_id == after.rejected_extension_id;
+    auto protected_end = before.base_end;
+    if (!rejected && pending(before)) {
+        protected_end = before.pending_extension ? before.pending_extension->end_visit : before.edges.size();
+        if (after.base_end < protected_end &&
+            (before.pending_extension != after.pending_extension || !pending(after))) return false;
+    }
+    return after.edges.size() >= protected_end &&
+           std::equal(before.edges.begin(), before.edges.begin() + protected_end, after.edges.begin());
+}
+
+} // namespace
+
+snapshots::RobotFrame MapPlanningContext::Robot::frame() const {
+    snapshots::RobotFrame result{*history.latest(), access, move, station_id};
+    if (!load) return result;
+    result.pending_loads = load->previous;
+    result.pending_loads.insert(result.pending_loads.end(), load->expected.begin(), load->expected.end());
+    result.pending_speed_limit_mps = load->speed_limit_mps;
+    return result;
+}
+
+bool MapPlanningContext::Robot::awaiting_load_state(const traffic::PlanningState& state) const {
+    const auto& seen = *history.latest();
+    if (load_changed_at != seen.sequence) return false;
+    // У одного уже принятого State не может быть двух разных габаритов.
+    const auto& id = seen.state.robot.motion.robot_id;
+    const auto record = state.reservations.robots.find(id);
+    if (record == state.reservations.robots.end() || !record->second.occupancy) return false;
+    const auto& stop = record->second.occupancy->stationary;
+    if (stop) return stop->sequence == seen.sequence;
+    const auto moving = state.observations.find(id);
+    return moving != state.observations.end() && moving->second.sequence == seen.sequence;
+}
+
+const snapshots::Observation* MapPlanningContext::observation(const std::string& id) const {
+    const auto it = robots_.find(id);
+    if (it == robots_.end() || !it->second.verified) return nullptr;
+    return &*it->second.history.latest();
+}
+
+MapResult<MapPlanningContext::Robot*> MapPlanningContext::verified_robot(const std::string& id) {
+    const auto it = robots_.find(id);
+    if (it == robots_.end()) return std::unexpected(PlanningFailure{MapFailure::UnknownRobot, id});
+    if (!it->second.verified) return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
+    return &it->second;
+}
+
+MapResult<snapshots::Change> MapPlanningContext::observe(snapshots::LiveState state, snapshots::ClockSample now,
+                                                         snapshots::Milliseconds timeout) {
+    const auto id = state.robot.motion.robot_id;
+    if (state.facts.map_id != environment_->id.map_id)
+        return std::unexpected(PlanningFailure{MapFailure::WrongMap, id});
+    if (id.empty() || state.stamp.session.dispatch_instance.empty())
+        return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
+    auto it = robots_.find(id);
+    if (it == robots_.end())
+        it = robots_.emplace(id, Robot{snapshots::ObservationHistory{id, state.stamp.session}}).first;
+    auto& robot = it->second;
+    auto change = robot.history.accept(std::move(state), now, timeout);
+    if (!change) {
+        robot.verified = false;
+        dirty_ = true;
+        return std::unexpected(PlanningFailure{change.error().issue, id});
+    }
+    if (*change == snapshots::Change::Duplicate || *change == snapshots::Change::OutOfOrder) return *change;
+    if (!robot.verified || *change == snapshots::Change::Updated) dirty_ = true;
+    robot.verified = true;
+    return *change;
+}
+
+MapResult<> MapPlanningContext::set_access(const std::string& id, snapshots::AssignmentAccess access,
+                                           std::optional<std::string> station_id) {
+    auto entry = verified_robot(id);
+    if (!entry) return std::unexpected(entry.error());
+    auto& robot = **entry;
+    if (robot.access.availability == access.availability && robot.access.reason == access.reason &&
+        robot.access.allowed == access.allowed && robot.station_id == station_id) return {};
+    robot.access = std::move(access);
+    robot.station_id = std::move(station_id);
+    dirty_ = true;
+    return {};
+}
+
+void MapPlanningContext::set_queue(snapshots::MissionQueue queue) {
+    queue_ = std::move(queue);
+    dirty_ = true;
+}
+
+MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
+    const auto& route = move.issued;
+    const auto& id = route.id.robot_id;
+    auto entry = verified_robot(id);
+    if (!entry) return std::unexpected(entry.error());
+    auto& robot = **entry;
+    const auto& extension = route.pending_extension;
+    if (route.id.environment != environment_->id || route.base_end > route.edges.size() ||
+        move.confirmed_visit > route.base_end || robot.retired ||
+        (extension && (extension->command_id.empty() || extension->end_visit <= route.base_end ||
+                       extension->end_visit > route.edges.size())) ||
+        (robot.move && !continues(*robot.move, move)))
+        return std::unexpected(PlanningFailure{MapFailure::WrongExecution, id});
+    if (!robot.move) robot.move_sequence = robot.history.latest()->sequence;
+    robot.move = std::move(move);
+    dirty_ = true;
+    return {};
+}
+
+MapResult<> MapPlanningContext::confirm_stop(const traffic::ExecutionId& execution) {
+    const auto& id = execution.robot_id;
+    auto entry = verified_robot(id);
+    if (!entry) return std::unexpected(entry.error());
+    auto& robot = **entry;
+    if (!robot.move || robot.move->issued.id != execution)
+        return std::unexpected(PlanningFailure{MapFailure::WrongExecution, id});
+    if (pending(robot.move->issued)) return std::unexpected(PlanningFailure{MapFailure::PendingCommand, id});
+    const auto& seen = *robot.history.latest();
+    const auto& facts = seen.state.facts;
+    if (seen.sequence <= robot.move_sequence || facts.order_update != robot.move->order_update ||
+        facts.node_sequence / 2 < robot.move->confirmed_visit ||
+        !stopped_on_route(environment_->network(), robot.move->issued, facts))
+        return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
+    // Право остаётся в PlanningState, пока ядро не подтвердит стоянку по новому снимку.
+    robot.retired = execution;
+    robot.move.reset();
+    dirty_ = true;
+    return {};
+}
+
+MapResult<> MapPlanningContext::begin_load_change(const std::string& id, LoadChange change) {
+    auto entry = verified_robot(id);
+    if (!entry) return std::unexpected(entry.error());
+    auto& robot = **entry;
+    if (robot.load) return std::unexpected(PlanningFailure{MapFailure::PendingLoad, id});
+    const auto& seen = *robot.history.latest();
+    const auto& motion = seen.state.robot.motion;
+    const auto& current = motion.geometry->loads;
+    auto limit = change.speed_limit_mps;
+    if (change.operation_id.empty() || !current || (current->empty() && change.expected_loads.empty()) ||
+        (limit && (!std::isfinite(*limit) || *limit <= 0.)))
+        return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
+    const auto profile = environment_->profiles().find(motion.geometry->profile_id);
+    if (profile == environment_->profiles().end())
+        return std::unexpected(PlanningFailure{snapshots::Issue::WrongProfile, id});
+    auto shape = *motion.geometry;
+    shape.pending_loads = change.expected_loads;
+    if (!traffic::make_footprint(profile->second, shape))
+        return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
+    if (motion.load_speed_limit_mps && (!limit || *motion.load_speed_limit_mps < *limit))
+        limit = motion.load_speed_limit_mps;
+    robot.load = LoadHold{std::move(change.operation_id), seen.sequence, *current,
+                          std::move(change.expected_loads), limit};
+    robot.load_changed_at = seen.sequence;
+    dirty_ = true;
+    return {};
+}
+
+MapResult<> MapPlanningContext::confirm_load_change(const std::string& id, std::string_view operation_id,
+                                                    std::uint64_t observation_sequence) {
+    auto entry = verified_robot(id);
+    if (!entry) return std::unexpected(entry.error());
+    auto& robot = **entry;
+    const auto& seen = *robot.history.latest();
+    if (!robot.load || robot.load->operation_id != operation_id || observation_sequence != seen.sequence ||
+        seen.sequence <= robot.load->started_after || seen.state.facts.operating || seen.state.facts.interrupted ||
+        seen.state.robot.motion.geometry->loads != robot.load->expected)
+        return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
+    robot.load.reset();
+    robot.load_changed_at = seen.sequence;
+    dirty_ = true;
+    return {};
+}
+
+} // namespace fleet_control::planning

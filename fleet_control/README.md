@@ -35,6 +35,17 @@ The [robot adapter](planning/include/planning/robot/RobotAdapter.hpp) separates 
 
 On a missing or contradictory input, preserve existing commitments and defer dependent grants until the data agree. An old observation cannot establish readiness. The snapshot builder neither sends orders nor releases resources.
 
+### Independent maps
+
+The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps one context per independent map. The owner serializes updates to observations, mission queues, confirmed moves and load changes. Keep shared doors, lifts and transitions under coordinated control. Separate map IDs alone do not establish physical independence.
+
+- Call `begin` on the owner and pass the immutable calculation to a worker. The context assigns its own sequence. A second calculation on the same map waits for completion or acknowledged cancellation. Independent contexts can run concurrently.
+- Return the outcome of `assess` to `finish` on the owner. Use `abandon` with the original snapshot ID if a worker fails. A late reply cannot close a newer calculation. This assessment sends no commands. A current snapshot ID alone gives no authority to move.
+- Use `stage` for a prepared map version or profile revision. Call `begin_replacement` to rebuild reservations from observations with fresh planner state. [Check compatibility](planning/maps/EnvironmentChange.cpp) against the active route, corridor rules, occupied areas and issued base. The active environment stays in place until the owner accepts the result. A pending command, stale observation or conflict defers activation. Discard a failed candidate by its exact ID or stage a newer one.
+- Record both the previous and expected load footprints during a load change. Confirm the operation with its ID and a newer matching observation. If a changed footprint would rewrite an already applied State, wait for a fresh observation. The existing reservations remain in force.
+
+The running service still uses its existing dispatch path. Coroutine scheduling, worker pool configuration and command handling are separate integration steps.
+
 The `fleet_control_planning_tests` target covers the coordinator, adapters, observation history and snapshot builder. The [nine editor maps](planning/tests/maps) are copies of the COMPASS FMS UI fixtures from `tests/fixtures/node-traffic/maps` at `8ea89a3`. To work on this boundary in isolation, use the `fleet_control/planning` directory as the CMake source. This build requires CMake 3.21 or later, C++23, Boost headers, nlohmann_json and Catch2 3 for tests. The full build also checks the protobuf inputs in `fleet_control_unit` and State evidence in `fleet_dispatch_unit`.
 
 ## Build

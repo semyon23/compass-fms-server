@@ -1,0 +1,183 @@
+#include "planning/MapPlanningContext.hpp"
+
+#include "EnvironmentChange.hpp"
+
+#include <limits>
+#include <utility>
+
+namespace fleet_control::planning {
+namespace {
+
+namespace traffic = traffic_planning_core;
+using snapshots::Milliseconds;
+
+bool prepared(const traffic::PlanningEnvironment& environment) {
+    return !environment.id.map_id.empty() && environment.id.map_version > 0 && !environment.network().nodes.empty();
+}
+
+bool newer(const traffic::EnvironmentId& next, const traffic::EnvironmentId& current) {
+    if (next.map_version != current.map_version) return next.map_version > current.map_version;
+    return next.revision > current.revision;
+}
+
+bool lost_freshness(const MapCalculation& work, Milliseconds now) {
+    const auto& snapshot = work.inputs.traffic;
+    const auto invalid = [&](Milliseconds observed, Milliseconds timeout) {
+        // Для смены среды нужны свежие данные обо всех. Обычная оценка учитывает и известную потерю свежести.
+        return now - observed > timeout && (work.previous_version || snapshot.now - observed <= timeout);
+    };
+    for (const auto& robot : snapshot.robots) {
+        const auto& stop = robot.stationary;
+        if (stop && invalid(stop->observed_at, stop->max_age)) return true;
+    }
+    for (const auto& move : snapshot.executions) {
+        if (!move.observation || invalid(move.observation->observed_at, move.max_observation_age)) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+MapResult<> PlanningRegistry::add(traffic::PlanningEnvironment environment) {
+    if (!prepared(environment)) return std::unexpected(PlanningFailure{MapFailure::InvalidEnvironment});
+    const auto id = environment.id.map_id;
+    if (maps_.contains(id)) return std::unexpected(PlanningFailure{MapFailure::DuplicateMap});
+    maps_.emplace(id, std::unique_ptr<MapPlanningContext>{new MapPlanningContext(std::move(environment))});
+    return {};
+}
+
+MapPlanningContext* PlanningRegistry::find(std::string_view id) {
+    const auto it = maps_.find(id);
+    return it == maps_.end() ? nullptr : it->second.get();
+}
+
+MapPlanningContext::MapPlanningContext(traffic::PlanningEnvironment prepared)
+    : environment_(std::make_shared<const traffic::PlanningEnvironment>(std::move(prepared))),
+      state_(std::make_shared<const traffic::PlanningState>()) {}
+
+MapResult<> MapPlanningContext::stage(traffic::PlanningEnvironment candidate) {
+    if (!prepared(candidate)) return std::unexpected(PlanningFailure{MapFailure::InvalidEnvironment});
+    if (candidate.id.map_id != environment_->id.map_id)
+        return std::unexpected(PlanningFailure{MapFailure::WrongMap});
+    if (!newer(candidate.id, replacement_ ? replacement_->id : environment_->id))
+        return std::unexpected(PlanningFailure{MapFailure::OutdatedEnvironment});
+    replacement_ = std::make_shared<const traffic::PlanningEnvironment>(std::move(candidate));
+    dirty_ = true;
+    return {};
+}
+
+bool MapPlanningContext::discard_replacement(const traffic::EnvironmentId& candidate) {
+    if (!replacement_ || replacement_->id != candidate) return false;
+    replacement_.reset();
+    dirty_ = true;
+    return true;
+}
+
+MapResult<Calculation> MapPlanningContext::begin(snapshots::SnapshotContext settings) {
+    return start(environment_, std::move(settings));
+}
+
+MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::SnapshotContext settings) {
+    if (!replacement_) return std::unexpected(PlanningFailure{MapFailure::NoReplacement});
+    return start(replacement_, std::move(settings));
+}
+
+MapResult<Calculation> MapPlanningContext::start(const Environment& target, snapshots::SnapshotContext settings) {
+    if (running_) return std::unexpected(PlanningFailure{MapFailure::Running});
+    if (sequence_ == std::numeric_limits<std::uint64_t>::max())
+        return std::unexpected(PlanningFailure{MapFailure::SequenceExhausted});
+    if (state_->last_time && settings.clock.elapsed < *state_->last_time)
+        return std::unexpected(PlanningFailure{MapFailure::InvalidTime});
+
+    const bool replacing = target != environment_;
+    std::vector<snapshots::RobotFrame> frames;
+    frames.reserve(robots_.size());
+    std::vector<traffic::ExecutionId> retired;
+    for (const auto& [id, robot] : robots_) {
+        if (!robot.verified) return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
+        if (robot.awaiting_load_state(*state_))
+            return std::unexpected(PlanningFailure{MapFailure::AwaitingLoadState, id});
+        auto& frame = frames.emplace_back(robot.frame());
+        if (robot.retired) retired.push_back(*robot.retired);
+        if (replacing && frame.move) frame.move->issued.id.environment = target->id;
+    }
+
+    settings.sequence = sequence_ + 1;
+    auto inputs = snapshots::build_snapshots(*target, settings, frames, queue_);
+    if (!inputs) return std::unexpected(PlanningFailure{inputs.error().issue, inputs.error().robot_id});
+    inputs->traffic.retired = std::move(retired);
+    MapCalculation work{target, state_, std::move(*inputs)};
+    if (replacing) {
+        const auto safe = change::compatible(*environment_, *target, *state_, work.inputs.traffic);
+        if (!safe) return std::unexpected(safe.error());
+        work.previous_version = state_;
+        work.prior = std::make_shared<const traffic::PlanningState>();
+    }
+    running_ = std::make_shared<const MapCalculation>(std::move(work));
+    sequence_ = settings.sequence;
+    dirty_ = false;
+    return running_;
+}
+
+MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) const {
+    const auto result = PlanningCoordinator{}.assess_traffic(*environment, inputs.traffic, *prior, search);
+    if (!result) return {id(), std::unexpected(PlanningFailure{result.error()})};
+    if (previous_version) {
+        const auto safe = change::verify(*previous_version, *result);
+        if (!safe) return {id(), std::unexpected(safe.error())};
+    }
+    // Этот проход только учитывает наблюдения. При наличии команд нужен отдельный исход по каждому роботу.
+    const traffic::ExecutionFeedback feedback{id(), traffic::ApplicationStatus::Applied};
+    auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, *result, feedback);
+    if (!next) return {id(), std::unexpected(PlanningFailure{next.error()})};
+    return {id(), std::make_shared<const traffic::PlanningState>(std::move(*next)), result->review_at};
+}
+
+bool MapPlanningContext::current(const traffic::SnapshotId& source) const {
+    return !dirty_ && !running_ && !replacement_ && state_->last_applied == source;
+}
+
+bool MapPlanningContext::abandon(const traffic::SnapshotId& source) {
+    if (!running_ || running_->id() != source) return false;
+    running_.reset();
+    dirty_ = true;
+    return true;
+}
+
+MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
+    const auto outdated = std::unexpected(PlanningFailure{MapFailure::OutdatedResult});
+    if (!running_ || running_->id() != review.source) return outdated;
+    const auto work = std::move(running_);
+    if (dirty_) return outdated;
+    dirty_ = true;
+    if (!review.outcome) return std::unexpected(review.outcome.error());
+    const auto& next = *review.outcome;
+    if (!next || next->last_applied != review.source || next->last_time != work->inputs.traffic.now)
+        return outdated;
+    if (now < work->inputs.traffic.now) return std::unexpected(PlanningFailure{MapFailure::InvalidTime});
+    if (lost_freshness(*work, now))
+        return std::unexpected(PlanningFailure{MapFailure::UnverifiedProtection});
+
+    if (work->previous_version) {
+        if (replacement_ != work->environment || state_ != work->previous_version) return outdated;
+        for (auto& [id, robot] : robots_) {
+            if (!robot.move) continue;
+            auto& environment = robot.move->issued.id.environment;
+            environment.map_version = replacement_->id.map_version;
+            environment.revision = replacement_->id.revision;
+        }
+        environment_ = std::move(replacement_);
+    }
+    state_ = next;
+    review_at_ = review.review_at;
+    for (auto& [id, robot] : robots_) {
+        robot.load_changed_at.reset();
+        if (!robot.retired) continue;
+        const auto& record = state_->reservations.robots.at(id);
+        if (!record.route && record.occupancy && record.occupancy->confirmed) robot.retired.reset();
+    }
+    dirty_ = false;
+    return {};
+}
+
+} // namespace fleet_control::planning

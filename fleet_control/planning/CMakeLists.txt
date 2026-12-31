@@ -14,6 +14,9 @@ endif()
 
 add_library(fleet_control_planning STATIC
     PlanningCoordinator.cpp
+    maps/MapPlanningContext.cpp
+    maps/RobotRecords.cpp
+    maps/EnvironmentChange.cpp
     snapshots/ObservationHistory.cpp
     snapshots/BuildSnapshots.cpp
 )
@@ -60,6 +63,8 @@ if(FMS_BUILD_TESTS)
         tests/test_load_geometry.cpp
         tests/test_observation_history.cpp
         tests/test_snapshots.cpp
+        tests/test_map_planning_context.cpp
+        tests/test_environment_change.cpp
     )
     set_target_properties(fleet_control_planning_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_definitions(fleet_control_planning_tests PRIVATE

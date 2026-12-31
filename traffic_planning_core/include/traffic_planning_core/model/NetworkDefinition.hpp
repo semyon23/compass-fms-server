@@ -13,6 +13,7 @@ struct PositionTolerance {
     double a{};
     double b{};
     double angle{};
+    bool operator==(const PositionTolerance&) const = default;
 };
 
 enum class NodeUsage { Automatic, Transit, Waypoint };
@@ -25,6 +26,7 @@ struct NodeRules {
     Permission rotation{Permission::Automatic};
     bool through{true};
     Permission u_turn{Permission::Automatic}; // Возврат по тому же проезду. По умолчанию только в тупике.
+    bool operator==(const NodeRules&) const = default;
 };
 
 struct Node {
@@ -35,6 +37,7 @@ struct Node {
     std::optional<PositionTolerance> position_tolerance{};
     std::optional<double> heading_tolerance{};
     std::vector<std::string> actions{};
+    bool operator==(const Node&) const = default;
 };
 
 enum class HeadingReference { Global, Tangential };
@@ -44,6 +47,7 @@ struct EdgeCorridor {
     double left{};
     double right{};
     CorridorReference reference{CorridorReference::Center};
+    bool operator==(const EdgeCorridor&) const = default;
 };
 
 struct Edge {
@@ -63,6 +67,7 @@ struct Edge {
     std::optional<double> min_device_height{};
     std::optional<EdgeCorridor> corridor{};
     std::vector<std::string> actions{};
+    bool operator==(const Edge&) const = default;
 };
 
 enum class StationKind { Parking, Waiting, Charging, Loading, Unloading, Custom };
@@ -72,6 +77,7 @@ struct Station {
     StationKind kind{StationKind::Custom};
     Point position;
     std::vector<std::string> approaches{};
+    bool operator==(const Station&) const = default;
 };
 
 enum class ZoneKind { Blocked, SpeedLimit };
