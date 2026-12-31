@@ -69,7 +69,8 @@ bool MapPlanningContext::assignment_current(const assignment::Task& task, snapsh
     if (now.elapsed < start.elapsed || now.wall < start.wall ||
         now.elapsed - start.elapsed >= task.policy_.approach_window || source.lost_freshness(now.elapsed))
         return false;
-    if (review_at_ && start.elapsed < *review_at_ && *review_at_ <= now.elapsed) return false;
+    // Служебное пробуждение само по себе не меняет обстановку на карте.
+    if (motion_at_ && start.elapsed < *motion_at_ && *motion_at_ <= now.elapsed) return false;
     return !crossed_wait_threshold(source.inputs.assignments, now.wall, task.policy_.protection_after_wait);
 }
 

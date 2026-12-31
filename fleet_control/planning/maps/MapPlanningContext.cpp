@@ -3,6 +3,7 @@
 #include "EnvironmentChange.hpp"
 
 #include <limits>
+#include <optional>
 #include <utility>
 
 namespace fleet_control::planning {
@@ -10,6 +11,18 @@ namespace {
 
 namespace traffic = traffic_planning_core;
 using snapshots::Milliseconds;
+
+// Общий review_at включает контрольные 200 мс ядра. Сроки самих роботов
+// могут быть позже. Срок на момент снимка уже рассмотрен этим проходом.
+std::optional<Milliseconds> next_motion_review(const traffic::PlanningResult& result) {
+    std::optional<Milliseconds> next;
+    const auto consider = [&](const auto& report) {
+        if (report.review_at > result.now && (!next || report.review_at < next)) next = report.review_at;
+    };
+    for (const auto& motion : result.motion) consider(motion);
+    for (const auto& plan : result.plans) consider(plan);
+    return next;
+}
 
 bool prepared(const traffic::PlanningEnvironment& environment) {
     return !environment.id.map_id.empty() && environment.id.map_version > 0 && !environment.network().nodes.empty();
@@ -131,7 +144,8 @@ MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) cons
     const traffic::ExecutionFeedback feedback{id(), traffic::ApplicationStatus::Applied};
     auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, *result, feedback);
     if (!next) return {id(), std::unexpected(PlanningFailure{next.error()})};
-    return {id(), std::make_shared<const traffic::PlanningState>(std::move(*next)), result->review_at};
+    return {id(), std::make_shared<const traffic::PlanningState>(std::move(*next)), result->review_at,
+            next_motion_review(*result)};
 }
 
 bool MapPlanningContext::current(const traffic::SnapshotId& source) const {
@@ -172,6 +186,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     state_ = next;
     traffic_pending_ = false;
     review_at_ = review.review_at;
+    motion_at_ = review.motion_at;
     for (auto& [id, robot] : robots_) {
         robot.load_changed_at.reset();
         if (!robot.retired) continue;

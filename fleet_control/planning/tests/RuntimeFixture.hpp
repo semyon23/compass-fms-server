@@ -45,9 +45,11 @@ struct Control {
     snapshots::ClockSample time{fixture::arrival};
     std::vector<std::pair<std::string, std::exception_ptr>> errors;
 
-    PlanningRuntime start(std::uint32_t threads = 1, Calculations calculations = {}) {
+    PlanningRuntime start(std::uint32_t threads = 1, Calculations calculations = {},
+                          snapshots::Milliseconds interval = 200ms) {
         compass_config::Traffic settings;
         settings.planning_threads = threads;
+        settings.planning_review_interval = interval;
         return PlanningRuntime{io, settings, [this] { return time; },
                                [this](std::string_view id, std::exception_ptr error) {
                                    errors.emplace_back(id, error);

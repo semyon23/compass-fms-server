@@ -3,8 +3,10 @@
 #include "planning/PlanningCoordinator.hpp"
 #include "planning/snapshots/BuildSnapshots.hpp"
 
+#include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -33,12 +35,14 @@ class MapReview {
     friend class MapPlanningContext;
     using Outcome = MapResult<std::shared_ptr<const traffic_planning_core::PlanningState>>;
 
-    MapReview(traffic_planning_core::SnapshotId id, Outcome result, snapshots::Milliseconds deadline = {})
-        : source(std::move(id)), outcome(std::move(result)), review_at(deadline) {}
+    MapReview(traffic_planning_core::SnapshotId id, Outcome result, snapshots::Milliseconds deadline = {},
+              std::optional<snapshots::Milliseconds> motion_deadline = {})
+        : source(std::move(id)), outcome(std::move(result)), review_at(deadline), motion_at(motion_deadline) {}
 
     traffic_planning_core::SnapshotId source;
     Outcome outcome;
     snapshots::Milliseconds review_at;
+    std::optional<snapshots::Milliseconds> motion_at;
 };
 
 // Рабочему потоку нужны только неизменяемые данные одного прохода.
@@ -87,6 +91,8 @@ public:
         return assignment_pending_ && !queue_.missions.empty() && !replacement_ && !running_;
     }
     [[nodiscard]] auto review_at() const { return review_at_; }
+    [[nodiscard]] std::uint64_t input_revision() const { return input_revision_; }
+    [[nodiscard]] bool has_paused_assignment() const { return static_cast<bool>(paused_); }
     [[nodiscard]] bool current(const traffic_planning_core::SnapshotId& source) const;
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
@@ -119,6 +125,7 @@ public:
 
 private:
     friend class PlanningRegistry;
+    friend class ReviewSchedule;
     explicit MapPlanningContext(traffic_planning_core::PlanningEnvironment prepared);
 
     struct LoadHold {
@@ -139,6 +146,7 @@ private:
         std::optional<std::uint64_t> load_changed_at{};
         std::uint64_t move_sequence{};
         bool verified{};
+        bool expired{};
 
         [[nodiscard]] snapshots::RobotFrame frame() const;
         [[nodiscard]] bool awaiting_load_state(const traffic_planning_core::PlanningState& state) const;
@@ -152,6 +160,8 @@ private:
     snapshots::MissionQueue queue_;
     std::uint64_t sequence_{};
     std::optional<snapshots::Milliseconds> review_at_;
+    std::optional<snapshots::Milliseconds> motion_at_;
+    std::uint64_t input_revision_{};
     Calculation running_;
     bool dirty_{true};
     bool traffic_pending_{};
@@ -161,6 +171,7 @@ private:
     assignment::Work paused_;
 
     void traffic_changed() {
+        ++input_revision_;
         dirty_ = true;
         paused_.reset();
     }
@@ -169,6 +180,9 @@ private:
         traffic_changed();
         assignment_pending_ = true;
     }
+
+    [[nodiscard]] std::optional<snapshots::Milliseconds>
+    advance_time(snapshots::Milliseconds now, snapshots::Milliseconds state_timeout);
 
     [[nodiscard]] bool assignment_current(const assignment::Task& task, snapshots::ClockSample now) const;
 

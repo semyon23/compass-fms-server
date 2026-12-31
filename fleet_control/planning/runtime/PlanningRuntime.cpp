@@ -1,6 +1,7 @@
 #include "planning/runtime/PlanningRuntime.hpp"
 
 #include "MapJob.hpp"
+#include "ScheduledMap.hpp"
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -16,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -26,8 +28,31 @@ namespace fleet_control::planning::runtime {
 namespace {
 
 namespace asio = boost::asio;
-using Message = std::variant<Request, Outcome>;
+using Message = std::variant<Request, Outcome, Signal>;
 using Inbox = asio::experimental::concurrent_channel<void(boost::system::error_code, Message)>;
+
+struct Channel {
+    std::shared_ptr<Inbox> inbox;
+    std::unique_ptr<ScheduledMap> automatic;
+
+    void close() {
+        if (automatic) automatic->stop();
+        inbox->close();
+    }
+};
+
+Channel make_channel(asio::io_context& control, snapshots::Milliseconds interval,
+                     std::optional<AutomaticPlanning> options) {
+    auto inbox = std::make_shared<Inbox>(control, std::numeric_limits<std::size_t>::max());
+    if (!options) return {inbox, {}};
+    auto notify = [receiver = std::weak_ptr{inbox}](Signal signal) {
+        if (auto channel = receiver.lock())
+            channel->try_send(boost::system::error_code{}, Message{signal});
+    };
+    auto automatic = std::make_unique<ScheduledMap>(control, interval, std::move(*options), notify);
+    notify(Signal::Check);
+    return {inbox, std::move(automatic)};
+}
 
 Outcome compute(const MapJob::Compute& calculate) {
     try {
@@ -59,24 +84,52 @@ struct PlanningRuntime::Impl {
     ReportError report;
     Calculations calculations;
     PlanningRegistry registry;
-    std::map<std::string, std::shared_ptr<Inbox>, std::less<>> inboxes;
+    std::map<std::string, Channel, std::less<>> channels;
+    snapshots::Milliseconds interval;
     asio::thread_pool pool;
     bool stopped{};
 
-    Impl(asio::io_context& io, std::size_t threads, Clock clock, ReportError errors, Calculations operations)
+    Impl(asio::io_context& io, const compass_config::Traffic& traffic, Clock clock,
+         ReportError errors, Calculations operations)
         : control(io), now(std::move(clock)), report(std::move(errors)), calculations(std::move(operations)),
-          pool(threads) {
+          interval(traffic.planning_review_interval),
+          pool(worker_count(traffic.planning_threads, std::thread::hardware_concurrency())) {
         if (!now || !report || !calculations.assess || !calculations.assign)
             throw std::invalid_argument("Missing planning runtime dependency");
     }
 
-    void handle(MapPlanningContext& map, const std::shared_ptr<Inbox>& inbox,
-                MapJob::Finish& pending, Message&& message) {
+    void handle(MapPlanningContext& map, Channel& channel, MapJob::Finish& pending, Message&& message) {
+        auto& automatic = channel.automatic;
         if (auto* result = std::get_if<Outcome>(&message)) {
+            try {
+                if (automatic) automatic->check(map, now().elapsed);
+            } catch (...) {
+                // Возвращаем ошибку через то же завершение, чтобы освободить снимок.
+                *result = std::current_exception();
+            }
             std::exchange(pending, {})(map, now, std::move(*result));
             return;
         }
+        if (auto* signal = std::get_if<Signal>(&message)) {
+            if (*signal == Signal::Check) {
+                automatic->wake();
+                return;
+            }
+            automatic->check(map, now().elapsed);
+            if (auto request = automatic->next(map))
+                start(map, channel.inbox, pending, std::move(*request));
+            return;
+        }
         auto request = std::get<Request>(std::move(message));
+        if (automatic) {
+            automatic->update(map, std::get<Update>(std::move(request)));
+            return;
+        }
+        start(map, channel.inbox, pending, std::move(request));
+    }
+
+    void start(MapPlanningContext& map, const std::shared_ptr<Inbox>& inbox,
+               MapJob::Finish& pending, Request request) {
         if (pending && !map.running())
             throw std::logic_error("Only the map loop can finish an active calculation");
         auto job = prepare_job(map, std::move(request), now, calculations);
@@ -96,10 +149,17 @@ struct PlanningRuntime::Impl {
             auto [error, message] = co_await inbox->async_receive(asio::as_tuple(asio::use_awaitable));
             const auto self = owner.lock();
             if (error || !self || self->stopped) co_return;
+            auto& channel = self->channels.at(id);
+            auto& map = *self->registry.find(id);
             try {
-                self->handle(*self->registry.find(id), inbox, pending, std::move(message));
+                self->handle(map, channel, pending, std::move(message));
             } catch (...) {
                 self->report(id, std::current_exception());
+            }
+            if (self->stopped) co_return;
+            if (auto& automatic = channel.automatic) {
+                automatic->check(map, self->now().elapsed);
+                automatic->enqueue(map);
             }
         }
     }
@@ -107,41 +167,52 @@ struct PlanningRuntime::Impl {
 
 PlanningRuntime::PlanningRuntime(asio::io_context& control, const compass_config::Traffic& traffic,
                                  Clock now, ReportError report, Calculations calculations)
-    : impl_(std::make_shared<Impl>(control, worker_count(traffic.planning_threads, std::thread::hardware_concurrency()),
-                                  std::move(now), std::move(report), std::move(calculations))) {}
+    : impl_(std::make_shared<Impl>(control, traffic, std::move(now), std::move(report), std::move(calculations))) {}
 
 PlanningRuntime::~PlanningRuntime() {
     stop();
 }
 
-MapResult<> PlanningRuntime::add(traffic_planning_core::PlanningEnvironment environment) {
+MapResult<> PlanningRuntime::add(traffic_planning_core::PlanningEnvironment environment,
+                                  std::optional<AutomaticPlanning> automatic) {
     if (impl_->stopped) throw std::logic_error("Planning runtime stopped");
     const auto id = environment.id.map_id;
+    auto channel = make_channel(impl_->control, impl_->interval, std::move(automatic));
     auto added = impl_->registry.add(std::move(environment));
     if (!added) return added;
-    auto inbox = std::make_shared<Inbox>(impl_->control, std::numeric_limits<std::size_t>::max());
-    impl_->inboxes.emplace(id, inbox);
+    auto inbox = channel.inbox;
+    impl_->channels.emplace(id, std::move(channel));
     asio::co_spawn(impl_->control, Impl::run(impl_, id, inbox),
                    [owner = std::weak_ptr{impl_}, id](std::exception_ptr error) {
                        const auto self = owner.lock();
                        if (!error || !self || self->stopped) return;
-                       self->inboxes.at(id)->close();
+                       self->channels.at(id).close();
                        self->report(id, error);
                    });
     return {};
 }
 
+bool PlanningRuntime::post_state(snapshots::LiveState state, StateReceived received) {
+    if (impl_->stopped || !received) return false;
+    const auto found = impl_->channels.find(state.facts.map_id);
+    if (found == impl_->channels.end() || !found->second.automatic) return false;
+    auto update = found->second.automatic->observation(std::move(state), impl_->now(), std::move(received));
+    return post(found->first, std::move(update));
+}
+
 bool PlanningRuntime::post(std::string_view map_id, Request request) {
     if (impl_->stopped) return false;
-    const auto found = impl_->inboxes.find(map_id);
-    return found != impl_->inboxes.end() &&
-           found->second->try_send(boost::system::error_code{}, Message{std::move(request)});
+    const auto found = impl_->channels.find(map_id);
+    if (found == impl_->channels.end()) return false;
+    const auto& channel = found->second;
+    if (channel.automatic && !std::holds_alternative<Update>(request)) return false;
+    return channel.inbox->try_send(boost::system::error_code{}, Message{std::move(request)});
 }
 
 void PlanningRuntime::stop() {
     if (impl_->stopped) return;
     impl_->stopped = true;
-    for (auto& [id, inbox] : impl_->inboxes) inbox->close();
+    for (auto& [id, channel] : impl_->channels) channel.close();
     impl_->pool.stop();
 }
 

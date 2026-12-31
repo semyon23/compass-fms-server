@@ -18,6 +18,7 @@ add_library(fleet_control_planning STATIC
     assignment/Selection.cpp
     assignment/Application.cpp
     maps/MapPlanningContext.cpp
+    maps/ReviewSchedule.cpp
     maps/RobotRecords.cpp
     maps/EnvironmentChange.cpp
     snapshots/ObservationHistory.cpp
@@ -35,6 +36,7 @@ find_package(Threads REQUIRED)
 add_library(fleet_control_planning_runtime STATIC
     runtime/MapJob.cpp
     runtime/PlanningRuntime.cpp
+    runtime/ScheduledMap.cpp
 )
 target_link_libraries(fleet_control_planning_runtime PUBLIC
     fleet_control_planning Boost::headers Threads::Threads
@@ -76,6 +78,8 @@ if(FMS_BUILD_TESTS)
         tests/test_planning_coordinator.cpp
         tests/test_planning_runtime.cpp
         tests/test_runtime_shutdown.cpp
+        tests/test_review_schedule.cpp
+        tests/test_scheduled_maps.cpp
         tests/test_assignment_selection.cpp
         tests/test_assignment_application.cpp
         tests/test_map_adapter.cpp

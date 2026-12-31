@@ -108,6 +108,7 @@ MapResult<snapshots::Change> MapPlanningContext::observe(snapshots::LiveState st
         else inputs_changed();
     }
     robot.verified = true;
+    robot.expired = false;
     return *change;
 }
 

@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -45,6 +46,24 @@ struct Assign {
 
 using Request = std::variant<Update, Assess, Assign>;
 
+struct MissionSelection {
+    assignment::Policy policy;
+    std::function<Candidates(const assignment::Review&)> select;
+    std::function<void(MapResult<assignment::Applied>)> complete;
+};
+
+struct AutomaticPlanning {
+    snapshots::SnapshotContext settings;
+    Search search;
+    std::function<void(MapResult<>)> assessed;
+    std::optional<MissionSelection> missions{};
+};
+
+// Обработчик видит результат каждого State до чтения следующего сообщения карты.
+// Здесь можно подтвердить переход или действие в том же контексте.
+using StateReceived = std::function<void(MapPlanningContext&, const std::string&,
+                                         const MapResult<snapshots::Change>&)>;
+
 // Только эти операции работают в пуле. Аргументы принадлежат неизменяемому снимку.
 struct Calculations {
     std::function<MapReview(Calculation, const Search&)> assess =
@@ -65,7 +84,10 @@ public:
     PlanningRuntime(const PlanningRuntime&) = delete;
     PlanningRuntime& operator=(const PlanningRuntime&) = delete;
 
-    [[nodiscard]] MapResult<> add(traffic_planning_core::PlanningEnvironment environment);
+    [[nodiscard]] MapResult<> add(traffic_planning_core::PlanningEnvironment environment,
+                                  std::optional<AutomaticPlanning> automatic = {});
+    // На автоматической карте запросы расчёта формирует только владелец.
+    [[nodiscard]] bool post_state(snapshots::LiveState state, StateReceived received);
     [[nodiscard]] bool post(std::string_view map_id, Request request);
 
     // Закрывает вход и отбрасывает невыполненные запросы и поздние ответы.
