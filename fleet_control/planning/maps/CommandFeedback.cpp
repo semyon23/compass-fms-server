@@ -1,0 +1,163 @@
+#include "planning/MapPlanningContext.hpp"
+
+#include <cmath>
+#include <utility>
+
+namespace fleet_control::planning {
+namespace {
+
+namespace traffic = traffic_planning_core;
+using dispatch::Delivery;
+using dispatch::Handling;
+using dispatch::RobotReply;
+using snapshots::Milliseconds;
+
+bool matches_visit(const traffic::TransportNetwork& graph, const dispatch::Command& command,
+                   const RobotReply& reply) {
+    const bool rejected = reply.result == RobotReply::Result::Rejected;
+    if (reply.result == RobotReply::Result::Completed) {
+        if (reply.visit != command.next.edges.size() || reply.waiting_for_release) return false;
+    } else if (!rejected && reply.result != RobotReply::Result::Accepted) return false;
+    if (rejected && !command.previous)
+        return !reply.visit && reply.node == command.next.origin && !reply.waiting_for_release;
+    const auto& route = rejected ? command.previous->issued : command.next;
+    if (command.previous && reply.visit < command.previous->confirmed_visit) return false;
+    if (reply.visit > route.base_end || (reply.waiting_for_release && reply.visit != route.base_end)) return false;
+    if (!reply.visit) return reply.node == route.origin;
+    const auto edge = graph.edges.find(route.edges.at(reply.visit - 1));
+    return edge != graph.edges.end() && edge->second.edge.to == reply.node;
+}
+
+bool stopped(const traffic::TransportNetwork& graph, const dispatch::Command& command,
+             const RobotReply& reply, const snapshots::MotionFacts& facts) {
+    if (!facts.idle || facts.driving || facts.operating || facts.interrupted || facts.route_pending ||
+        facts.next_edge || !facts.mission_id.empty() || facts.node_id != reply.node ||
+        facts.speed_mps.value_or(0.) != 0. || facts.angular_speed.value_or(0.) != 0.) return false;
+    const auto point = graph.nodes.at(reply.node).point.position;
+    if (std::hypot(facts.position.x - point.x, facts.position.y - point.y) > command.next.position_tolerance_m)
+        return false;
+    if (reply.result == RobotReply::Result::Rejected) return facts.order_id != command.next.id.order_id;
+    return facts.order_id == command.next.id.order_id && facts.order_update == command.order_update &&
+           facts.node_sequence % 2 == 0 && facts.node_sequence / 2 == reply.visit;
+}
+
+snapshots::ConfirmedMove progress(const dispatch::Command& command, const RobotReply& reply) {
+    const bool rejected = reply.result == RobotReply::Result::Rejected;
+    return {rejected ? command.previous->issued : command.next, command.binding.mission.mission_id,
+            rejected ? command.previous->order_update : command.order_update,
+            reply.visit, reply.node, reply.waiting_for_release, command.previous ? command.previous->attempt : 1u};
+}
+
+} // namespace
+
+MapResult<Handling> MapPlanningContext::report_command(const dispatch::Ticket& ticket, dispatch::Report report,
+                                                       Milliseconds now) {
+    if (!ticket || !ticket->command) return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
+    const auto& id = ticket->command->next.id.robot_id;
+    const auto invalid = std::unexpected(PlanningFailure{MapFailure::InvalidCommand, id});
+    const auto it = robots_.find(id);
+    if (it == robots_.end() || ticket->checked_on.environment != environment_->id) return invalid;
+    auto& robot = it->second;
+    if (robot.settled && robot.settled->ticket == ticket && robot.settled->report == report)
+        return Handling::Duplicate;
+    if (!robot.pending || robot.pending->ticket != ticket) return invalid;
+    auto& pending = *robot.pending;
+    if (now < pending.handed_at.value_or(pending.installed_at))
+        return std::unexpected(PlanningFailure{MapFailure::InvalidTime, id});
+
+    if (const auto* delivery = std::get_if<Delivery>(&report)) {
+        if (*delivery == Delivery::CancelledBeforeSend) {
+            if (pending.handed_at) return invalid;
+            return apply_outcome(robot, Handling::CancelledBeforeSend);
+        }
+        if (!pending.handed_at) return invalid;
+        if (*delivery == Delivery::Unknown) {
+            if (pending.unknown) return Handling::Duplicate;
+            return apply_outcome(robot, Handling::Unknown);
+        }
+        if (*delivery != Delivery::Acknowledged) return invalid;
+        if (pending.acknowledged) return Handling::Duplicate;
+        pending.acknowledged = true;
+        return Handling::AwaitingRobot;
+    }
+
+    const auto& reply = std::get<RobotReply>(report);
+    if (!pending.handed_at || reply.add_attempt != pending.add_attempt ||
+        !matches_visit(environment_->network(), *ticket->command, reply)) return invalid;
+    if (pending.reply) {
+        const auto& prior = *pending.reply;
+        if (prior.visit > reply.visit) return invalid;
+        // Начальная ревизия 0 в статусе ещё не подтверждает, что робот принял первый order.
+        const bool initial = !ticket->command->previous && prior.visit == 0;
+        const bool final = reply.result == RobotReply::Result::Completed;
+        if (prior.result != reply.result &&
+            (prior.result != RobotReply::Result::Accepted || (!initial && !final))) return invalid;
+    }
+    pending.reply = reply;
+    return reconcile_command(robot, now);
+}
+
+MapResult<Handling> MapPlanningContext::reconcile_command(Robot& robot, Milliseconds now) {
+    const auto& pending = *robot.pending;
+    const auto& command = *pending.ticket->command;
+    const auto& reply = *pending.reply;
+    const auto& seen = *robot.history.latest();
+    if (!robot.verified || robot.expired || seen.sequence <= pending.after_sequence ||
+        seen.observed_at < *pending.handed_at || seen.observed_at > now ||
+        now - seen.observed_at > pending.state_timeout ||
+        seen.state.stamp.session.dispatch_instance != command.dispatch_instance) return Handling::AwaitingState;
+
+    const bool completed = reply.result == RobotReply::Result::Completed;
+    if (completed || (reply.result == RobotReply::Result::Rejected && !command.previous)) {
+        if (!stopped(environment_->network(), command, reply, seen.state.facts)) return Handling::AwaitingState;
+        return apply_outcome(robot, completed ? Handling::Accepted : Handling::Rejected);
+    }
+    auto move = progress(command, reply);
+    if (!snapshots::confirms_boundary(*environment_, seen.state, move)) return Handling::AwaitingState;
+    const auto outcome = reply.result == RobotReply::Result::Accepted ? Handling::Accepted : Handling::Rejected;
+    return apply_outcome(robot, outcome, std::move(move));
+}
+
+MapResult<Handling> MapPlanningContext::apply_outcome(Robot& robot, Handling outcome,
+                                                      std::optional<snapshots::ConfirmedMove> move) {
+    auto& pending = *robot.pending;
+    const auto& ticket = *pending.ticket;
+    traffic::CommandFeedback feedback{ticket.checked_on, dispatch::installed(ticket)};
+    switch (outcome) {
+    case Handling::Unknown: feedback.receipt.outcome = traffic::CommandOutcome::Unknown; break;
+    case Handling::Accepted: feedback.receipt.outcome = traffic::CommandOutcome::Accepted; break;
+    case Handling::Rejected: feedback.receipt.outcome = traffic::CommandOutcome::Rejected; break;
+    case Handling::CancelledBeforeSend: feedback.receipt.outcome = traffic::CommandOutcome::CancelledBeforeSend; break;
+    default: return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
+    }
+    auto next = traffic::TrafficPlanner{}.apply_feedback(*state_, feedback);
+    if (!next) return std::unexpected(PlanningFailure{next.error(), ticket.command->next.id.robot_id});
+    auto updated = std::make_shared<const traffic::PlanningState>(std::move(*next));
+    if (outcome == Handling::Unknown) {
+        pending.unknown = true;
+    } else {
+        dispatch::Report final = Delivery::CancelledBeforeSend;
+        if (pending.reply) final = std::move(*pending.reply);
+        robot.settled = SettledCommand{pending.ticket, std::move(final)};
+        if (outcome == Handling::Accepted && !move) {
+            // До подтверждения стоянки в новом расчёте все выданные права сохраняются.
+            robot.wait.interrupt(observations_.waits());
+            robot.retired = ticket.command->next.id;
+            robot.binding_stopped = true;
+            robot.move.reset();
+        } else if (move) {
+            if (!robot.move) robot.move_sequence = pending.after_sequence;
+            robot.observe_wait(*environment_, observations_.waits(), *move);
+            robot.move = std::move(move);
+        }
+        robot.pending.reset();
+    }
+    state_ = std::move(updated);
+    ++robot.revision;
+    pending_validation_.reset();
+    movements_.reset();
+    traffic_changed();
+    return outcome;
+}
+
+} // namespace fleet_control::planning

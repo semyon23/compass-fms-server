@@ -127,16 +127,6 @@ prepare(const traffic::PlanningEnvironment& environment, const traffic::RobotPla
                    update, plan.horizon_speed_limits_mps};
 }
 
-traffic::ExecutionFeedback unissued(const traffic::PlanningResult& result) {
-    traffic::ExecutionFeedback feedback{result.source, traffic::ApplicationStatus::Applied};
-    if (result.plans.empty()) return feedback;
-    auto& commands = feedback.commands.emplace();
-    for (const auto& plan : result.plans) {
-        if (!plan.required.empty()) commands.emplace(plan.robot_id, traffic::CommandReceipt{});
-    }
-    return feedback;
-}
-
 traffic::CommandReceipt installed(const Reservation& reservation) {
     const auto& command = *reservation.command;
     const auto& path = command.next;

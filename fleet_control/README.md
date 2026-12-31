@@ -83,6 +83,18 @@ The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps 
 5. For each ticket call `PreparedRequest::take` on the owner immediately before handing the request to the transport. This checks identity, freshness and protection again. A ticket can be used once. If handoff fails, keep the pending protection until the outcome is reconciled. Preserve the request for reconciliation.
 6. Rebuild Control and Dispatch together with [the shared schema](../proto/fms_types.proto). The route carries speed limits, intermediate polyline points, corridor dimensions, orientation, equipment constraints and position tolerances. An older Dispatch can ignore these additional fields.
 
+### Resolving a Dispatch command
+
+Keep the prepared request and its exact ticket on the map owner. Deliver transport events through `runtime::Update`. The [Dispatch adapter](fleet/DispatchReplies.cpp) translates protobuf messages. The [map owner](planning/maps/CommandFeedback.cpp) checks them against robot observations. The [traffic core](../traffic_planning_core/src/state/CommandFeedback.cpp) updates the rights for one command in the current planning state.
+
+1. Before handoff, use `report_command(ticket, Delivery::CancelledBeforeSend, now)` only if the request will never be sent. A failed freshness check alone leaves the reservation in place. Once `take` succeeds, this cancellation is forbidden.
+2. On a successful RPC, call `PreparedRequest::acknowledge`. The robot still needs to confirm the order. Submit mission stream updates to `observe` with the instance ID of that stream. The adapter retains one early status until the RPC reply identifies the mission and step start times. Forward each live State to the normal map observation path. Either source may arrive first.
+3. On transport failure or timeout, report `Delivery::Unknown`. Keep the entire possible route protected. Use `observation_request()` and `reconcile` for a scoped read. Verify the Dispatch instance, Add attempt, step, effective route including the horizon, released count and revision. A failed read or an unpublished revision does not release space.
+4. The robot State must be fresh, newer than the handoff observation and consistent with the order, update, node visit and route. An update rejection needs the old order update. A failed start needs an explicit order rejection and evidence that the robot remains parked at the origin. A completed movement needs the final order and a confirmed stop at its destination. The next planning cycle then verifies the stationary footprint.
+5. Settle each member of a group independently. A repeated final receipt has no effect. A rejected command blocks another automatic attempt for that binding until reconciliation or release. A separate [passage receipt](planning/dispatch/Passages.cpp) records a queue pass only after the core accepts motion through the relevant visit.
+
+These in-memory handlers do not initiate network calls. Durable recovery and the switch of the running service are separate integration steps.
+
 ### Running independent maps
 
 Create one [PlanningRuntime](planning/include/planning/runtime/PlanningRuntime.hpp) on the single Control event thread. Pass the Control `io_context`, the validated `config.service.traffic` settings, a function that samples the Control clocks, and an error reporter that does not throw. Register each physically independent map once with `add`. Each map has one coroutine. All maps share a worker pool. A positive `planning_threads` sets its size at startup. With `auto`, use one fewer than the reported hardware thread count, with a minimum of one worker.

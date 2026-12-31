@@ -202,5 +202,128 @@ TEST_CASE("A discarded cycle cannot silently contain an installed command", "[cy
     CHECK(apply_to(fleet, result, feedback) == std::unexpected(PlanningError::FeedbackMismatch));
 }
 
+TEST_CASE("One delayed receipt updates only its rights on the latest map", "[cycle]") {
+    ReservationFixture fleet;
+    const auto plan = select_base(fleet, {1});
+    const auto batch = responses(plan, Installed);
+    complete(fleet, plan, batch);
+    CommandFeedback report{plan.source, batch.commands->at("R1")};
+    report.receipt.outcome = Unknown;
+    const auto installed = fleet.state;
+    fleet.state = fleet.planner.apply_feedback(fleet.state, report).value();
+    CHECK(fleet.state.reservations == installed.reservations);
+    CHECK(fleet.planner.apply_feedback(fleet.state, report) == fleet.state);
+    report.receipt.outcome = CancelledBeforeSend;
+    CHECK(fleet.planner.apply_feedback(fleet.state, report) == std::unexpected(PlanningError::FeedbackMismatch));
+
+    fleet.advance(fleet.snapshot.now + 100ms);
+    fleet.accept();
+    const auto newer = fleet.state;
+    REQUIRE(newer.last_applied != plan.source);
+    report.receipt.outcome = Accepted;
+    const auto accepted = fleet.planner.apply_feedback(newer, report).value();
+    CHECK(accepted.last_applied == newer.last_applied);
+    CHECK(accepted.last_feedback == newer.last_feedback);
+    CHECK(accepted.last_time == newer.last_time);
+    CHECK(accepted.observations == newer.observations);
+    CHECK(accepted.reservations.robots.at("R1").occupancy == newer.reservations.robots.at("R1").occupancy);
+    CHECK(accepted.reservations.robots.at("R1").route->base_end == 2);
+    CHECK_FALSE(accepted.reservations.robots.at("R1").route->pending);
+    CHECK(accepted.reservations.blocker("R2", location(8))->protection == Protection::Committed);
+    CHECK(fleet.planner.apply_feedback(accepted, report) == accepted);
+    report.receipt.outcome = Rejected;
+    CHECK(fleet.planner.apply_feedback(accepted, report) == std::unexpected(PlanningError::FeedbackMismatch));
+}
+
+TEST_CASE("Rejection restores the exact former route and drops only this suffix", "[cycle]") {
+    ReservationFixture fleet;
+    const auto plan = select_base(fleet);
+    auto batch = responses(plan, Installed);
+    ++batch.commands->at("R1").execution->revision;
+    const auto& original = plan.reservations.robots.at("R1");
+    complete(fleet, plan, batch);
+    CommandFeedback report{plan.source, batch.commands->at("R1")};
+    auto expected = original.route;
+    SECTION("robot refused the update") {
+        report.receipt.outcome = Rejected;
+        expected->rejected_command = "cmd";
+    }
+    SECTION("cancelled before transmission") { report.receipt.outcome = CancelledBeforeSend; }
+    const auto next = fleet.planner.apply_feedback(fleet.state, report).value();
+    const auto& after = next.reservations.robots.at("R1");
+    CHECK(after.route == expected);
+    CHECK(after.committed == original.committed);
+    CHECK(after.occupancy == original.occupancy);
+    CHECK(next.commands.at("R1").ids.contains("cmd"));
+    CHECK(next.reservations.blocker("R2", location(5)));
+    CHECK_FALSE(next.reservations.blocker("R2", location(8)));
+    CHECK(fleet.planner.apply_feedback(next, report) == next);
+}
+
+TEST_CASE("A late reply cannot stand in for another command or missing protection", "[cycle]") {
+    ReservationFixture fleet;
+    const auto plan = select_base(fleet);
+    const auto batch = responses(plan, Installed);
+    complete(fleet, plan, batch);
+    CommandFeedback report{plan.source, batch.commands->at("R1")};
+    report.receipt.outcome = Accepted;
+    SECTION("other snapshot") { ++report.installed_on.sequence; }
+    SECTION("other map version") { ++report.installed_on.environment.map_version; }
+    SECTION("other command") { report.receipt.command_id = "earlier"; }
+    SECTION("other mission") { report.receipt.request_id = "other"; }
+    SECTION("other robot") { report.receipt.execution->robot_id = "R2"; }
+    SECTION("other revision") { ++report.receipt.execution->revision; }
+    SECTION("other edge") { report.receipt.issued_edges.back() = "different"; }
+    SECTION("missing execution") { report.receipt.execution.reset(); }
+    SECTION("not a final or unknown outcome") { report.receipt.outcome = NotIssued; }
+    SECTION("right removed independently") { fleet.state.reservations.robots.at("R1").committed.pop_back(); }
+    const auto before = fleet.state;
+    CHECK(fleet.planner.apply_feedback(fleet.state, report) == std::unexpected(PlanningError::FeedbackMismatch));
+    CHECK(fleet.state == before);
+}
+
+TEST_CASE("A late outcome invalidates only the owner and its direct base dependencies", "[cycle]") {
+    ReservationFixture fleet;
+    const auto result = select_base(fleet);
+    const auto batch = responses(result, Installed);
+    complete(fleet, result, batch);
+    auto& watches = fleet.state.base_dependencies.emplace();
+    watches.source = result.source;
+    watches.holds["R1"] = {};
+    watches.holds["R2"].obstacle = ReservationConflict{"R1"};
+    watches.trial_holds["R3"].obstacle = ReservationConflict{"R1"};
+    watches.holds["R4"].obstacle = ReservationConflict{"R5"};
+    watches.recorded = watches.size();
+
+    CommandFeedback reply{result.source, batch.commands->at("R1")};
+    reply.receipt.outcome = Rejected;
+    const auto after = fleet.planner.apply_feedback(fleet.state, reply).value();
+    REQUIRE(after.base_dependencies);
+    CHECK(after.base_dependencies->recorded == 1);
+    CHECK(after.base_dependencies->size() == 1);
+    CHECK(after.base_dependencies->holds.at("R4") == watches.holds.at("R4"));
+}
+
+TEST_CASE("A rejected reroute restores the route revision at the stitch", "[cycle]") {
+    SippFixture fleet(detour());
+    fleet.set_path("R1", "A", {"ab", "bd"}, 0);
+    fleet.context().first_blocked_edge = 0;
+    request_move(fleet, "R1", "D");
+    const auto plan = select_base(fleet);
+    REQUIRE(plan.plans.front().decision == Decision::Reroute);
+    auto batch = responses(plan, Installed);
+    ++batch.commands->at("R1").execution->revision;
+    complete(fleet, plan, batch);
+    CommandFeedback report{plan.source, batch.commands->at("R1")};
+    report.receipt.outcome = Rejected;
+    fleet.state = fleet.planner.apply_feedback(fleet.state, report).value();
+    const auto& route = *fleet.state.reservations.robots.at("R1").route;
+    CHECK(route.execution == fleet.execution().id);
+    CHECK(route.edges.empty());
+    CHECK_FALSE(route.pending);
+    fleet.snapshot.movements.clear();
+    CHECK(fleet.plan().has_value());
+}
+
 } // namespace
 } // namespace traffic_planning_core::test

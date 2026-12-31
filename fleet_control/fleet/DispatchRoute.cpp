@@ -7,6 +7,7 @@
 #include <iterator>
 #include <numbers>
 #include <string_view>
+#include <utility>
 
 namespace fleet_control::planning::dispatch::route {
 namespace {
@@ -132,7 +133,7 @@ std::expected<void, Issue> check_current(const traffic::PlanningEnvironment& env
     return {};
 }
 
-std::expected<fms::dispatch::v1::RouteTail, Issue>
+std::expected<Replacement, Issue>
 replace(const traffic::PlanningEnvironment& environment, const Command& command, const api::MoveStep& current) {
     fms::dispatch::v1::RouteTail tail;
     const auto anchor = static_cast<std::uint32_t>(command.previous_end());
@@ -143,7 +144,7 @@ replace(const traffic::PlanningEnvironment& environment, const Command& command,
     api::MoveStep checked;
     if (!fms::move_tail::rebuild(current, tail, anchor + 1, command.released_nodes(), order, checked).empty())
         return std::unexpected(Issue::InvalidStep);
-    return tail;
+    return Replacement{std::move(tail), std::move(checked)};
 }
 
 } // namespace fleet_control::planning::dispatch::route

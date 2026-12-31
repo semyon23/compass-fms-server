@@ -193,6 +193,7 @@ MapResult<> MapPlanningContext::release_assignment(const std::string& id,
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
     ++robot.revision;
     robot.binding.reset();
+    robot.settled.reset();
     robot.binding_stopped = false;
     inputs_changed();
     return {};

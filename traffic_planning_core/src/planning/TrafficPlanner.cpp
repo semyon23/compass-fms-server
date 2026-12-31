@@ -7,6 +7,7 @@
 #include "coordination/deadlocks/Returns.hpp"
 #include "coordination/flow/Review.hpp"
 #include "coordination/flow/BaseChecks.hpp"
+#include "state/CommandFeedback.hpp"
 #include "state/PlanningCycle.hpp"
 #include "state/Reconnection.hpp"
 #include "network/NetworkBuilder.hpp"
@@ -569,6 +570,11 @@ TrafficPlanner::apply_feedback(const PlanningState& state, const PlanningResult&
     if (feedback.source != result.source) return std::unexpected(PlanningError::FeedbackMismatch);
     if (const auto valid = check_snapshot(result.source, state); !valid) return std::unexpected(valid.error());
     return state::apply(state, result, feedback);
+}
+
+std::expected<PlanningState, PlanningError>
+TrafficPlanner::apply_feedback(const PlanningState& state, const CommandFeedback& feedback) const {
+    return state::resolve_command(state, feedback);
 }
 
 } // namespace traffic_planning_core

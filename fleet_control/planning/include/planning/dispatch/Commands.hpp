@@ -4,6 +4,7 @@
 #include "traffic_planning_core/ExecutionFeedback.hpp"
 #include "traffic_planning_core/PlanningEnvironment.hpp"
 #include "traffic_planning_core/PlanningResult.hpp"
+#include "traffic_planning_core/PlanningState.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace fleet_control::planning::dispatch {
@@ -61,11 +63,32 @@ struct Reservation {
 using Ticket = std::shared_ptr<const Reservation>;
 using Tickets = std::vector<Ticket>;
 
+// Ответ RPC не удостоверяет приём заказа роботом.
+enum class Delivery { CancelledBeforeSend, Acknowledged, Unknown };
+enum class Handling {
+    CancelledBeforeSend, AwaitingDispatch, AwaitingRobot, Unknown, AwaitingState, Accepted, Rejected, Duplicate
+};
+
+struct RobotReply {
+    enum class Result { Accepted, Rejected, Completed };
+    Result result;
+    std::size_t visit;
+    std::string node;
+    bool waiting_for_release{};
+    std::uint32_t add_attempt{};
+    bool operator==(const RobotReply&) const = default;
+};
+
+using Report = std::variant<Delivery, RobotReply>;
+
 [[nodiscard]] std::expected<Command, Issue>
 prepare(const traffic_planning_core::PlanningEnvironment& environment, const traffic_planning_core::RobotPlan& plan,
         const assignment::Binding& binding, const snapshots::RobotFrame& robot, double start_tolerance_m);
 
-[[nodiscard]] traffic_planning_core::ExecutionFeedback unissued(const traffic_planning_core::PlanningResult& result);
+[[nodiscard]] traffic_planning_core::ExecutionFeedback unissued(const traffic_planning_core::PlanningResult& result,
+                                                                const traffic_planning_core::PlanningState& prior);
+void admit_passages(traffic_planning_core::ExecutionFeedback& feedback,
+                    const traffic_planning_core::PlanningResult& result);
 [[nodiscard]] traffic_planning_core::CommandReceipt installed(const Reservation& reservation);
 
 } // namespace fleet_control::planning::dispatch

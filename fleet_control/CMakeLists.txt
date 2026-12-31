@@ -16,6 +16,7 @@ add_executable(fleet_control fc_main.cpp
         fleet/PlanningInputs.cpp
         fleet/PlanningObservations.cpp
         fleet/DispatchCommands.cpp
+        fleet/DispatchReplies.cpp
         fleet/DispatchRoute.cpp
         fleet/Availability.cpp
         fleet/AvailabilityTracker.cpp
@@ -167,6 +168,7 @@ if(FMS_BUILD_TESTS)
             fleet/PlanningInputs.cpp
             fleet/PlanningObservations.cpp
             fleet/DispatchCommands.cpp
+            fleet/DispatchReplies.cpp
             fleet/DispatchRoute.cpp
             unit_tests/test_planning_inputs.cpp
             unit_tests/test_planning_observations.cpp

@@ -43,6 +43,9 @@ public:
     [[nodiscard]] std::expected<PlanningState, PlanningError>
     apply_feedback(const PlanningState& state, const PlanningResult& result,
                    const ExecutionFeedback& feedback) const;
+
+    [[nodiscard]] std::expected<PlanningState, PlanningError>
+    apply_feedback(const PlanningState& state, const CommandFeedback& feedback) const;
 };
 
 } // namespace traffic_planning_core

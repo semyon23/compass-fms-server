@@ -90,7 +90,7 @@ MapPlanningContext::install_commands(const dispatch::Offers& offers, std::span<c
         return dispatch::Tickets{};
     }
 
-    auto feedback = dispatch::unissued(*window_->result);
+    auto feedback = dispatch::unissued(*window_->result, *window_->work->prior);
     dispatch::Tickets tickets;
     std::set<std::string> ids;
     for (const auto& [robot, id] : selected) {
@@ -106,33 +106,39 @@ MapPlanningContext::install_commands(const dispatch::Offers& offers, std::span<c
         tickets.push_back(std::move(ticket));
     }
 
+    dispatch::admit_passages(feedback, *window_->result);
     // Пересобираем состояние из входа этого прохода, без повторного применения к состоянию NotIssued.
     auto next = traffic::TrafficPlanner{}.apply_feedback(*window_->work->prior, *window_->result, feedback);
     if (!next) return std::unexpected(PlanningFailure{next.error()});
     const auto expiry = window_->expires_at;
+    const auto timeout = window_->work->state_timeout;
     state_ = std::make_shared<const traffic::PlanningState>(std::move(*next));
     traffic_changed();
     movements_.reset();
     for (const auto& ticket : tickets) {
         auto& robot = robots_.at(ticket->command->next.id.robot_id);
-        robot.pending = PendingCommand{ticket, input_revision_, now, expiry};
+        robot.pending = PendingCommand{ticket, input_revision_, now, expiry, timeout};
+        robot.settled.reset();
         ++robot.revision;
     }
     return tickets;
 }
 
-MapResult<> MapPlanningContext::take_command(const dispatch::Ticket& ticket, Milliseconds now) {
+MapResult<> MapPlanningContext::take_command(const dispatch::Ticket& ticket, Milliseconds now,
+                                              std::uint32_t add_attempt) {
     if (!ticket || !ticket->command) return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
     const auto& robot = ticket->command->next.id.robot_id;
     const auto entry = robots_.find(robot);
     if (entry == robots_.end() || !entry->second.pending || entry->second.pending->ticket != ticket)
         return std::unexpected(PlanningFailure{MapFailure::InvalidCommand, robot});
     auto& pending = *entry->second.pending;
-    if (pending.handed_off) return std::unexpected(PlanningFailure{MapFailure::AlreadyHandedOff, robot});
+    if (pending.handed_at) return std::unexpected(PlanningFailure{MapFailure::AlreadyHandedOff, robot});
     if (replacement_ || pending.revision != input_revision_ || now < pending.installed_at ||
         now >= pending.expires_at || !protected_by(*state_, *ticket))
         return std::unexpected(PlanningFailure{MapFailure::OutdatedResult, robot});
-    pending.handed_off = true;
+    pending.handed_at = now;
+    pending.after_sequence = entry->second.history.latest()->sequence;
+    pending.add_attempt = add_attempt;
     return {};
 }
 

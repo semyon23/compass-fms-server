@@ -79,6 +79,7 @@ std::optional<movement::Hold> MapPlanningContext::Robot::movement_hold(const Map
     if (binding->source.environment != work.environment->id) return Hold::EnvironmentChanged;
     if (pending) return Hold::PendingCommand;
     if (binding_stopped || retired) return Hold::Stopped;
+    if (settled && settled->rejected()) return Hold::Unreconciled;
     if (load) return Hold::PendingLoad;
     if (work.prior->unreconciled.contains(id) || work.prior->connection_losses.contains(id))
         return Hold::Unreconciled;

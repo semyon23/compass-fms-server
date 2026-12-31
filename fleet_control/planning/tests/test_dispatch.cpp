@@ -242,6 +242,17 @@ TEST_CASE("An automatic map reviews installed rights without repeating the comma
     REQUIRE(batches.size() == 1);
     REQUIRE(batches.front().value().size() == 1);
     CHECK(reviews.back().has_value());
+    const auto ticket = batches.front().value().front();
+    const auto count = reviews.size();
+    std::optional<MapResult<dispatch::Handling>> feedback;
+    REQUIRE(runtime.post("floor", Update{[&](MapPlanningContext& map) {
+        map.take_command(ticket, control.time.elapsed).value();
+        feedback = map.report_command(ticket, dispatch::Delivery::Unknown, control.time.elapsed);
+    }}));
+    REQUIRE(control.until([&] { return feedback && reviews.size() > count; }));
+    CHECK(feedback->value() == dispatch::Handling::Unknown);
+    CHECK(reviews.back().has_value());
+    CHECK(batches.size() == 1);
     CHECK(control.errors.empty());
 }
 

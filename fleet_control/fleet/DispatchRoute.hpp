@@ -12,7 +12,12 @@ build(const traffic_planning_core::PlanningEnvironment& environment, const Comma
 check_current(const traffic_planning_core::PlanningEnvironment& environment, const Command& command,
               const fms::v1::MoveStep& current);
 
-[[nodiscard]] std::expected<fms::dispatch::v1::RouteTail, Issue>
+struct Replacement {
+    fms::dispatch::v1::RouteTail tail;
+    fms::v1::MoveStep effective;
+};
+
+[[nodiscard]] std::expected<Replacement, Issue>
 replace(const traffic_planning_core::PlanningEnvironment& environment, const Command& command,
         const fms::v1::MoveStep& current);
 

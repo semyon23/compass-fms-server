@@ -2,6 +2,21 @@
 
 #include <algorithm>
 
+namespace traffic_planning_core {
+
+bool RobotPlan::covers(const PassageKey& key) const {
+    const auto& passage = key.passage;
+    if (robot_id != passage.robot_id || request_id != key.request_id || passage.visit <= previous_end ||
+        passage.visit > base_end || base_end > edges.size()) return false;
+    if (passage.on_lane) return edges[passage.visit - 1] == passage.element_id;
+    const auto offset = passage.visit - previous_end;
+    if (offset > required.size() / 2) return false;
+    const auto& node = required[2 * offset - 1];
+    return std::ranges::find(node.resources, ResourceUse{NodeUse{passage.element_id}}) != node.resources.end();
+}
+
+} // namespace traffic_planning_core
+
 namespace traffic_planning_core::state {
 namespace {
 
@@ -17,11 +32,7 @@ bool covers(const PlanningResult& result, const CommandBatch& batch, const Passa
         return false;
     }
     const auto plan = std::ranges::find(result.plans, passage.robot_id, &RobotPlan::robot_id);
-    if (plan == result.plans.end() || plan->request_id != event.passage.request_id ||
-        passage.visit <= plan->previous_end || passage.visit > plan->base_end) return false;
-    if (passage.on_lane) return plan->edges[passage.visit - 1] == passage.element_id;
-    const auto& node = plan->required[2 * (passage.visit - plan->previous_end) - 1];
-    return std::ranges::find(node.resources, ResourceUse{NodeUse{passage.element_id}}) != node.resources.end();
+    return plan != result.plans.end() && plan->covers(event.passage);
 }
 
 bool admit(PassageQueue& queue, const PlanningResult& result, const PassageReceipt& receipt,

@@ -113,6 +113,25 @@ TEST_CASE("Admission to the queue must be covered by the actual command", "[cycl
     CHECK(apply_to(fleet, result, feedback) == std::unexpected(PlanningError::FeedbackMismatch));
 }
 
+TEST_CASE("Settling a crossing command never counts as physical passage", "[cycle][delivery]") {
+    auto fleet = contest();
+    const auto result = select_base(fleet);
+    auto batch = responses(result, Installed);
+    batch.passages.push_back({south(), "cmd", PassageOutcome::Admitted});
+    complete(fleet, result, batch);
+    CommandFeedback reply{result.source, batch.commands->at("R2")};
+    SECTION("unknown") { reply.receipt.outcome = Unknown; }
+    SECTION("accepted") { reply.receipt.outcome = Accepted; }
+    SECTION("rejected") { reply.receipt.outcome = Rejected; }
+    SECTION("not handed off") { reply.receipt.outcome = CancelledBeforeSend; }
+    const auto next = fleet.planner.apply_feedback(fleet.state, reply).value();
+    const auto& waiting = next.queue.at(west());
+    const bool retained = reply.receipt.outcome == Accepted || reply.receipt.outcome == Unknown;
+    CHECK(waiting.admitted.contains(south()) == retained);
+    CHECK(waiting.passed.empty());
+    CHECK(fleet.planner.apply_feedback(next, reply) == next);
+}
+
 TEST_CASE("Keeping a complete route needs no fabricated command receipt", "[cycle][delivery]") {
     MotionFixture fleet(timed_path(), 3);
     const auto result = select_base(fleet);

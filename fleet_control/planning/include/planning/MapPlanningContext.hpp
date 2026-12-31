@@ -69,6 +69,7 @@ struct MapCalculation {
     movement::Holds holds;
     dispatch::Mode command_mode{dispatch::Mode::Observe};
     double start_tolerance_m{};
+    snapshots::Milliseconds state_timeout{};
     std::optional<traffic_planning_core::AdmissionOptions> admission{};
     std::shared_ptr<const traffic_planning_core::DecisionBatch> to_validate{};
     // Только для смены версии. Старая защита нужна для сверки после пересчёта.
@@ -128,7 +129,10 @@ public:
     [[nodiscard]] MapResult<dispatch::Tickets> install_commands(const dispatch::Offers& offers,
                                                                 std::span<const dispatch::Selection> selected,
                                                                 snapshots::Milliseconds now);
-    [[nodiscard]] MapResult<> take_command(const dispatch::Ticket& ticket, snapshots::Milliseconds now);
+    [[nodiscard]] MapResult<> take_command(const dispatch::Ticket& ticket, snapshots::Milliseconds now,
+                                           std::uint32_t add_attempt = 0);
+    [[nodiscard]] MapResult<dispatch::Handling> report_command(const dispatch::Ticket& ticket,
+                                                               dispatch::Report report, snapshots::Milliseconds now);
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
     [[nodiscard]] MapResult<snapshots::Change> observe(snapshots::LiveState state, snapshots::ClockSample now,
@@ -177,11 +181,27 @@ private:
         std::uint64_t revision;
         snapshots::Milliseconds installed_at;
         snapshots::Milliseconds expires_at;
-        bool handed_off{};
+        snapshots::Milliseconds state_timeout;
+        std::optional<snapshots::Milliseconds> handed_at{};
+        std::uint64_t after_sequence{};
+        std::uint32_t add_attempt{};
+        bool acknowledged{};
+        bool unknown{};
+        std::optional<dispatch::RobotReply> reply{};
+    };
+    struct SettledCommand {
+        dispatch::Ticket ticket;
+        dispatch::Report report;
+
+        [[nodiscard]] bool rejected() const {
+            const auto* reply = std::get_if<dispatch::RobotReply>(&report);
+            return reply && reply->result == dispatch::RobotReply::Result::Rejected;
+        }
     };
     struct Robot {
         snapshots::ObservationHistory history;
         std::optional<PendingCommand> pending{};
+        std::optional<SettledCommand> settled{};
         snapshots::AssignmentAccess access{};
         std::optional<assignment::Binding> binding{};
         std::optional<std::string> station_id{};
@@ -260,6 +280,9 @@ private:
     void prepare_movements(MapCalculation& work, const snapshots::SnapshotContext& settings) const;
     [[nodiscard]] MapResult<snapshots::Change> accept_state(snapshots::LiveState state, snapshots::ClockSample now,
                                                             snapshots::Milliseconds timeout);
+    [[nodiscard]] MapResult<dispatch::Handling> reconcile_command(Robot& robot, snapshots::Milliseconds now);
+    [[nodiscard]] MapResult<dispatch::Handling> apply_outcome(Robot& robot, dispatch::Handling outcome,
+                                                              std::optional<snapshots::ConfirmedMove> move = {});
     [[nodiscard]] MapResult<Robot*> verified_robot(const std::string& id);
 };
 

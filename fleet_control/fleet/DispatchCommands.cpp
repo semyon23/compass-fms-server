@@ -139,7 +139,9 @@ PreparedRequest::start(const Offers& offers, std::string_view robot, wire::AddMi
     if (!first) return std::unexpected(first.error());
     auto status = compose(*prototype.mutable_mission(), command, std::move(*first));
     if (!status) return std::unexpected(status.error());
-    return PreparedRequest{offers, it->second, std::move(prototype)};
+    const auto attempt = prototype.attempt();
+    auto effective = prototype.mission().nodes(0).move();
+    return PreparedRequest{offers, it->second, std::move(prototype), attempt, std::move(effective)};
 }
 
 std::expected<PreparedRequest, Issue>
@@ -162,21 +164,29 @@ PreparedRequest::update(const Offers& offers, std::string_view robot, const wire
     request.set_move_node_id(command.next.id.step_id);
     request.set_revision(static_cast<std::uint32_t>(command.next.id.revision));
     request.set_released_nodes(command.released_nodes());
+    api::MoveStep effective;
     if (command.decision == traffic::Decision::Reroute) {
         auto tail = route::replace(*offers.environment, command, *step);
         if (!tail) return std::unexpected(tail.error());
-        *request.mutable_replace_tail() = std::move(*tail);
-    } else if (command.decision != traffic::Decision::Extend) return std::unexpected(Issue::WrongExecution);
-    return PreparedRequest{offers, it->second, std::move(request)};
+        *request.mutable_replace_tail() = std::move(tail->tail);
+        effective = std::move(tail->effective);
+    } else if (command.decision == traffic::Decision::Extend) {
+        effective = *step;
+        effective.set_released_nodes(command.released_nodes());
+    } else return std::unexpected(Issue::WrongExecution);
+    PreparedRequest prepared{offers, it->second, std::move(request), expected_add_attempt, std::move(effective)};
+    prepared.started_ = prepared.start_times(current.status());
+    return prepared;
 }
 
 MapResult<Request> PreparedRequest::take(MapPlanningContext& map, const Ticket& ticket,
-                                         snapshots::Milliseconds now) const {
+                                         snapshots::Milliseconds now) {
     if (!ticket || ticket->command != draft_ || environment_.get() != &map.environment())
         return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
     // Сначала копируем сообщение. Ошибка выделения памяти не должна израсходовать право передачи.
     auto message = message_;
-    if (auto allowed = map.take_command(ticket, now); !allowed) return std::unexpected(allowed.error());
+    if (auto allowed = map.take_command(ticket, now, add_attempt_); !allowed) return std::unexpected(allowed.error());
+    sent_ = ticket;
     return message;
 }
 

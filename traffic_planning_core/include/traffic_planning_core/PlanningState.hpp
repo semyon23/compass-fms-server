@@ -12,9 +12,17 @@
 
 namespace traffic_planning_core {
 
+struct CommandAttempt {
+    CommandFeedback feedback;
+    std::optional<ProtectedRoute> previous{};
+    std::optional<RequiredExit> added_exit{};
+    bool operator==(const CommandAttempt&) const = default;
+};
+
 struct CommandHistory {
     ExecutionId execution;
     std::set<std::string> ids;
+    std::optional<CommandAttempt> latest{};
     bool operator==(const CommandHistory&) const = default;
 };
 

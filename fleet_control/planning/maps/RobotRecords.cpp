@@ -131,7 +131,12 @@ MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveSta
     robot.verified = true;
     robot.expired = false;
     robot.wait.observe(observations_.waits(), *robot.history.latest(), now.elapsed, timeout);
-    if (robot.move) robot.observe_wait(*environment_, observations_.waits(), *robot.move);
+    if (robot.pending && robot.pending->reply) {
+        const auto applied = reconcile_command(robot, now.elapsed);
+        if (!applied) return std::unexpected(applied.error());
+    } else if (robot.move && !robot.pending) {
+        robot.observe_wait(*environment_, observations_.waits(), *robot.move);
+    }
     return *change;
 }
 

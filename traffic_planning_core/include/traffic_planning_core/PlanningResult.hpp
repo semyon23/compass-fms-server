@@ -75,6 +75,7 @@ struct RobotPlan {
     std::map<std::size_t, std::string> stations{}; // Посещения в защищаемой части, включая исходную стоянку.
     // Ограничения невыданной части для заказа Dispatch. Права на эти рёбра не устанавливаются.
     std::vector<double> horizon_speed_limits_mps{};
+    [[nodiscard]] bool covers(const PassageKey& key) const;
     bool operator==(const RobotPlan&) const = default;
 };
 

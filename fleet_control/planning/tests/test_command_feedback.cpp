@@ -1,0 +1,260 @@
+#include "AssignmentFixture.hpp"
+
+#include <array>
+#include <utility>
+
+namespace fleet_control::planning::assignment_test {
+namespace {
+
+using dispatch::Delivery;
+using dispatch::Handling;
+using dispatch::RobotReply;
+using dispatch::Ticket;
+constexpr traffic::BaseHorizon horizon{8., 4.};
+
+dispatch::Tickets reserve(MapPlanningContext& map, std::span<const dispatch::Selection> selected) {
+    bind_selected(map, selected.size());
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    map.finish(work->assess({256}), 2s).value();
+    const auto offers = map.command_offers();
+    REQUIRE(offers);
+    return map.install_commands(*offers, selected, 2s).value();
+}
+
+Ticket reserve_one(MapPlanningContext& map) {
+    const std::array selected{dispatch::Selection{"R6", "c6"}};
+    return reserve(map, selected).front();
+}
+
+snapshots::LiveState started(const MapPlanningContext& map, const Ticket& ticket) {
+    const auto& command = *ticket->command;
+    auto state = map.observation(command.next.id.robot_id)->state;
+    state.facts.idle = false;
+    state.facts.route_pending = true;
+    state.facts.mission_id = command.binding.mission.mission_id;
+    state.facts.order_id = command.next.id.order_id;
+    state.facts.order_update = command.order_update;
+    state.facts.next_edge = snapshots::ReleasedEdge{command.next.edges.at(0), 1};
+    return state;
+}
+
+void receive(MapPlanningContext& map, snapshots::LiveState state, snapshots::Milliseconds elapsed) {
+    ++state.stamp.header_id;
+    const auto at = fixture::arrival.wall + (elapsed - fixture::arrival.elapsed);
+    state.stamp.received_at = at;
+    const auto arrival = elapsed < 2s ? fixture::arrival : snapshots::ClockSample{at, elapsed};
+    map.observe(std::move(state), arrival, 500ms).value();
+}
+
+const RobotReply accepted{RobotReply::Result::Accepted, 0, "A"};
+const RobotReply rejected{RobotReply::Result::Rejected, 0, "A"};
+
+TEST_CASE("One robot accepts and the other loses its response before refusing the start") {
+    PlanningRegistry registry{horizon};
+    auto& map = parallel(registry);
+    const std::array selected{dispatch::Selection{"R6", "c6"}, dispatch::Selection{"R7", "c7"}};
+    const auto tickets = reserve(map, selected);
+    const auto& r6 = tickets.at(0);
+    const auto& r7 = tickets.at(1);
+    map.take_command(r6, 2s).value();
+    map.take_command(r7, 2s).value();
+    CHECK(map.report_command(r7, Delivery::Unknown, 2s).value() == Handling::Unknown);
+    const auto protected_r7 = map.state().reservations.robots.at("R7");
+    CHECK(map.report_command(r6, Delivery::Acknowledged, 2s).value() == Handling::AwaitingRobot);
+    CHECK(map.report_command(r6, accepted, 2s).value() == Handling::AwaitingState);
+    REQUIRE(map.state().reservations.robots.at("R6").route->pending);
+    receive(map, started(map, r6), 2010ms);
+    const auto confirmed_r6 = map.state().reservations.robots.at("R6");
+    CHECK(confirmed_r6.route->base_end == 1);
+    CHECK_FALSE(confirmed_r6.route->pending);
+    CHECK(map.state().reservations.robots.at("R7") == protected_r7);
+    CHECK(map.state().commands.at("R7").latest->feedback.receipt.outcome == traffic::CommandOutcome::Unknown);
+    fails_with(map.take_command(r7, 2010ms), MapFailure::AlreadyHandedOff);
+
+    const RobotReply refused{RobotReply::Result::Rejected, 0, "C"};
+    receive(map, map.observation("R7")->state, 2020ms);
+    CHECK(map.report_command(r7, refused, 2020ms).value() == Handling::Rejected);
+    const auto& stopped = map.state().reservations.robots.at("R7");
+    CHECK_FALSE(stopped.route);
+    CHECK(stopped.committed.empty());
+    CHECK(stopped.occupancy == protected_r7.occupancy);
+    CHECK(map.state().reservations.robots.at("R6") == confirmed_r6);
+    CHECK(map.binding("R7"));
+    auto settings = fixture::context;
+    settings.clock = {fixture::arrival.wall + 20ms, 2020ms};
+    const auto work = map.begin(settings, dispatch::Mode::Prepare).value();
+    CHECK(work->holds.at("R7") == movement::Hold::Unreconciled);
+    REQUIRE(work->inputs.traffic.executions.size() == 1);
+    CHECK(work->inputs.traffic.executions.front().id == r6->command->next.id);
+    map.finish(work->assess({256}), 2020ms).value();
+    CHECK_FALSE(map.command_offers());
+}
+
+TEST_CASE("A fresh State alone or a successful RPC alone cannot confirm a command") {
+    PlanningRegistry registry{horizon};
+    auto& map = queued(registry);
+    const auto ticket = reserve_one(map);
+    map.take_command(ticket, 2s).value();
+    const auto revision = map.input_revision();
+    CHECK(map.report_command(ticket, Delivery::Acknowledged, 2s).value() == Handling::AwaitingRobot);
+    CHECK(map.report_command(ticket, Delivery::Acknowledged, 2s).value() == Handling::Duplicate);
+    CHECK(map.input_revision() == revision);
+    receive(map, started(map, ticket), 2010ms);
+    CHECK(map.state().reservations.robots.at("R6").route->pending);
+    CHECK(map.report_command(ticket, accepted, 2010ms).value() == Handling::Accepted);
+    const auto after = map.state();
+    const auto settled = map.input_revision();
+    CHECK(map.report_command(ticket, accepted, 2020ms).value() == Handling::Duplicate);
+    fails_with(map.report_command(ticket, rejected, 2020ms), MapFailure::InvalidCommand);
+    fails_with(map.report_command(ticket, Delivery::Unknown, 2020ms), MapFailure::InvalidCommand);
+    CHECK(map.input_revision() == settled);
+    CHECK(map.state() == after);
+}
+
+TEST_CASE("A timeout survives a later map cycle and a matching observation resolves it") {
+    PlanningRegistry registry{horizon};
+    auto& map = queued(registry);
+    const auto ticket = reserve_one(map);
+    map.take_command(ticket, 2s).value();
+    CHECK(map.report_command(ticket, Delivery::Unknown, 2s).value() == Handling::Unknown);
+    const auto revision = map.input_revision();
+    CHECK(map.report_command(ticket, Delivery::Unknown, 2s).value() == Handling::Duplicate);
+    CHECK(map.input_revision() == revision);
+    const auto next = review(map);
+    REQUIRE(next->id() != ticket->checked_on);
+    CHECK(map.state().reservations.robots.at("R6").route->pending);
+    CHECK(map.report_command(ticket, accepted, 3s).value() == Handling::AwaitingState);
+    receive(map, started(map, ticket), 3010ms);
+    CHECK(map.state().last_applied == next->id());
+    CHECK(map.state().reservations.robots.at("R6").route->base_end == 1);
+    CHECK(map.needs_review());
+}
+
+TEST_CASE("Cancellation releases only rights which could not have reached the transport") {
+    PlanningRegistry registry{horizon};
+    auto& map = queued(registry);
+    const auto ticket = reserve_one(map);
+    SECTION("expiry blocks transmission but does not release the route") {
+        fails_with(map.take_command(ticket, 2401ms), MapFailure::OutdatedResult);
+    }
+    SECTION("replacement is staged") {
+        map.stage(prepare(updated)).value();
+        fails_with(map.take_command(ticket, 2s), MapFailure::OutdatedResult);
+    }
+    SECTION("after handoff a timeout cannot become a cancellation") {
+        map.take_command(ticket, 2s).value();
+        fails_with(map.report_command(ticket, Delivery::CancelledBeforeSend, 2s), MapFailure::InvalidCommand);
+        map.report_command(ticket, Delivery::Unknown, 3s).value();
+        fails_with(map.report_command(ticket, Delivery::CancelledBeforeSend, 3s), MapFailure::InvalidCommand);
+        CHECK(map.state().reservations.robots.at("R6").route->pending);
+        return;
+    }
+    REQUIRE(map.state().reservations.robots.at("R6").route->pending);
+    CHECK(map.report_command(ticket, Delivery::CancelledBeforeSend, 3s).value() == Handling::CancelledBeforeSend);
+    CHECK(map.report_command(ticket, Delivery::CancelledBeforeSend, 3s).value() == Handling::Duplicate);
+    CHECK_FALSE(map.state().reservations.robots.at("R6").route);
+    CHECK(map.state().reservations.robots.at("R6").occupancy);
+    CHECK(map.state().commands.at("R6").latest->feedback.receipt.outcome ==
+          traffic::CommandOutcome::CancelledBeforeSend);
+    fails_with(map.take_command(ticket, 3s), MapFailure::InvalidCommand);
+}
+
+TEST_CASE("Mismatched or old evidence never confirms the prepared route") {
+    PlanningRegistry registry{horizon};
+    auto& map = queued(registry);
+    const auto ticket = reserve_one(map);
+    fails_with(map.report_command(ticket, accepted, 2s), MapFailure::InvalidCommand);
+    map.take_command(ticket, 2s).value();
+    const auto copy = std::make_shared<const dispatch::Reservation>(*ticket);
+    fails_with(map.report_command(copy, accepted, 2s), MapFailure::InvalidCommand);
+    auto state = started(map, ticket);
+    auto at = 2010ms;
+    auto now = 2010ms;
+    SECTION("wrong order") { state.facts.order_id = "other"; }
+    SECTION("wrong update counter") { ++state.facts.order_update; }
+    SECTION("wrong mission") { state.facts.mission_id = "other"; }
+    SECTION("other edge") { state.facts.next_edge->id = "bc"; }
+    SECTION("old sample arrived late") { at = 1990ms; }
+    SECTION("no longer fresh") { now = 2600ms; }
+    receive(map, std::move(state), at);
+    CHECK(map.report_command(ticket, accepted, now).value() == Handling::AwaitingState);
+    const RobotReply wrong_visit{RobotReply::Result::Accepted, 1, "A"};
+    fails_with(map.report_command(ticket, wrong_visit, now), MapFailure::InvalidCommand);
+    CHECK(map.state().reservations.robots.at("R6").route->pending);
+}
+
+TEST_CASE("A passage is admitted only inside base and used only after confirmed progress") {
+    PlanningRegistry registry{horizon};
+    auto& map = queued(registry);
+    const auto ticket = reserve_one(map);
+    map.take_command(ticket, 2s).value();
+    const auto& id = ticket->command->next.id;
+    const traffic::PassageKey lane{"M", {"R6", 1, true, "ab"}};
+    const traffic::PassageKey outside{"M", {"R6", 2, true, "bc"}};
+    const traffic::PassageKey waiter{"N", {"R7", 1, true, "ba"}};
+    traffic::PlanningResult result{ticket->checked_on, {}};
+    auto& proposal = result.proposals.emplace_back();
+    const auto reason = traffic::QueueReason::Mission;
+    proposal.queue = {{lane, waiter, reason, true, true}, {lane, waiter, reason, true, true},
+                      {outside, waiter, reason, true, true}};
+    auto& plan = result.plans.emplace_back();
+    plan.robot_id = "R6";
+    plan.request_id = "M";
+    plan.edges = {"ab", "bc"};
+    plan.base_end = 1;
+    auto installed = *map.state().last_feedback;
+    dispatch::admit_passages(installed, result);
+    REQUIRE(installed.passages.size() == 1);
+    CHECK(installed.passages.front() == traffic::PassageReceipt{lane, "c6", traffic::PassageOutcome::Admitted});
+
+    receive(map, started(map, ticket), 2010ms);
+    REQUIRE(map.report_command(ticket, accepted, 2010ms).value() == Handling::Accepted);
+    auto prior = map.state();
+    prior.queue[waiter].admitted.emplace(lane, "c6");
+    auto& motion = result.motion.emplace_back();
+    motion.execution = id;
+    motion.accepted.emplace().execution = id;
+    CHECK(dispatch::unissued(result, prior).passages.empty());
+    motion.accepted->visit = 1;
+    const auto used = dispatch::unissued(result, prior);
+    REQUIRE(used.passages.size() == 1);
+    CHECK(used.passages.front() == traffic::PassageReceipt{lane, "c6", traffic::PassageOutcome::Used});
+    motion.execution.order_id = "different";
+    CHECK(dispatch::unissued(result, prior).passages.empty());
+}
+
+TEST_CASE("An unconfirmed rejection cannot remove a possible start at a different location") {
+    PlanningRegistry registry{horizon};
+    auto& map = queued(registry);
+    const auto ticket = reserve_one(map);
+    map.take_command(ticket, 2s, 2).value();
+    fails_with(map.report_command(ticket, rejected, 2s), MapFailure::InvalidCommand);
+    auto response = rejected;
+    response.add_attempt = 2;
+    auto state = map.observation("R6")->state;
+    state.facts.position.x = 2.;
+    receive(map, state, 2010ms);
+    CHECK(map.report_command(ticket, response, 2010ms).value() == Handling::AwaitingState);
+    CHECK(map.state().reservations.robots.at("R6").route->pending);
+    auto parked = map.observation("R6")->state;
+    parked.facts.position.x = 0.;
+    receive(map, parked, 2020ms);
+    CHECK_FALSE(map.state().reservations.robots.at("R6").route);
+}
+
+TEST_CASE("A worker started before a delivery result cannot undo it") {
+    PlanningRegistry registry{horizon};
+    auto& map = queued(registry);
+    const auto ticket = reserve_one(map);
+    map.take_command(ticket, 2s).value();
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    auto earlier = work->assess({256});
+    map.report_command(ticket, Delivery::Unknown, 2s).value();
+    fails_with(map.finish(std::move(earlier), 2s), MapFailure::OutdatedResult);
+    CHECK_FALSE(map.needs_validation());
+    CHECK_FALSE(map.command_offers());
+    CHECK(map.state().commands.at("R6").latest->feedback.receipt.outcome == traffic::CommandOutcome::Unknown);
+}
+
+} // namespace
+} // namespace fleet_control::planning::assignment_test

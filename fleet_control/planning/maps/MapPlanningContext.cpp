@@ -132,6 +132,7 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     MapCalculation work{target, state_, std::move(*inputs)};
     work.command_mode = mode;
     work.start_tolerance_m = settings.idle_tolerance_m;
+    work.state_timeout = settings.state_timeout;
     if (horizon_ && (purpose == Purpose::Traffic || purpose == Purpose::Validation))
         work.admission = traffic::AdmissionOptions{.horizon = horizon_, .review_mode = traffic::BaseReviewMode::Selective};
     if (purpose != Purpose::Assignment) prepare_movements(work, settings);
@@ -185,7 +186,7 @@ MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search, cons
         const auto safe = change::verify(*previous_version, result);
         if (!safe) return {*this, std::unexpected(safe.error()), measured};
     }
-    auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, result, dispatch::unissued(result));
+    auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, result, dispatch::unissued(result, *prior));
     if (!next) return {*this, std::unexpected(PlanningFailure{next.error()}), measured};
     auto movements = std::make_shared<const movement::Review>(std::move(*batch), holds);
     MapReview reply{*this, std::make_shared<const traffic::PlanningState>(std::move(*next)), measured,
@@ -212,7 +213,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     const auto work = std::move(running_);
     if (dirty_) {
         // Устаревший снимок целиком не применяем. Разрешена одна проверка его независимых предложений.
-        if (!replacement_ && !work->previous_version && review.movements &&
+        if (!replacement_ && !work->previous_version && work->prior == state_ && review.movements &&
             !review.movements->decisions->dependencies().empty())
             pending_validation_ = review.movements->decisions;
         return outdated;
