@@ -28,12 +28,13 @@ std::string describe(const dbv1::RobotAvailability& availability) {
 }  // namespace
 
 AvailabilityTracker::AvailabilityTracker(asio::io_context& io_context, Services& services, const MapStore& maps,
-                                         double low_battery_percent, double traffic_margin)
+                                         double low_battery_percent, double traffic_margin, std::chrono::milliseconds state_timeout)
     : io_context_(io_context),
       services_(services),
       maps_(maps),
       low_battery_percent_(low_battery_percent),
       traffic_margin_(traffic_margin),
+      state_timeout_(state_timeout),
       wakeup_(io_context, 1),
       retry_timer_(io_context) {}
 
@@ -226,7 +227,7 @@ const fms::v1::RobotStatus* AvailabilityTracker::live_status(const std::string& 
     using google::protobuf::util::TimeUtil;
     const auto age_ms = TimeUtil::TimestampToMilliseconds(TimeUtil::GetCurrentTime()) -
                         TimeUtil::TimestampToMilliseconds(s.last_state_at());
-    return age_ms >= -2000 && age_ms < 60000 ? &s : nullptr;
+    return age_ms >= -2000 && age_ms < state_timeout_.count() ? &s : nullptr;
 }
 
 const fms::v1::RobotStatus* AvailabilityTracker::live_status(const std::string& id, const std::string& instance) const {

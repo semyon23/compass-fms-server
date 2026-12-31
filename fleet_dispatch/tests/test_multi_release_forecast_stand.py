@@ -77,10 +77,8 @@ def add_free_robot(s, *, robot="E", serial=103, at="E"):
     cfg["robots"][0]["serial_number"] = str(serial)
     path = s.tmp / f"simulator-{label}.yaml"
     path.write_text(yaml.safe_dump(cfg))
-    target = "/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml"
-    s.launch(f"simulator-{label}", ["proot", "-b", f"{path}:{target}",
-                                 s.build / "robot_simulation/robot_simulation"],
-             PROOT_NO_SECCOMP="1")
+
+    s.launch(f"simulator-{label}", [s.build / "robot_simulation/robot_simulation"], profile=path)
     reply = s.http("POST", "/api/fms/robots",
                    dict(id=robot, manufacturer="ktc", serialNumber=f"amr{serial}"))
     assert reply[0] == 201, reply

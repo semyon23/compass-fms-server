@@ -4,7 +4,6 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/experimental/channel.hpp>
-#include <print>
 #include "vda_topics.hpp"
 #include "include/robot/robot_config.hpp"
 namespace asio = boost::asio;

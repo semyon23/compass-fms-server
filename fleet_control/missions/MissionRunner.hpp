@@ -66,6 +66,7 @@ public:
     void start();   // стрим статусов миссий из dispatch и проверка затянувшихся
     void stop();
 
+    void configure_trace(const std::string& missions);
     void configure_traffic(AvailabilityTracker& availability, AlarmEngine& alarms);
     void on_traffic_state(const fms::v1::RobotStatus* before, const fms::v1::RobotStatus& after);
     std::function<void()> on_checkpoint_jobs_drained;

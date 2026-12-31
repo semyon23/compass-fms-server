@@ -39,6 +39,12 @@ fleet_control:
     host: "127.0.0.1"             # Адрес Control со стороны nginx.
     port: 8003
 
+  # Только для прежнего Control. Если значения отличаются от исходных, задайте весь блок.
+  # legacy:
+  #   low_battery_percent: 15
+  #   traffic_margin_m: 0.05
+  #   default_speed_mps: 1.0
+
   traffic:
     base_length_m: 8.0            # Целевая длина разрешённого пути с учётом остатка.
     base_extension_threshold_m: 4.0  # При таком остатке и меньше проверить продление.

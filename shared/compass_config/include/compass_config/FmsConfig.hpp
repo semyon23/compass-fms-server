@@ -74,11 +74,19 @@ struct Monitoring {
     std::chrono::milliseconds connection_timeout{};
 };
 
+// Temporary settings for the existing Control until the planner cutover.
+struct LegacyControl {
+    double low_battery_percent{15};
+    double traffic_margin_m{0.05};
+    double default_speed_mps{1};
+};
+
 struct Control {
     ServiceEndpoint http;
     Traffic traffic;
     Missions missions;
     Automation automation;
+    std::optional<LegacyControl> legacy;
     Monitoring monitoring;
 };
 
@@ -127,6 +135,7 @@ struct ControlSettings {
     Control service;
     Endpoint database;
     Endpoint dispatch;
+    Gateway gateway;
     Logging logging;
 };
 

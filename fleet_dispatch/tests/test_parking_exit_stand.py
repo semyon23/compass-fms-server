@@ -79,8 +79,8 @@ class ParkingStand(SippStand):
     def control(self):
         self.parking_ack = ParkingAck(self.stack, self.dbaddr)
         self.ctl = self.launch("control", ["stdbuf", "-oL", self.build / "fleet_control/fleet_control"],
-                               DATABASE_ADDRESS=f"127.0.0.1:{self.parking_ack.port}",
-                               DISPATCH_ADDRESS=self.fdaddr, HTTP_ADDRESS=self.ctladdr)
+                               database=f"127.0.0.1:{self.parking_ack.port}",
+                               dispatch=self.fdaddr, http=self.ctladdr)
         wait(lambda: self.http("GET", "/api/health")[0] == 200, "control HTTP", 25)
 
 

@@ -2,6 +2,7 @@
 import os
 import socket
 import subprocess
+from stand_config import service_command
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -73,13 +74,13 @@ def test_startup_retries_and_gates(held, tmp_path):
         with socket.socket() as port:
             port.bind(("127.0.0.1", 0))
             addr = f"127.0.0.1:{port.getsockname()[1]}"
-        env = dict(os.environ, DISPATCH_LISTEN_ADDRESS=addr, DATABASE_ADDRESS=f"127.0.0.1:{db_port}",
-                   MQTT_HOST="127.0.0.1", MQTT_PORT=str(mqtt.getsockname()[1]))
+        env = dict(dispatch=addr, database=f"127.0.0.1:{db_port}",
+                   mqtt_port=str(mqtt.getsockname()[1]))
         binary = ROOT / "cmake-build-debug/fleet_dispatch/fleet_dispatch"
         log = tmp_path / "dispatch.log"
         try:
             with log.open("w") as out, grpc.insecure_channel(addr) as channel:
-                proc = subprocess.Popen([binary], env=env, stdout=out, stderr=subprocess.STDOUT)
+                proc = subprocess.Popen(service_command([binary], log, **env), stdout=out, stderr=subprocess.STDOUT)
                 try:
                     assert store.attempted.wait(8), log.read_text()
                     client = dp_rpc.FleetDispatchStub(channel)

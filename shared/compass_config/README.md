@@ -49,7 +49,7 @@ normalizes those keys in memory. An explicit save writes schema 2 with lowercase
 keys and increments the revision. The writer emits a new document and discards
 comments and custom formatting. It rejects mixed spellings and unknown keys.
 Omitting clear_path, auto_parking or auto_charging disables the corresponding
-action. Other settings are required. The server and simulator have different
+action. The optional `fleet_control.legacy` block preserves the three settings of the current controller until the planner cutover. The server and simulator have different
 schemas.
 
 On Linux the writer locks the parent directory across the revision check and
@@ -60,10 +60,13 @@ On `Error::Conflict`, reload and reconcile the edit. On `Error::Durability`,
 rename succeeded but the directory sync failed. Reload before retrying.
 The lock coordinates writers that use this library.
 
+## Service startup
+
+Use `compass_config/Startup.hpp` to parse `--config` and `--check-config`. Each service reads the same file at startup. The default path is `/etc/compass-fms/fms_config.yaml`. The [stand guide](../../deploy/README.md) lists the required credentials. Offline validation does not test network access or authenticate to PostgreSQL or MQTT.
+
 ## Simulator
 
-The [simulator example](../../robot_simulation/config/robot_simulator.example.yaml)
-is independent of the server document. Its adapter links `compass_config::yaml`
-for YAML input, syntax checks and duplicate key detection. Simulator types,
-defaults and robot-specific rules stay in the simulator. The server cannot
-save a simulator file through the FMS editing interface.
+The [robot profile](../../robot_simulation/config/robot_simulator.yaml) uses its own schema.
+The simulator reads the broker endpoint from the FMS document selected by `--fms-config`.
+Its adapter links `compass_config::yaml`. Robot types, defaults and section replacement
+stay in the simulator. The FMS editing interface cannot save a simulator profile.

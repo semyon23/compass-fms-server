@@ -10,9 +10,9 @@
 
 
 FleetRegistry::FleetRegistry(asio::io_context& io_context, Outbox& outbox, RobotStatusHub& status_hub, MissionStatusHub& mission_hub,
-                  DatabaseWriter& database)
+                  DatabaseWriter& database, SessionTiming timing)
     : recovery_(boost::uuids::to_string(boost::uuids::random_generator()())),
-      io_context_(io_context), outbox_(outbox), status_hub_(status_hub), mission_hub_(mission_hub), database_(database) {}
+      io_context_(io_context), outbox_(outbox), status_hub_(status_hub), mission_hub_(mission_hub), database_(database), timing_(timing) {}
 
 AddResult FleetRegistry::add(const std::string& robot_id, const std::string& manufacturer,
                              const std::string& serial_number) {
@@ -25,7 +25,7 @@ AddResult FleetRegistry::add(const std::string& robot_id, const std::string& man
     if (find_by_vda(manufacturer, serial_number)) {
         return AddResult::Conflict;
     }
-    auto session = std::make_shared<RobotSession>(io_context_, outbox_, status_hub_, mission_hub_, database_, robot_id, manufacturer, serial_number);
+    auto session = std::make_shared<RobotSession>(io_context_, outbox_, status_hub_, mission_hub_, database_, timing_, robot_id, manufacturer, serial_number);
     sessions_[robot_id] = session;
     session->start();
     spdlog::info("[registry] robot {} added, total {}", robot_id, sessions_.size());
@@ -38,7 +38,7 @@ asio::awaitable<void> FleetRegistry::restore(StartupInventory inventory) {
 
         const auto& s = record.spec();
         auto session = std::make_shared<RobotSession>(
-            io_context_, outbox_, status_hub_, mission_hub_, database_,
+            io_context_, outbox_, status_hub_, mission_hub_, database_, timing_,
             s.robot_id(), s.manufacturer(), s.serial_number());
 
         sessions_.emplace(s.robot_id(), session);

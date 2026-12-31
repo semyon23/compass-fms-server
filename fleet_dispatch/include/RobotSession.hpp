@@ -21,10 +21,16 @@
 #include "vda5050.hpp"
 
 
+struct SessionTiming {
+    std::chrono::milliseconds state_timeout;
+    std::chrono::milliseconds order_ack_timeout;
+    std::chrono::milliseconds connection_timeout;
+};
+
 class RobotSession : public std::enable_shared_from_this<RobotSession> {
 public:
     RobotSession(asio::io_context& io_context, Outbox& outbox, RobotStatusHub& status_hub, MissionStatusHub& mission_hub,
-                 DatabaseWriter& database, std::string robot_id, std::string manufacturer, std::string serial_number);
+                 DatabaseWriter& database, SessionTiming timing, std::string robot_id, std::string manufacturer, std::string serial_number);
 
     std::optional<std::uint32_t> unpublished_revision() const;
     const fms::database::v1::MoveTailRevision* unpublished_tail_revision() const;
@@ -86,6 +92,7 @@ private:
     void lost_probe_state();
     void invalidate_observation();
     void request_observation();
+    void check_order_acknowledgement(std::chrono::steady_clock::time_point now);
     std::string observation_token_;
     std::optional<std::uint32_t> observed_header_;
     std::chrono::steady_clock::time_point observation_deadline_{};
@@ -129,6 +136,8 @@ private:
     RobotStatusHub& status_hub_;
     MissionStatusHub& mission_hub_;
     DatabaseWriter& database_;
+    const SessionTiming timing_;
+    std::chrono::steady_clock::time_point next_order_probe_{};
     std::string robot_id_;
     std::string manufacturer_;
     std::string serial_number_;

@@ -1,12 +1,11 @@
 #include "../include/mqtt_client.hpp"
 #include <boost/asio/as_tuple.hpp>
-#include <print>
 #include "spdlog/spdlog.h"
 constexpr auto use_nothrow_awaitable = boost::asio::as_tuple(asio::deferred);
 
-MqttClientHandler::MqttClientHandler(asio::io_context& ioc, const MqttClientConfig& config)
-    : mqtt_client(ioc), client_config(config), network_strand(asio::make_strand(ioc)), message_channel(ioc, 100){
-}
+MqttClientHandler::MqttClientHandler(asio::io_context& ioc, const MqttClientConfig& config, ConnectionObserver observer)
+    : mqtt_client(ioc, {}, ConnectionEvents{std::move(observer)}),
+      client_config(config), network_strand(asio::make_strand(ioc)), message_channel(ioc, 100) {}
 
 MqttClientHandler::~MqttClientHandler(){
     spdlog::info("[mqtt_client] client stopped");
@@ -20,8 +19,7 @@ void MqttClientHandler::start(){
 
     mqtt_client.brokers(client_config.host, client_config.port)
     .will(std::move(last_will))
-    .credentials(client_config.username, client_config.password)
-    .credentials(client_config.client_id)
+    .credentials(client_config.client_id, client_config.username, client_config.password)
     .async_run(boost::asio::detached);
 
     asio::co_spawn(network_strand, listen_loop(), boost::asio::detached);

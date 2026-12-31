@@ -1,9 +1,7 @@
 #include <agrpc/asio_grpc.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/signal_set.hpp>
-#include <cmath>
 #include <cstdlib>
-#include <stdexcept>
 #include <string>
 
 #include "alarms/AlarmEngine.hpp"
@@ -16,7 +14,7 @@
 #include "api/RouteApi.hpp"
 #include "api/AlarmApi.hpp"
 #include "assignment/MissionAssigner.hpp"
-#include "env_config.hpp"
+#include "service_startup.hpp"
 #include "fleet/FleetSync.hpp"
 #include "http_server.hpp"
 #include "maps/MapStore.hpp"
@@ -25,31 +23,32 @@
 #include "services/Services.hpp"
 #include "spdlog/spdlog.h"
 
-int main() {
+int main(int argc, char** argv) {
     try {
-        const std::string http_address = env_or("HTTP_ADDRESS", "0.0.0.0:8003");
-        const std::string database_address = env_or("DATABASE_ADDRESS", "127.0.0.1:5002");
-        const std::string dispatch_address = env_or("DISPATCH_ADDRESS", "127.0.0.1:5001");
-        const double low_battery_percent = std::stod(env_or("LOW_BATTERY_PERCENT", "15"));
-        const double traffic_margin = std::stod(env_or("FMS_TRAFFIC_MARGIN_M", "0.05"));
-        if (!std::isfinite(traffic_margin) || traffic_margin < 0)
-            throw std::runtime_error("FMS_TRAFFIC_MARGIN_M must be finite and nonnegative");
-
-        const double default_speed = std::stod(env_or("FMS_DEFAULT_SPEED", "1.0"));
-        if (default_speed <= 0) {
-            throw std::runtime_error("FMS_DEFAULT_SPEED must be > 0");
+        const auto args = service_startup::options(compass_config::Program::Control, argc, argv);
+        const auto config = compass_config::load_control(args.config);
+        const auto& http = config.service.http;
+        if (args.check_only) {
+            std::cout << compass_config::address(http.client) << ' '
+                      << compass_config::gateway_probe(config.gateway) << '\n';
+            return EXIT_SUCCESS;
         }
+        service_startup::configure_logging(config.logging);
+        const auto database_address = compass_config::address(config.database);
+        const auto dispatch_address = compass_config::address(config.dispatch);
+        const auto legacy = config.service.legacy.value_or(compass_config::LegacyControl{});
 
         asio::io_context io_context{1};
         agrpc::GrpcContext grpc_context;
         auto grpc_work = asio::make_work_guard(grpc_context);
 
         Services services{grpc_context, database_address, dispatch_address};
-        MapStore maps{io_context, services, default_speed};
+        MapStore maps{io_context, services, legacy.default_speed_mps};
         MissionStore missions{io_context, services};
-        AvailabilityTracker availability{io_context, services, maps, low_battery_percent, traffic_margin};
+        AvailabilityTracker availability{io_context, services, maps, legacy.low_battery_percent,
+                                         legacy.traffic_margin_m, config.service.monitoring.state_timeout};
         Journal journal{io_context, services};
-        AlarmEngine alarm_engine{io_context, services, low_battery_percent};
+        AlarmEngine alarm_engine{io_context, services, legacy.low_battery_percent};
 
 
         availability.on_availability = [&](const std::string& robot_id, const fms::database::v1::RobotAvailability* before,
@@ -63,6 +62,7 @@ int main() {
         availability.on_dispatch = [&](bool connected) { alarm_engine.set_dispatch_connected(connected); };
 
         MissionRunner runner{io_context, services, missions, maps};
+        runner.configure_trace(args.trace_missions);
         runner.configure_traffic(availability, alarm_engine);
 
 
@@ -94,7 +94,7 @@ int main() {
         AlarmApi alarm_api{alarm_engine, router};
         MissionApi mission_api{services, maps, missions, runner, router};
         RouteApi route_api{runner, router};
-        HttpServer http_server{endpoint_from(http_address), io_context, router};
+        HttpServer http_server{{asio::ip::make_address(http.listen), http.client.port}, io_context, router};
 
         http_server.start();
         availability.start();
@@ -122,7 +122,7 @@ int main() {
         });
 
         spdlog::info("fleet_control started: HTTP {}; database {}, dispatch {}",
-                     http_address, database_address, dispatch_address);
+                     compass_config::listener(http), database_address, dispatch_address);
         agrpc::run(grpc_context, io_context, [&] { return grpc_context.is_stopped(); });
 
         spdlog::info("fleet_control stopped");

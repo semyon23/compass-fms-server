@@ -36,9 +36,8 @@ def add_robot(s, robot, serial, at):
     cfg["robots"][0]["serial_number"] = str(serial)
     path = s.tmp / f"simulator-{serial}.yaml"
     path.write_text(yaml.safe_dump(cfg))
-    target = "/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml"
-    s.launch(f"simulator-{serial}", ["proot", "-b", f"{path}:{target}",
-                                   s.build / "robot_simulation/robot_simulation"], PROOT_NO_SECCOMP="1")
+
+    s.launch(f"simulator-{serial}", [s.build / "robot_simulation/robot_simulation"], profile=path)
     s.wire.sub.clear()
     rc, _ = s.wire.client.subscribe(f"amr/v3/ktc/amr{serial}/#", qos=1)
     assert rc == 0 and s.wire.sub.wait(5)

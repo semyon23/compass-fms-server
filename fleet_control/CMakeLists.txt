@@ -139,7 +139,7 @@ target_include_directories(fleet_control PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fleet_control PRIVATE
         http_server
         api_json
-        env_config
+        compass_config::compass_config
         proto_lib
         gRPC::grpc++
         asio-grpc::asio-grpc

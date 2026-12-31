@@ -107,12 +107,19 @@ void local_dependency(Listeners& listeners, const std::string& path, const Endpo
 
 void network(const FmsConfig& c) {
     check_endpoint(c.mqtt.tcp, "mqtt.tcp");
+    // Boost.MQTT5 parses ':' as the separator before a port.
+    require(!c.mqtt.tcp.host.contains(':'), "mqtt.tcp.host", "use an IPv4 address or a DNS name");
     check_endpoint(c.mqtt.websocket, "mqtt.websocket");
     check_endpoint(c.postgresql.server, "postgresql");
     identifier(c.postgresql.username, "postgresql.username");
     identifier(c.postgresql.database, "postgresql.database");
     identifier(c.dispatch.mqtt_client_id, "fleet_dispatch.mqtt_client_id");
-    identifier(c.dispatch.mqtt_username, "fleet_dispatch.mqtt_username");
+    if (!c.dispatch.mqtt_username.empty()) {
+        identifier(c.dispatch.mqtt_username, "fleet_dispatch.mqtt_username");
+    } else {
+        require(c.mqtt.tcp.host == "127.0.0.1",
+                "fleet_dispatch.mqtt_username", "anonymous access requires a loopback test broker");
+    }
     Listeners listeners;
     local_dependency(listeners, "postgresql", c.postgresql.server);
     local_dependency(listeners, "mqtt.tcp", c.mqtt.tcp);
@@ -138,13 +145,24 @@ void traffic(const Traffic& t) {
 }
 
 void operations(const Control& c) {
+    if (c.legacy) {
+        const auto& old = *c.legacy;
+        require(old.low_battery_percent >= 0 && old.low_battery_percent <= 100, "fleet_control.legacy.low_battery_percent");
+        require(std::isfinite(old.traffic_margin_m) && old.traffic_margin_m >= 0, "fleet_control.legacy.traffic_margin_m");
+        require(std::isfinite(old.default_speed_mps) && old.default_speed_mps > 0, "fleet_control.legacy.default_speed_mps");
+    }
     require(c.missions.assignment_time_limit > 0ms, "fleet_control.missions.assignment_time_limit_ms");
     require(c.missions.protection_after_wait >= 0s, "fleet_control.missions.protection_after_wait_sec");
     require(c.missions.addressed_robot_warning > 0s, "fleet_control.missions.addressed_robot_warning_sec");
     require(c.automation.parking_idle_timeout >= 0s, "fleet_control.automation.parking_idle_timeout_sec");
     const double level = c.automation.charging_interrupt_level;
     require(level >= 0 && level <= 100, "fleet_control.automation.charging_interrupt_level");
+    // The session adds these durations to steady_clock timestamps.
+    constexpr auto max_timeout = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::duration::max() / 2);
     require(c.monitoring.state_timeout > 0ms, "fleet_control.monitoring.state_timeout_ms");
+    require(c.monitoring.order_ack_timeout <= max_timeout, "fleet_control.monitoring.order_ack_timeout_ms");
+    require(c.monitoring.connection_timeout <= max_timeout, "fleet_control.monitoring.connection_timeout_ms");
     require(c.monitoring.order_ack_timeout > 0ms, "fleet_control.monitoring.order_ack_timeout_ms");
     require(c.monitoring.connection_timeout >= c.monitoring.state_timeout,
             "fleet_control.monitoring.connection_timeout_ms", "must be at least state_timeout_ms");

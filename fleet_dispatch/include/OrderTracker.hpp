@@ -16,7 +16,7 @@ public:
     enum class Phase {
         Sent,       // отправлен, робот ещё не подтвердил
         Accepted,   // робот выполняет
-        Rejected,   // робот отказал или не ответил вовремя
+        Rejected,   // робот явно отказал
         Finished,   // маршрут пройден, все действия закончены
         Failed,     // действие FAILED или робот выполняет уже не наш order
     };
@@ -24,7 +24,7 @@ public:
     OrderTracker(const vda5050::Order& order, Clock::time_point sent_at);
 
     void on_state(const vda5050::State& state);   // каждый state робота
-    void on_tick(Clock::time_point now);          // таймаут «не принят»
+    bool acknowledgement_due(Clock::time_point now, std::chrono::milliseconds timeout) const;
 
     Phase phase() const { return phase_; }
     bool done() const { return phase_ == Phase::Rejected || phase_ == Phase::Finished || phase_ == Phase::Failed; }
@@ -34,7 +34,9 @@ public:
     bool waiting_for_release() const { return waiting_for_release_; }   // base кончилась, ждёт продления
     bool base_requested() const { return phase_ == Phase::Accepted && base_requested_; }
     // ExtendMission: отправлен order update с этим номером
-    void update_sent(std::uint32_t order_update_id, int total_nodes) {
+    void update_sent(std::uint32_t order_update_id, int total_nodes, Clock::time_point now = Clock::now()) {
+        sent_at_ = now;
+        update_rejected_.clear();
         order_update_id_ = order_update_id;
         total_nodes_ = total_nodes;
         base_requested_ = false;

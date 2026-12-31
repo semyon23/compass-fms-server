@@ -25,8 +25,8 @@ class MotionStand(Stand):
         # The parent stand's fault proxy is specific to one mission. Connect
         # both real services directly for this two-mission scenario.
         self.ctl = self.launch("control", [self.build / "fleet_control/fleet_control"],
-                               DATABASE_ADDRESS=self.dbaddr, DISPATCH_ADDRESS=self.fdaddr,
-                               HTTP_ADDRESS=self.ctladdr)
+                               database=self.dbaddr, dispatch=self.fdaddr,
+                               http=self.ctladdr)
         wait(lambda: self.http("GET", "/api/health")[0] == 200, "control HTTP", 25)
 
     def prepare(self, crossing, *, waiting_pocket=False):
@@ -39,9 +39,8 @@ class MotionStand(Stand):
         cfg["initial_state"].update(x=2., y=6.5)
         path = self.tmp / "simulator-D.yaml"
         path.write_text(yaml.safe_dump(cfg))
-        target = "/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml"
-        self.launch("simulator-D", ["proot", "-b", f"{path}:{target}",
-                    self.build / "robot_simulation/robot_simulation"], PROOT_NO_SECCOMP="1")
+
+        self.launch("simulator-D", [self.build / "robot_simulation/robot_simulation"], profile=path)
 
         # One MQTT connection preserves the observer's event order across both robots.
         # Count fresh publishes, including identical application-level resends, while

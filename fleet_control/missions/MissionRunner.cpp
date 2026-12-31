@@ -9,7 +9,6 @@
 #include "traffic/RoundSequence.hpp"
 #include "missions/DecisionCapture.hpp"
 #include "missions/PassHistory.hpp"
-#include "env_config.hpp"
 
 #include <limits>
 #include <ranges>
@@ -1536,10 +1535,13 @@ void MissionRunner::arm_traffic_timer() {
     pass_trace_.arm(now, due);
 }
 
-asio::awaitable<void> MissionRunner::traffic_loop() {
-    pass_trace_.configure(env_or("FMS_TRAFFIC_REPLAY_MISSIONS", ""),
+void MissionRunner::configure_trace(const std::string& missions) {
+    pass_trace_.configure(missions,
         [](const auto& row) { spdlog::info("[traffic-pass] {}", row); },
         [](const auto& row) { spdlog::info("[traffic-cycle] {}", row); });
+}
+
+asio::awaitable<void> MissionRunner::traffic_loop() {
     traffic::replay::DecisionCapture capture(pass_trace_);
     traffic::PassHistory history;
     while (!stopped_) {

@@ -1,9 +1,17 @@
-# A standalone simulator. Use the same broker port as fleet_dispatch.
+# Broker address comes from mqtt.tcp in the FMS configuration.
 mqtt:
-  host: "127.0.0.1"
-  port: 1883
   client_id: "simulator"
   username: "fms-dev"
+
+initial_state:
+  map_id: "map_1"
+  map_version: "1"
+  x: 0.0
+  y: 0.0
+  theta: 0.0
+  battery_soc: 80
+
+behavior_tree: {}
 
 publisher:
   min_state_interval_ms: 100

@@ -76,6 +76,11 @@ public:
         child.finish();
     }
 
+    template<class T, class Fn>
+    void optional_section(const char* key, std::optional<T>& target, Fn bind) {
+        if (node_[key]) section(key, [&](Reader& child) { bind(child, target.emplace()); });
+    }
+
     void finish() const {
         for (const auto& entry : node_) {
             const auto key = entry.first.Scalar();
@@ -99,6 +104,11 @@ private:
 class Writer {
 public:
     explicit Writer(YAML::Emitter& out) : out_(out) {}
+
+    template<class T, class Fn>
+    void optional_section(const char* key, const std::optional<T>& target, Fn bind) {
+        if (target) section(key, [&](Writer& child) { bind(child, *target); });
+    }
 
     template<class T>
     void field(const char* key, const T& value) {
@@ -137,6 +147,11 @@ void service(auto& fields, auto& address) {
 
 void control(auto& fields, auto& config) {
     fields.section("http", [&](auto& http) { service(http, config.http); });
+    fields.optional_section("legacy", config.legacy, [](auto& legacy, auto& values) {
+        legacy.field("low_battery_percent", values.low_battery_percent);
+        legacy.field("traffic_margin_m", values.traffic_margin_m);
+        legacy.field("default_speed_mps", values.default_speed_mps);
+    });
     fields.section("traffic", [&](auto& traffic) {
         auto& t = config.traffic;
         traffic.field("base_length_m", t.base_length_m);
@@ -265,7 +280,8 @@ DispatchSettings load_dispatch(const std::filesystem::path& path) {
 
 ControlSettings load_control(const std::filesystem::path& path) {
     const auto config = load_fms(path);
-    return {config.revision, config.control, config.database.grpc.client, config.dispatch.grpc.client, config.logging};
+    return {config.revision, config.control, config.database.grpc.client, config.dispatch.grpc.client,
+            config.gateway, config.logging};
 }
 
 std::string serialize_fms(const FmsConfig& config) {

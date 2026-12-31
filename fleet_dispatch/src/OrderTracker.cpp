@@ -1,11 +1,6 @@
 
 #include "../include/OrderTracker.hpp"
 
-namespace {
-
-constexpr auto kAcceptTimeout = std::chrono::seconds(10);
-}
-
 OrderTracker::OrderTracker(const vda5050::Order& order, Clock::time_point sent_at)
     : order_id_(order.order_id),
       order_update_id_(order.order_update_id),
@@ -49,6 +44,9 @@ void OrderTracker::on_state(const vda5050::State& state) {
         return;
     }
 
+    // Старое состояние могло задержаться в сети после подтверждения следующей версии.
+    if (state.order_update_id < confirmed_update_id_) return;
+
     // 3. Прогресс: узел с sequenceId 2*i — это узел i маршрута
     if (!state.last_node_id.empty()) {
         passed_nodes_ = static_cast<int>(state.last_node_sequence_id / 2) + 1;
@@ -79,7 +77,7 @@ void OrderTracker::on_state(const vda5050::State& state) {
     bool actions_final = std::all_of(actions_.begin(), actions_.end(), [](const auto& action) {
         return action.second == vda5050::ActionStatus::Finished || action.second == vda5050::ActionStatus::Failed;
     });
-    if (!route_done || !actions_final) {
+    if (!route_done || !actions_final || confirmed_update_id_ != order_update_id_) {
         return;
     }
     auto failed = std::find_if(actions_.begin(), actions_.end(), [](const auto& action) {
@@ -92,10 +90,10 @@ void OrderTracker::on_state(const vda5050::State& state) {
     }
 }
 
-void OrderTracker::on_tick(Clock::time_point now) {
-    if (phase_ == Phase::Sent && now - sent_at_ > kAcceptTimeout) {
-        finish(Phase::Rejected, "robot did not accept order in 10 s");
-    }
+bool OrderTracker::acknowledgement_due(Clock::time_point now, std::chrono::milliseconds timeout) const {
+    const bool awaiting_update = phase_ == Phase::Accepted && confirmed_update_id_ < order_update_id_
+                                 && update_rejected_.empty();
+    return (phase_ == Phase::Sent || awaiting_update) && now - sent_at_ >= timeout;
 }
 
 void OrderTracker::finish(Phase phase, std::string failure) {

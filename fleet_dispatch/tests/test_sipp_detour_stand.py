@@ -25,8 +25,8 @@ class SippStand(MotionStand):
         # MotionStand подключает сервисы напрямую. Строчный буфер нужен для
         # синхронизации теста по сообщению о решении SIPP.
         self.ctl = self.launch("control", ["stdbuf", "-oL", self.build / "fleet_control/fleet_control"],
-                               DATABASE_ADDRESS=self.dbaddr, DISPATCH_ADDRESS=self.fdaddr,
-                               HTTP_ADDRESS=self.ctladdr)
+                               database=self.dbaddr, dispatch=self.fdaddr,
+                               http=self.ctladdr)
         wait(lambda: self.http("GET", "/api/health")[0] == 200, "control HTTP", 25)
 
     def prepare(self, map_geometry=None, *, peer_start="X", lead_start="A", layout=None):
@@ -37,9 +37,8 @@ class SippStand(MotionStand):
         cfg["robots"][0]["serial_number"] = "102"
         path = self.tmp / "simulator-peer.yaml"
         path.write_text(yaml.safe_dump(cfg))
-        target = "/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml"
-        self.peer = self.launch("simulator-peer", ["proot", "-b", f"{path}:{target}",
-                                self.build / "robot_simulation/robot_simulation"], PROOT_NO_SECCOMP="1")
+
+        self.peer = self.launch("simulator-peer", [self.build / "robot_simulation/robot_simulation"], profile=path)
         self.wire.client.on_message = lambda c, u, m: None if m.dup else self.wire.message(c, u, m)
         self.wire.sub.clear()
         rc, _ = self.wire.client.subscribe("amr/v3/ktc/amr102/#", qos=1)

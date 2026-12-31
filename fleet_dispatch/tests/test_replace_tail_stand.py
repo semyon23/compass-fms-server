@@ -64,7 +64,7 @@ class TailStand(Stand):
         if label.startswith("dispatch-"):
             if not hasattr(self, "tail_storage"):
                 self.tail_storage = TailProxy(self.stack, self.dbaddr)
-            env["DATABASE_ADDRESS"] = f"127.0.0.1:{self.tail_storage.port}"
+            env["database"] = f"127.0.0.1:{self.tail_storage.port}"
         return super().launch(label, args, **env)
 
     def saved(self, update):

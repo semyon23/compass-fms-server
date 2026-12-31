@@ -102,11 +102,11 @@ class AssignmentStand(MotionStand):
         if label.startswith("dispatch-"):
             if not hasattr(self, "database_proxy"):
                 self.database_proxy = AdmissionProxy(self.stack, self.dbaddr)
-            env["DATABASE_ADDRESS"] = f"127.0.0.1:{self.database_proxy.port}"
+            env["database"] = f"127.0.0.1:{self.database_proxy.port}"
         elif label == "control":
             self.dispatch_proxy = AdmissionProxy(self.stack, self.fdaddr)
-            env.update(DATABASE_ADDRESS=f"127.0.0.1:{self.database_proxy.port}",
-                       DISPATCH_ADDRESS=f"127.0.0.1:{self.dispatch_proxy.port}")
+            env.update(database=f"127.0.0.1:{self.database_proxy.port}",
+                       dispatch=f"127.0.0.1:{self.dispatch_proxy.port}")
         proc = super().launch(label, args, **env)
         if label == "simulator-D":
             self.d_sim = proc

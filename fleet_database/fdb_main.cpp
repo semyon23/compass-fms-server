@@ -9,17 +9,24 @@
 #include "GrpcServer.hpp"
 #include "spdlog/spdlog.h"
 #include "RestApi.hpp"
-#include "env_config.hpp"
+#include "service_startup.hpp"
 
-int main() {
+int main(int argc, char** argv) {
     try {
-        const std::string database_url = env_or("DATABASE_URL", "postgresql://fms:fms@127.0.0.1:5432/fms");
-        const std::string grpc_address = env_or("GRPC_ADDRESS", "0.0.0.0:5002");
-        const std::string migrations_dir = env_or("MIGRATIONS_DIR", FMS_MIGRATIONS_DIR);
-        const std::string http_address = env_or("HTTP_ADDRESS", "0.0.0.0:8002");
-
-        Database database{database_url};
-        database.migrate(migrations_dir);
+        const auto args = service_startup::options(compass_config::Program::Database, argc, argv);
+        const auto config = compass_config::load_database(args.config);
+        const auto& http = config.service.http;
+        const auto grpc_address = compass_config::listener(config.service.grpc);
+        const auto connection = compass_config::postgres_connection(config.postgresql, args.config);
+        if (!std::filesystem::is_directory(FMS_MIGRATIONS_DIR))
+            throw std::runtime_error("database migrations directory missing");
+        if (args.check_only) {
+            std::cout << compass_config::address(config.service.grpc.client) << '\n';
+            return EXIT_SUCCESS;
+        }
+        service_startup::configure_logging(config.logging);
+        Database database{connection};
+        database.migrate(FMS_MIGRATIONS_DIR);
         database.start();
 
         asio::io_context io_context{1};
@@ -34,7 +41,7 @@ int main() {
 
         ApiRouter router;
         RestApi rest_api{database, router};
-        HttpServer http_server{endpoint_from(http_address), io_context, router};
+        HttpServer http_server{{asio::ip::make_address(http.listen), http.client.port}, io_context, router};
 
         grpc_server.start();
         database_service.start();
@@ -47,7 +54,7 @@ int main() {
             grpc_server.shutdown();
         });
 
-        spdlog::info("fleet_database started: gRPC {}, HTTP {}", grpc_address, http_address);
+        spdlog::info("fleet_database started: gRPC {}, HTTP {}", grpc_address, compass_config::listener(http));
         agrpc::run(grpc_context, io_context, [&] { return grpc_context.is_stopped(); });
 
         grpc_server.destroy();

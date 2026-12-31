@@ -31,9 +31,9 @@ void GrpcServer::start() {
     spdlog::info("[grpc_server] listening on {}", address_);
 }
 
-void GrpcServer::set_serving(bool serving) {
+void GrpcServer::set_serving(bool serving, const std::string& service) {
     auto* health = server_->GetHealthCheckService();
-    health->SetServingStatus("", serving);
+    health->SetServingStatus(service, serving);
 }
 
 void GrpcServer::shutdown() {

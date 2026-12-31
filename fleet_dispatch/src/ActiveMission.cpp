@@ -301,9 +301,6 @@ bool ActiveMission::on_tick(Clock::time_point now) {
             fail(fms::v1::MISSION_ERROR_CODE_TIMEOUT, "robot did not confirm cancelOrder in 10 s");
         }
     } else {
-        if (tracker_) {
-            tracker_->on_tick(now);
-        }
         check_step(now);   // ожидание и таймауты идут и без state'ов
     }
     return changed_since(before) || previous_hold != recovery_hold_;

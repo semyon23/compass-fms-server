@@ -56,12 +56,13 @@ bool important_change(const fms::v1::RobotStatus& saved, const fms::v1::RobotSta
 }
 
 RobotSession::RobotSession(asio::io_context& io_context, Outbox& outbox, RobotStatusHub& status_hub, MissionStatusHub& mission_hub,
-                           DatabaseWriter& database, std::string robot_id, std::string manufacturer, std::string serial_number)
+                           DatabaseWriter& database, SessionTiming timing, std::string robot_id, std::string manufacturer, std::string serial_number)
     : io_context_(io_context),
       outbox_(outbox),
       status_hub_(status_hub),
       mission_hub_(mission_hub),
       database_(database),
+      timing_(timing),
       robot_id_(std::move(robot_id)),
       manufacturer_(std::move(manufacturer)),
       serial_number_(std::move(serial_number)),
@@ -200,6 +201,17 @@ asio::awaitable<void> RobotSession::run() {
     spdlog::info("[{}] session stopped", robot_id_);
 }
 
+void RobotSession::check_order_acknowledgement(std::chrono::steady_clock::time_point now) {
+    if (!observed_header_ || !mission_ || mission_->done() || mission_->canceling() || now < next_order_probe_)
+        return;
+    const auto* tracker = mission_->tracker();
+    if (!tracker || !tracker->acknowledgement_due(now, timing_.order_ack_timeout)) return;
+
+    // Молчание не означает отказ. Запрашиваем только State, не повторяем order.
+    request_probe("order-" + boost::uuids::to_string(boost::uuids::random_generator()()));
+    next_order_probe_ = now + timing_.order_ack_timeout;
+}
+
 asio::awaitable<void> RobotSession::watchdog() {
     while (true) {
         watchdog_timer_.expires_after(std::chrono::seconds(1));
@@ -208,27 +220,30 @@ asio::awaitable<void> RobotSession::watchdog() {
             break;
         }
 
-        bool online = status_.connection() == fms::v1::CONNECTION_STATE_ONLINE;
-        bool silent = std::chrono::steady_clock::now() - last_state_time_ > std::chrono::seconds(60);
+        const auto now = std::chrono::steady_clock::now();
+        const bool online = status_.connection() == fms::v1::CONNECTION_STATE_ONLINE;
+        const bool silent = now - last_state_time_ >= timing_.connection_timeout;
 
-        if (probe_state_at_ &&
-            std::chrono::steady_clock::now() - *probe_state_at_ >= std::chrono::seconds(60)) {
+        if (probe_state_at_ && now - *probe_state_at_ >= timing_.state_timeout) {
             lost_probe_state();
         }
 
-        if (observed_header_ && std::chrono::steady_clock::now() >= observation_deadline_) {
+        if (observed_header_ && now >= observation_deadline_) {
             lost_probe_state();
             publish_status();
         }
-        if (online) request_observation();
+        if (online && !silent) {
+            request_observation();
+            check_order_acknowledgement(now);
+        }
         if (online && silent) {
             status_.set_connection(fms::v1::CONNECTION_STATE_STALE);
-            spdlog::warn("[{}] no state for 60 s, robot is STALE", robot_id_);
+            spdlog::warn("[{}] no state for {} ms, robot is STALE", robot_id_, timing_.connection_timeout.count());
             publish_status();   // DB-4
         }
 
         if (!checkpoint_pending_ && !cancel_preparing_ && mission_ &&
-            mission_->on_tick(std::chrono::steady_clock::now())) {
+            mission_->on_tick(now)) {
             on_mission_changed();
         }
     }
@@ -283,7 +298,7 @@ void RobotSession::handle(const VdaMessage& message) {
                 RecoveryProbe::acknowledged_token(observation_token_, state)) {
                 observation_token_.clear();
                 observed_header_ = state.header.header_id;
-                observation_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+                observation_deadline_ = std::chrono::steady_clock::now() + timing_.state_timeout;
                 auto* observed = status_.mutable_observed_order();
                 observed->set_order_id(state.order_id);
                 observed->set_update_id(state.order_update_id);
@@ -329,7 +344,7 @@ void RobotSession::handle(const VdaMessage& message) {
                  previous != fms::v1::CONNECTION_STATE_UNSPECIFIED))
                 lost_probe_state();
             status_.set_connection(next);
-            last_state_time_ = std::chrono::steady_clock::now();
+            if (previous != next) last_state_time_ = std::chrono::steady_clock::now();
             log_status();
         } else if (message.topic == factsheet_topic_) {
             factsheet_ = json.get<vda5050::Factsheet>();

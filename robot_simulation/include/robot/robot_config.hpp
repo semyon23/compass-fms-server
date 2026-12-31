@@ -10,8 +10,8 @@
 #include <vector>
 
 struct MqttConfig {
-    std::string host = "localhost";
-    std::uint32_t port = 1883;
+    std::string host;
+    std::uint32_t port{};
     std::string client_id{""};
     std::string username{""};
     std::string password{""};

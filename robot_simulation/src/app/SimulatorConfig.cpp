@@ -1,4 +1,5 @@
-#include "include/app/config_loader.hpp"
+#include "include/app/SimulatorConfig.hpp"
+#include "compass_config/Startup.hpp"
 
 #include "compass_config/ConfigError.hpp"
 #include "compass_config/Yaml.hpp"
@@ -30,11 +31,13 @@ void optional(const YAML::Node& node, const char* key, T& value) {
 }
 
 void read(const YAML::Node& node, MqttConfig& out) {
-    optional(node, "host", out.host);
-    optional(node, "port", out.port);
+    for (const auto& entry : node) {
+        const auto key = entry.first.Scalar();
+        if (key != "client_id" && key != "username")
+            throw ConfigError(Error::Field, "mqtt", "robot profile accepts only client_id and username");
+    }
     optional(node, "client_id", out.client_id);
     optional(node, "username", out.username);
-    optional(node, "password", out.password);
 }
 
 void read(const YAML::Node& node, InitialStateConfig& out) {
@@ -150,16 +153,27 @@ RobotConfig robot_from(const YAML::Node& node, RobotConfig robot) {
 
 } // namespace
 
-AppConfig ConfigLoader::load(const std::filesystem::path& path) {
-    const auto root = compass_config::load_yaml(path);
+AppConfig robot_simulation::load_simulator(const std::filesystem::path& profile,
+                                           const std::filesystem::path& fms_config) {
+    const auto root = compass_config::load_yaml(profile);
     AppConfig config;
     section(root, "mqtt", config.mqtt);
-    if (config.mqtt.host.empty() || !config.mqtt.port || config.mqtt.port > 65535)
-        throw ConfigError(Error::Field, "mqtt", "invalid broker address or port");
+    if (config.mqtt.client_id.empty())
+        throw ConfigError(Error::Field, "mqtt.client_id", "a simulator client ID is required");
+    const auto server = compass_config::load_fms(fms_config);
+    if (config.mqtt.client_id == server.dispatch.mqtt_client_id)
+        throw ConfigError(Error::Field, "mqtt.client_id", "must differ from Dispatch");
+    config.mqtt.host = server.mqtt.tcp.host;
+    config.mqtt.port = server.mqtt.tcp.port;
+    if (!config.mqtt.username.empty()) {
+        config.mqtt.password = compass_config::password(fms_config, compass_config::Credential::Simulator);
+    } else if (config.mqtt.host != "127.0.0.1") {
+        throw ConfigError(Error::Field, "mqtt.username", "anonymous access requires a loopback test broker");
+    }
     RobotConfig common;
     robot_sections(root, common);
     const auto robots = root["robots"];
-    if (!robots || !robots.IsSequence())
+    if (!robots || !robots.IsSequence() || !robots.size())
         throw ConfigError(Error::Field, "robots", "expected a list of robots");
     for (const auto& node : robots) config.robots.push_back(robot_from(node, common));
     return config;

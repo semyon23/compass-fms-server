@@ -5,6 +5,7 @@ import shutil
 import signal
 import socket
 import subprocess
+from stand_config import service_command
 import threading
 import time
 import uuid
@@ -180,7 +181,7 @@ class Stand:
 
         self.stack, self.tmp = stack, tmp
         self.build = ROOT / "cmake-build-debug"
-        for tool in ("mosquitto", "proot", "stdbuf"):
+        for tool in ("mosquitto", "stdbuf"):
             assert shutil.which(tool), f"missing {tool}"
         name = "fms_controlcp_" + uuid.uuid4().hex[:16]
         port = str(int(os.getenv("FMS_STAND_PGPORT", "5432")))
@@ -218,10 +219,9 @@ class Stand:
         wait(broker_ready, "private MQTT broker")
         self.wire = Wire(mqtt_port)
         stack.callback(self.wire.close)
-        cfg_path = ROOT / "robot_simulation/config/config.yaml"
+        cfg_path = ROOT / "robot_simulation/config/robot_simulator.yaml"
         cfg = yaml.safe_load(cfg_path.read_text())
-        cfg["mqtt"] = dict(host="127.0.0.1", port=mqtt_port, client_id="private-controlcp",
-                           username="", password="")
+        cfg["mqtt"] = dict(client_id="private-controlcp", username="")
         cfg["robots"] = [dict(serial_number="101", manufacturer="ktc", interface_name="amr")]
         cfg["initial_state"].update(map_id="map_1", x=1., y=2.5, theta=0.)
         cfg["motion"]["max_speed"] = 1.
@@ -230,12 +230,10 @@ class Stand:
         cfg["behavior_tree"]["xml_path"] = str(ROOT / "robot_simulation/trees/robot_tree.xml")
         config = tmp / "simulator.yaml"
         config.write_text(yaml.safe_dump(cfg))
-        target = "/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml"
-        self.sim = self.launch("simulator", ["proot", "-b", f"{config}:{target}",
-                               self.build / "robot_simulation/robot_simulation"], PROOT_NO_SECCOMP="1")
+
+        self.sim = self.launch("simulator", [self.build / "robot_simulation/robot_simulation"], profile=config)
         self.launch("database", [self.build / "fleet_database/fleet_database"],
-                    DATABASE_URL=self.url, GRPC_ADDRESS=self.dbaddr, HTTP_ADDRESS=self.dbhttpaddr,
-                    MIGRATIONS_DIR=str(ROOT / "fleet_database/migrations"))
+                    postgres=self.url, database=self.dbaddr, http=self.dbhttpaddr)
         chan = stack.enter_context(grpc.insecure_channel(self.dbaddr))
         self.storage = db_rpc.ControlStorageStub(chan)
         store = db_rpc.DispatchStorageStub(chan)
@@ -252,7 +250,10 @@ class Stand:
 
     def launch(self, label, args, **env):
         out = self.stack.enter_context((self.tmp / (label + ".log")).open("wb"))
-        proc = subprocess.Popen(args, cwd=ROOT, start_new_session=True, env={**os.environ, **env},
+        if "profile" in env:
+            env["mqtt_port"] = self.mqtt_port
+        command = service_command(args, out.name, **env)
+        proc = subprocess.Popen(command, cwd=ROOT, start_new_session=True,
                                 stdout=out, stderr=subprocess.STDOUT)
         self.stack.callback(stop, proc)
         return proc
@@ -261,8 +262,8 @@ class Stand:
         self.epoch["dispatch"] += 1
         self.fd = self.launch("dispatch-" + str(self.epoch["dispatch"]),
                               ["stdbuf", "-oL", self.build / "fleet_dispatch/fleet_dispatch"],
-                              DISPATCH_LISTEN_ADDRESS=self.fdaddr, DATABASE_ADDRESS=self.dbaddr,
-                              MQTT_PORT=str(self.mqtt_port), MQTT_HOST="127.0.0.1", MQTT_USER="", MQTT_PASSWORD="")
+                              dispatch=self.fdaddr, database=self.dbaddr,
+                              mqtt_port=str(self.mqtt_port))
         wait(lambda: first(self.api.StreamRobotStatus, dp.StreamRobotStatusRequest()).HasField("snapshot"),
              "dispatch inventory", 25)
 
@@ -270,8 +271,8 @@ class Stand:
         self.epoch["control"] += 1
         self.ctl = self.launch("control-" + str(self.epoch["control"]),
                                ["stdbuf", "-oL", self.build / "fleet_control/fleet_control"],
-                               DATABASE_ADDRESS=f"127.0.0.1:{self.dbproxy.port}",
-                               DISPATCH_ADDRESS=f"127.0.0.1:{self.fdproxy.port}", HTTP_ADDRESS=self.ctladdr)
+                               database=f"127.0.0.1:{self.dbproxy.port}",
+                               dispatch=f"127.0.0.1:{self.fdproxy.port}", http=self.ctladdr)
         wait(lambda: self.http("GET", "/api/health")[0] == 200, "control HTTP", 25)
 
     def http(self, method, path, body=None):

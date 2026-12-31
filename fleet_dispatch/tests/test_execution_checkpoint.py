@@ -85,9 +85,8 @@ def test_lookup_through_two_dispatch_restarts(tmp_path):
             db_addr = f"127.0.0.1:{bind_port(ports)}"
             http_addr = f"127.0.0.1:{bind_port(ports)}"
             dispatch_addr = f"127.0.0.1:{bind_port(ports)}"
-        db_env = dict(os.environ, GRPC_ADDRESS=db_addr, HTTP_ADDRESS=http_addr,
-                      DATABASE_URL=f"postgresql://fms:fms@127.0.0.1:5432/{dbname}",
-                      MIGRATIONS_DIR=str(ROOT / "fleet_database/migrations"))
+        db_env = dict(database=db_addr, http=http_addr,
+                      postgres=f"postgresql://fms:fms@127.0.0.1:5432/{dbname}")
         database = services.enter_context(process(
             [build / "fleet_database/fleet_database"], tmp_path / "database.log", db_env,
         ))
@@ -117,8 +116,8 @@ def test_lookup_through_two_dispatch_restarts(tmp_path):
         unproved = save(store, new_mission("unproved"), 1, fms.MISSION_STATE_CANCELED,
                         fms.STEP_STATE_CANCELED, cancel_id="cancel-2")
 
-        fd_env = dict(os.environ, DISPATCH_LISTEN_ADDRESS=dispatch_addr, DATABASE_ADDRESS=db_addr,
-                      MQTT_HOST="127.0.0.1", MQTT_PORT=str(mqtt_port), MQTT_USER="", MQTT_PASSWORD="")
+        fd_env = dict(dispatch=dispatch_addr, database=db_addr,
+                      mqtt_port=str(mqtt_port))
         for epoch in range(3):
             log = tmp_path / f"dispatch-{epoch}.log"
             with process([build / "fleet_dispatch/fleet_dispatch"], log, fd_env) as dispatch, \

@@ -25,7 +25,7 @@ enum class AddResult {
 class FleetRegistry {
 public:
     FleetRegistry(asio::io_context& io_context, Outbox& outbox, RobotStatusHub& status_hub, MissionStatusHub& mission_hub,
-                  DatabaseWriter& database);
+                  DatabaseWriter& database, SessionTiming timing);
 
     AddResult add(const std::string& robot_id, const std::string& manufacturer, const std::string& serial_number);
     asio::awaitable<void> restore(StartupInventory inventory);
@@ -76,6 +76,7 @@ private:
     MissionStatusHub& mission_hub_;
     std::unordered_map<std::string, std::shared_ptr<RobotSession>> sessions_;
     DatabaseWriter& database_;
+    const SessionTiming timing_;
     std::optional<StartupInventory> inventory_;
     bool stopping_ = false;
 };

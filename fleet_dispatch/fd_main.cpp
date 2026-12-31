@@ -8,45 +8,54 @@
 #include "include/DispatchService.hpp"
 #include "GrpcServer.hpp"
 #include "include/RobotMessageRouter.hpp"
-#include "env_config.hpp"
+#include "service_startup.hpp"
 #include "spdlog/spdlog.h"
 
-int main(){
-    try{
-        asio::io_context io_context{1};
-
+int main(int argc, char** argv) {
+    try {
+        const auto args = service_startup::options(compass_config::Program::Dispatch, argc, argv);
+        const auto config = compass_config::load_dispatch(args.config);
         MqttClientConfig mqtt_config;
-        mqtt_config.host = env_or("MQTT_HOST", "127.0.0.1");
-        mqtt_config.port = static_cast<uint>(std::stoi(env_or("MQTT_PORT", "1883")));
-        mqtt_config.client_id = "fleet_dispatch";
-        mqtt_config.username = env_or("MQTT_USER", "");
-        mqtt_config.password = env_or("MQTT_PASSWORD", "");
-
-        MqttClientHandler mqtt{io_context, mqtt_config};
+        mqtt_config.host = config.mqtt.host;
+        mqtt_config.port = config.mqtt.port;
+        mqtt_config.client_id = config.service.mqtt_client_id;
+        mqtt_config.username = config.service.mqtt_username;
+        if (!mqtt_config.username.empty())
+            mqtt_config.password = compass_config::password(args.config, compass_config::Credential::Dispatch);
+        if (args.check_only) {
+            std::cout << compass_config::address(config.service.grpc.client) << '\n';
+            return EXIT_SUCCESS;
+        }
+        service_startup::configure_logging(config.logging);
+        asio::io_context io_context{1};
+        GrpcServer grpc_server{compass_config::listener(config.service.grpc)};
+        bool stopping = false;
+        MqttClientHandler mqtt{io_context, mqtt_config, [&](bool connected) {
+            if (!stopping) grpc_server.set_serving(connected, "mqtt");
+        }};
         Outbox outbox{io_context, 1000};
 
         RobotStatusHub status_hub{io_context};
         MissionStatusHub mission_hub{io_context};
 
-        GrpcServer grpc_server{env_or("DISPATCH_LISTEN_ADDRESS", "0.0.0.0:5001")};
         agrpc::GrpcContext grpc_context{grpc_server.add_completion_queue()};
 
-        const char* database_address = std::getenv("DATABASE_ADDRESS");
-        DatabaseWriter database{grpc_context, io_context, database_address ? database_address : "127.0.0.1:5002"};
+        DatabaseWriter database{grpc_context, io_context, compass_config::address(config.database)};
 
-
-        FleetRegistry registry{io_context, outbox, status_hub, mission_hub, database};
+        const auto& monitoring = config.monitoring;
+        const SessionTiming timing{monitoring.state_timeout, monitoring.order_ack_timeout, monitoring.connection_timeout};
+        FleetRegistry registry{io_context, outbox, status_hub, mission_hub, database, timing};
         RobotMessageRouter message_router{io_context, mqtt, registry, outbox};
         DispatchService dispatch_service{grpc_context, registry, status_hub, mission_hub, database};
         grpc_server.add_service(dispatch_service.grpc_service());
 
 
+        grpc_server.start();
+        grpc_server.set_serving(false, "mqtt");
         mqtt.start();
         message_router.start();
         database.start();
-        grpc_server.start();
         dispatch_service.start();
-        bool stopping = false;
         asio::steady_timer retry(io_context);
         asio::co_spawn(io_context, [&]() -> asio::awaitable<void> {
             while (!stopping) {
@@ -88,6 +97,7 @@ int main(){
             spdlog::info("signal {} received, stopping", signal);
             stopping = true;
             retry.cancel();
+            grpc_server.set_serving(false, "mqtt");
             grpc_server.shutdown();
             status_hub.close_all();
             mission_hub.close_all();

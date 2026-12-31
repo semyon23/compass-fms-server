@@ -6,6 +6,7 @@
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <chrono>
 #include <map>
 #include <optional>
 #include <set>
@@ -17,7 +18,7 @@
 class AvailabilityTracker {
 public:
     AvailabilityTracker(asio::io_context& io_context, Services& services, const MapStore& maps,
-                        double low_battery_percent, double traffic_margin);
+                        double low_battery_percent, double traffic_margin, std::chrono::milliseconds state_timeout);
 
     void start();
     void stop();
@@ -87,6 +88,7 @@ private:
     const MapStore& maps_;
     double low_battery_percent_;
     double traffic_margin_;
+    const std::chrono::milliseconds state_timeout_;
     std::string traffic_instance_;
     std::uint64_t robot_epoch_ = 0;
     std::uint64_t traffic_epoch_ = 0;

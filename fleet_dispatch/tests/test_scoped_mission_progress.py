@@ -67,11 +67,12 @@ def scoped_stand(tmp_path):
         db_rpc.add_ControlStorageServicer_to_server(storage, server)
         dp_rpc.add_FleetDispatchServicer_to_server(dispatch, server)
         port = server.add_insecure_port("127.0.0.1:0")
+        db_port = server.add_insecure_port("127.0.0.1:0")
         server.start()
         try:
             address = f"127.0.0.1:{port}"
             http = f"127.0.0.1:{free_port()}"
-            env = dict(os.environ, DISPATCH_ADDRESS=address, DATABASE_ADDRESS=address, HTTP_ADDRESS=http)
+            env = dict(dispatch=address, database=f"127.0.0.1:{db_port}", http=http)
             log = tmp_path / "control.log"
             with process([ROOT / "cmake-build-debug/fleet_control/fleet_control"], log, env) as control:
                 def read(path):

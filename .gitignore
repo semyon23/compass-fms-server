@@ -28,3 +28,7 @@ venv/
 # Alternative CMake build directory and dependencies
 /build/
 /vcpkg_installed/
+
+# Local FMS settings and private credentials
+/deploy/fms_config.yaml
+/deploy/credentials/

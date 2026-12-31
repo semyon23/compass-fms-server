@@ -20,7 +20,7 @@ public:
     std::unique_ptr<grpc::ServerCompletionQueue> add_completion_queue();
     void add_service(grpc::Service& service);
     void start();
-    void set_serving(bool serving);
+    void set_serving(bool serving, const std::string& service = {});
     void shutdown();
     void destroy();
 

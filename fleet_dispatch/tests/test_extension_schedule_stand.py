@@ -61,8 +61,8 @@ class RetryStand(SippStand):
     def control(self):
         self.journal = RetryJournal(self.stack, self.dbaddr)
         self.ctl = self.launch("control", ["stdbuf", "-oL", self.build / "fleet_control/fleet_control"],
-                               DATABASE_ADDRESS=f"127.0.0.1:{self.journal.port}",
-                               DISPATCH_ADDRESS=self.fdaddr, HTTP_ADDRESS=self.ctladdr)
+                               database=f"127.0.0.1:{self.journal.port}",
+                               dispatch=self.fdaddr, http=self.ctladdr)
         wait(lambda: self.http("GET", "/api/health")[0] == 200, "control HTTP", 25)
 
 

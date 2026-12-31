@@ -28,7 +28,7 @@ target_link_libraries(fleet_dispatch
         spdlog::spdlog
         grpc_server
         mqtt_client
-        env_config
+        compass_config::compass_config
         BT::behaviortree_cpp
         asio-grpc::asio-grpc
         nlohmann_json::nlohmann_json

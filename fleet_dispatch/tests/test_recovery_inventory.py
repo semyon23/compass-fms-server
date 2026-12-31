@@ -43,8 +43,8 @@ def dispatch_instances(store):
         server.start()
         try:
             addr = f"127.0.0.1:{free_port()}"
-            env = dict(os.environ, DISPATCH_LISTEN_ADDRESS=addr, DATABASE_ADDRESS=f"127.0.0.1:{db_port}",
-                       MQTT_HOST="127.0.0.1", MQTT_PORT=str(mqtt.getsockname()[1]), MQTT_USER="", MQTT_PASSWORD="")
+            env = dict(dispatch=addr, database=f"127.0.0.1:{db_port}",
+                       mqtt_port=str(mqtt.getsockname()[1]))
 
             @contextmanager
             def launch(log):

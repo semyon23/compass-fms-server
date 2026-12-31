@@ -82,9 +82,8 @@ class DetourStand(MotionStand):
             cfg["robots"][0]["serial_number"] = suffix
             path = self.tmp / f"simulator-{robot}.yaml"
             path.write_text(yaml.safe_dump(cfg))
-            target = "/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml"
-            self.launch(f"simulator-{robot}", ["proot", "-b", f"{path}:{target}",
-                        self.build / "robot_simulation/robot_simulation"], PROOT_NO_SECCOMP="1")
+
+            self.launch(f"simulator-{robot}", [self.build / "robot_simulation/robot_simulation"], profile=path)
 
         self.wire.client.on_message = lambda c, u, m: None if m.dup else self.wire.message(c, u, m)
         points = [("A", 1., 2.5), ("B", 4., 2.5), ("X", 8., 2.5), ("C", 16., 2.5),

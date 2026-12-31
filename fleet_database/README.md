@@ -27,18 +27,17 @@ Start PostgreSQL. On a new local test machine, create the role and database if t
 
 ```bash
 sudo systemctl start postgresql
-sudo -u postgres psql -c "CREATE USER fms WITH PASSWORD 'fms';"
+sudo -u postgres createuser --pwprompt fms
 sudo -u postgres createdb -O fms fms
 ```
 
-Start the service against that database:
+Prepare the [site settings and password file](../deploy/README.md) for this role. Add `--check-config` to check the configuration, credential source and migrations directory offline. Set `-DFMS_MIGRATIONS_DIR=/opt/compass-fms/migrations` at build time for an installed server.
 
 ```bash
-DATABASE_URL=postgresql://fms:fms@127.0.0.1:5432/fms \
-  ./cmake-build-debug/fleet_database/fleet_database
+./cmake-build-debug/fleet_database/fleet_database --config deploy/fms_config.yaml
 ```
 
-The service applies migrations at startup. Other services connect on port `5002`. To check the HTTP endpoint, list the maps from a second terminal:
+The service applies migrations at startup. The example uses gRPC port `5002`. To check the HTTP endpoint, list the maps from a second terminal:
 
 ```bash
 curl -fsS http://127.0.0.1:8002/api/fms/maps

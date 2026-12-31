@@ -19,7 +19,7 @@ target_include_directories(fleet_database PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/in
 target_link_libraries(fleet_database PRIVATE
         http_server
         grpc_server
-        env_config
+        compass_config::compass_config
         api_json
         proto_lib
         asio-grpc::asio-grpc
@@ -28,7 +28,8 @@ target_link_libraries(fleet_database PRIVATE
         spdlog::spdlog
 )
 
-target_compile_definitions(fleet_database PRIVATE FMS_MIGRATIONS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/migrations")
+set(FMS_MIGRATIONS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/migrations" CACHE PATH "Directory of Fleet Database migrations")
+target_compile_definitions(fleet_database PRIVATE FMS_MIGRATIONS_DIR="${FMS_MIGRATIONS_DIR}")
 
 if(FMS_BUILD_TESTS)
     find_package(Catch2 3 CONFIG REQUIRED)

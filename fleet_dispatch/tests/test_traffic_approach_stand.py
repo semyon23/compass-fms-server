@@ -53,8 +53,8 @@ class ApproachStand(MotionStand):
         self.epoch["control"] += 1
         self.ctl = self.launch(f"control-{self.epoch['control']}",
                                [self.build / "fleet_control/fleet_control"],
-                               DATABASE_ADDRESS=self.dbaddr,
-                               DISPATCH_ADDRESS=f"127.0.0.1:{self.fdproxy.port}", HTTP_ADDRESS=self.ctladdr)
+                               database=self.dbaddr,
+                               dispatch=f"127.0.0.1:{self.fdproxy.port}", http=self.ctladdr)
         wait(lambda: self.http("GET", "/api/health")[0] == 200, "control HTTP", 25)
 
     def commands_for(self, mid):

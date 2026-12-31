@@ -26,11 +26,12 @@ cmake --build cmake-build-debug --target fleet_control -j 4
 Start [fleet_database](../fleet_database/README.md) and [fleet_dispatch](../fleet_dispatch/README.md), then launch fleet_control in a separate terminal:
 
 ```bash
-DATABASE_ADDRESS=127.0.0.1:5002 DISPATCH_ADDRESS=127.0.0.1:5001 \
-  ./cmake-build-debug/fleet_control/fleet_control
+./cmake-build-debug/fleet_control/fleet_control --config deploy/fms_config.yaml
 ```
 
-Check the connections from another terminal:
+Prepare the [site settings](../deploy/README.md) first. Add `--check-config` to validate them offline. The optional `fleet_control.legacy` section holds the old controller's battery threshold, margin and speed. Use `--trace-missions ID1,ID2` for a test replay.
+
+Check the connections from another terminal with the configured HTTP port.
 
 ```bash
 curl -sS http://127.0.0.1:8003/api/health

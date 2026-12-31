@@ -5,6 +5,7 @@ import shutil
 import signal
 import socket
 import subprocess
+from stand_config import service_command
 import threading
 import time
 import uuid
@@ -104,10 +105,10 @@ def test_move_restart(case, tmp_path):
     import yaml
 
     build = ROOT / "cmake-build-debug"
-    for tool in ("mosquitto", "proot", "stdbuf"):
+    for tool in ("mosquitto", "stdbuf"):
         assert shutil.which(tool), f"missing program: {tool}"
-    config_file = ROOT / "robot_simulation/config/config.yaml"
-    hardcoded = "/home/ubuntu/fleet-manager/robot_simulation/config/config.yaml"
+    config_file = ROOT / "robot_simulation/config/robot_simulator.yaml"
+
     dbname = "fms_move_" + uuid.uuid4().hex[:16]
     url = f"postgresql://fms:fms@127.0.0.1:5432/{dbname}"
     print(f"case={case} database={dbname} logs={tmp_path}", flush=True)
@@ -116,8 +117,11 @@ def test_move_restart(case, tmp_path):
     with ExitStack() as stack:
         def launch(name, args, **env):
             log = stack.enter_context((tmp_path / (name + ".log")).open("wb"))
-            proc = subprocess.Popen(args, cwd=ROOT, start_new_session=True,
-                                    env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT)
+            if "profile" in env:
+                env["mqtt_port"] = port
+            command = service_command(args, log.name, **env)
+            proc = subprocess.Popen(command, cwd=ROOT, start_new_session=True,
+                                    stdout=log, stderr=subprocess.STDOUT)
             stack.callback(stop, proc)
             return proc
 
@@ -147,19 +151,16 @@ def test_move_restart(case, tmp_path):
         stack.callback(wire.close)
 
         cfg = yaml.safe_load(config_file.read_text())
-        cfg["mqtt"] = dict(host="127.0.0.1", port=port, client_id="sim-recovery",
-                           username="", password="")
+        cfg["mqtt"] = dict(client_id="sim-recovery", username="")
         cfg["robots"] = [dict(serial_number="101", manufacturer="ktc", interface_name="amr")]
         cfg["initial_state"].update(map_id="map_1", x=0.0, y=0.0, theta=0.0)
         cfg["motion"].update(max_speed=1.0)
         cfg["behavior_tree"]["xml_path"] = str(ROOT / "robot_simulation/trees/robot_tree.xml")
         simconfig = tmp_path / "simulator.yaml"
         simconfig.write_text(yaml.safe_dump(cfg))
-        sim = launch("simulator", ["proot", "-b", f"{simconfig}:{hardcoded}",
-                                   build / "robot_simulation/robot_simulation"], PROOT_NO_SECCOMP="1")
+        sim = launch("simulator", [build / "robot_simulation/robot_simulation"], profile=simconfig)
         database = launch("database", [build / "fleet_database/fleet_database"],
-                          DATABASE_URL=url, GRPC_ADDRESS=dbaddr, HTTP_ADDRESS=f"127.0.0.1:{httpport}",
-                          MIGRATIONS_DIR=str(ROOT / "fleet_database/migrations"))
+                          postgres=url, database=dbaddr, http=f"127.0.0.1:{httpport}")
         dbc = stack.enter_context(grpc.insecure_channel(dbaddr))
         store = db_rpc.DispatchStorageStub(dbc)
         def inventory():
@@ -177,8 +178,7 @@ def test_move_restart(case, tmp_path):
         def dispatch(epoch):
             label = f"dispatch-{epoch}"
             proc = launch(label, ["stdbuf", "-oL", build / "fleet_dispatch/fleet_dispatch"],
-                          DISPATCH_LISTEN_ADDRESS=fdaddr, DATABASE_ADDRESS=dbaddr, MQTT_PORT=str(port),
-                          MQTT_HOST="127.0.0.1", MQTT_USER="", MQTT_PASSWORD="")
+                          dispatch=fdaddr, database=dbaddr, mqtt_port=str(port))
             channel = stack.enter_context(grpc.insecure_channel(fdaddr))
             api = dp_rpc.FleetDispatchStub(channel)
             def ready():

@@ -76,10 +76,9 @@ class StepStand(SippStand):
     def dispatch(self):
         self.dbproxy = StepDatabaseProxy(self.stack, self.dbaddr)
         self.fd = self.launch("dispatch", ["stdbuf", "-oL", self.build / "fleet_dispatch/fleet_dispatch"],
-                              DISPATCH_LISTEN_ADDRESS=self.fdaddr,
-                              DATABASE_ADDRESS=f"127.0.0.1:{self.dbproxy.port}",
-                              MQTT_PORT=str(self.mqtt_port), MQTT_HOST="127.0.0.1",
-                              MQTT_USER="", MQTT_PASSWORD="")
+                              dispatch=self.fdaddr,
+                              database=f"127.0.0.1:{self.dbproxy.port}",
+                              mqtt_port=str(self.mqtt_port))
         wait(lambda: first(self.api.StreamRobotStatus, dp.StreamRobotStatusRequest()).HasField("snapshot"),
              "dispatch inventory", 25)
 

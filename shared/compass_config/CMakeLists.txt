@@ -7,6 +7,7 @@ add_library(compass_config STATIC
     src/FmsConfig.cpp
     src/Validation.cpp
     src/ConfigStore.cpp
+    src/Startup.cpp
 )
 add_library(compass_config::compass_config ALIAS compass_config)
 target_compile_features(compass_config PUBLIC cxx_std_23)

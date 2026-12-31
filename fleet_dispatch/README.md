@@ -29,13 +29,12 @@ Start [fleet_database](../fleet_database/README.md) and the MQTT broker. On the 
 sudo systemctl start mosquitto
 ```
 
-The test broker listens on port `1884`. If it requires authentication, set `MQTT_USER` and `MQTT_PASSWORD` in the environment before starting dispatch:
+Set `mqtt.tcp.port` to `1884` for this test broker. Prepare the [site credentials](../deploy/README.md). Add `--check-config` to validate the file and credentials offline.
 
 ```bash
-DATABASE_ADDRESS=127.0.0.1:5002 MQTT_HOST=127.0.0.1 MQTT_PORT=1884 \
-  ./cmake-build-debug/fleet_dispatch/fleet_dispatch
+./cmake-build-debug/fleet_dispatch/fleet_dispatch --config deploy/fms_config.yaml
 ```
 
-Look for `fleet_dispatch started` in the log. Fleet control connects on `127.0.0.1:5001`. To run a mission, connect a robot or the [simulator](../robot_simulation/README.md) to the same broker.
+Look for `fleet_dispatch started` in the log. Fleet control uses the configured gRPC endpoint (default `127.0.0.1:5001`). The default health check reports inventory readiness. The named `mqtt` check reports broker acknowledgement. A missing order acknowledgement triggers a State request. Only an explicit order refusal counts as a rejection. To run a mission, connect a robot or the [simulator](../robot_simulation/README.md) to the same broker.
 
 To run all four services together, see the [test stand guide](../deploy/README.md).

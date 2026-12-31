@@ -3,12 +3,12 @@
 #include <boost/asio/signal_set.hpp>
 
 #include "../include/app/RobotMessageRouter.hpp"
-#include <string_view>
 #include <unordered_set>
 
 #include "include/behavior/action_nodes.hpp"
 #include "../shared/include/logger.hpp"
-#include "include/app/config_loader.hpp"
+#include "include/app/SimulatorConfig.hpp"
+#include "service_startup.hpp"
 
 void validateAndFilterRobots(AppConfig& config) {
     std::unordered_set<std::string> seen_serials;
@@ -36,15 +36,21 @@ void validateAndFilterRobots(AppConfig& config) {
 }
 
 int main(int argc, char** argv) {
-    if (!Logger::init()) return 1;
-    spdlog::info("[system] Robot simulation started");
     AppConfig app_config{};
-    try{
-        if (argc != 1 && (argc != 3 || std::string_view(argv[1]) != "--config")) {
-            spdlog::error("Usage: robot_simulation [--config FILE]");
-            return 1;
+    try {
+        const auto args = service_startup::options(compass_config::Program::Simulator, argc, argv);
+        const auto profile = args.config.empty() ? std::filesystem::path(ROBOT_CONFIG_YAML) : args.config;
+        app_config = robot_simulation::load_simulator(profile, args.fms_config);
+        for (const auto& robot : app_config.robots) {
+            if (!std::filesystem::is_regular_file(robot.behavior_tree.xml_path))
+                throw std::runtime_error("behavior_tree.xml_path must point to a tree file");
         }
-        app_config = ConfigLoader::load(argc == 3 ? argv[2] : ROBOT_CONFIG_YAML);
+        if (args.check_only) {
+            std::cout << app_config.robots.size() << '\n';
+            return EXIT_SUCCESS;
+        }
+        if (!Logger::init()) return 1;
+        spdlog::info("[system] Robot simulation started");
         spdlog::trace("[System][config] MQTT broker {}:{}", app_config.mqtt.host, app_config.mqtt.port);
         spdlog::trace("[System][config] Total robots : {}", app_config.robots.size());
     } catch (const std::exception& e){
@@ -99,4 +105,3 @@ int main(int argc, char** argv) {
     io_ctx.run();
     return 0;
 }
-

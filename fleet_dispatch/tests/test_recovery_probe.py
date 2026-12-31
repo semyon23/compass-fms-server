@@ -4,6 +4,7 @@ import os
 import queue
 import socket
 import subprocess
+from stand_config import service_command
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +28,7 @@ def free_port():
 @contextmanager
 def process(args, log, env=None):
     with log.open("w") as out:
-        proc = subprocess.Popen(args, env=env, stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(service_command(args, log, **(env or {})), stdout=out, stderr=subprocess.STDOUT)
         try:
             yield proc
         finally:
@@ -160,8 +161,7 @@ def test_restart_requires_current_probe(tmp_path, order, result, later):
             client.subscribe(TOPIC + "#", qos=1)
             assert sub.wait(5)
             addr = f"127.0.0.1:{free_port()}"
-            env = dict(os.environ, DATABASE_ADDRESS=f"127.0.0.1:{db_port}", MQTT_HOST="127.0.0.1",
-                       MQTT_PORT=str(port), DISPATCH_LISTEN_ADDRESS=addr, MQTT_USER="", MQTT_PASSWORD="")
+            env = dict(database=f"127.0.0.1:{db_port}", mqtt_port=str(port), dispatch=addr)
             binary = ROOT / "cmake-build-debug/fleet_dispatch/fleet_dispatch"
             with process(["stdbuf", "-oL", binary], tmp_path / "first.log", env):
                 old = token()

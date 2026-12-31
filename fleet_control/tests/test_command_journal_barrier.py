@@ -1,6 +1,7 @@
 """Запускать на отдельном стенде.
 
-control: DATABASE_ADDRESS=127.0.0.1:50058; реальная база:5002, dispatch:5001.
+Для Control подготовить отдельный YAML с fleet_database.grpc.port = 50058.
+Реальная база слушает 5002, Dispatch слушает 5001.
 Тестовый прокси пропускает остальные RPC, блокирует только журнал команды.
 """
 from concurrent.futures import ThreadPoolExecutor
