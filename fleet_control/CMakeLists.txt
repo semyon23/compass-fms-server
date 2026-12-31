@@ -143,7 +143,7 @@ add_executable(fleet_control fc_main.cpp
 )
 target_include_directories(fleet_control PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fleet_control PRIVATE
-        fleet_control_planning
+        fleet_control_planning_runtime
         fleet_control_map_adapter
         fleet_control_robot_adapter
         http_server

@@ -9,6 +9,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_subdirectory(../../mission_planning_core mission_planning_core)
     add_subdirectory(../../traffic_planning_core traffic_planning_core)
     add_subdirectory(../../vda5050 vda5050)
+    find_package(Boost REQUIRED COMPONENTS headers)
     find_package(nlohmann_json CONFIG REQUIRED)
 endif()
 
@@ -29,6 +30,20 @@ target_link_libraries(fleet_control_planning PUBLIC
     mission_planning_core::mission_planning_core
     traffic_planning_core::traffic_planning_core
 )
+
+find_package(Threads REQUIRED)
+add_library(fleet_control_planning_runtime STATIC
+    runtime/MapJob.cpp
+    runtime/PlanningRuntime.cpp
+)
+target_link_libraries(fleet_control_planning_runtime PUBLIC
+    fleet_control_planning Boost::headers Threads::Threads
+)
+# The runtime reads the validated settings model. It does not load YAML.
+target_include_directories(fleet_control_planning_runtime PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/compass_config/include"
+)
+set_target_properties(fleet_control_planning_runtime PROPERTIES CXX_EXTENSIONS OFF)
 
 add_library(fleet_control_map_adapter STATIC
     environment/MapAdapter.cpp
@@ -59,6 +74,8 @@ if(FMS_BUILD_TESTS)
     include(Catch)
     add_executable(fleet_control_planning_tests
         tests/test_planning_coordinator.cpp
+        tests/test_planning_runtime.cpp
+        tests/test_runtime_shutdown.cpp
         tests/test_assignment_selection.cpp
         tests/test_assignment_application.cpp
         tests/test_map_adapter.cpp
@@ -75,7 +92,7 @@ if(FMS_BUILD_TESTS)
         EDITOR_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/maps"
     )
     target_link_libraries(fleet_control_planning_tests PRIVATE
-        fleet_control_planning fleet_control_map_adapter fleet_control_robot_adapter
+        fleet_control_planning_runtime fleet_control_map_adapter fleet_control_robot_adapter
         vda5050 nlohmann_json::nlohmann_json Catch2::Catch2WithMain
     )
     catch_discover_tests(fleet_control_planning_tests TEST_PREFIX "control.planning.")

@@ -1,0 +1,80 @@
+#pragma once
+
+#include "compass_config/FmsConfig.hpp"
+#include "planning/MapPlanningContext.hpp"
+
+#include <boost/asio/io_context.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace fleet_control::planning::runtime {
+
+using Clock = std::function<snapshots::ClockSample()>;
+using ReportError = std::function<void(std::string_view, std::exception_ptr)>;
+using Search = traffic_planning_core::GroupSearchOptions;
+using Candidates = std::vector<mission_planning_core::Candidate>;
+
+// Вызывается синхронно владельцем карты. Ссылку на контекст нельзя сохранять.
+// Начало и завершение расчётов принадлежат циклу карты.
+using Update = std::function<void(MapPlanningContext&)>;
+
+enum class Target { Active, Replacement };
+
+struct Assess {
+    snapshots::SnapshotContext settings;
+    Search search;
+    std::function<void(MapResult<>)> complete;
+    Target target{Target::Active};
+};
+
+struct Assign {
+    snapshots::SnapshotContext settings;
+    assignment::Policy policy;
+    std::function<Candidates(const assignment::Review&)> select;
+    std::function<void(MapResult<assignment::Applied>)> complete;
+};
+
+using Request = std::variant<Update, Assess, Assign>;
+
+// Только эти операции работают в пуле. Аргументы принадлежат неизменяемому снимку.
+struct Calculations {
+    std::function<MapReview(Calculation, const Search&)> assess =
+        [](Calculation work, const Search& search) { return work->assess(search); };
+    std::function<assignment::Review(assignment::Work)> assign =
+        [](assignment::Work work) { return PlanningCoordinator{}.assign(std::move(work)); };
+};
+
+[[nodiscard]] std::size_t worker_count(std::optional<std::uint32_t> planning_threads, unsigned hardware_threads);
+
+// Все вызовы, включая остановку, выполняет поток io_context Control.
+// Приём запросов и применение результатов остаются на этом же потоке.
+class PlanningRuntime {
+public:
+    PlanningRuntime(boost::asio::io_context& control, const compass_config::Traffic& traffic,
+                    Clock now, ReportError report, Calculations calculations = {});
+    ~PlanningRuntime();
+    PlanningRuntime(const PlanningRuntime&) = delete;
+    PlanningRuntime& operator=(const PlanningRuntime&) = delete;
+
+    [[nodiscard]] MapResult<> add(traffic_planning_core::PlanningEnvironment environment);
+    [[nodiscard]] bool post(std::string_view map_id, Request request);
+
+    // Закрывает вход и отбрасывает невыполненные запросы и поздние ответы.
+    // Деструктор дожидается уже начатых вычислений. io_context должен жить дольше.
+    void stop();
+
+private:
+    struct Impl;
+    std::shared_ptr<Impl> impl_;
+};
+
+} // namespace fleet_control::planning::runtime
