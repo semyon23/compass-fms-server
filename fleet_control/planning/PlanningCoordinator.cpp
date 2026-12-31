@@ -1,4 +1,5 @@
 #include "planning/PlanningCoordinator.hpp"
+#include "planning/MapPlanningContext.hpp"
 
 #include <optional>
 #include <utility>
@@ -28,6 +29,26 @@ PlanningCoordinator::assess_traffic(const traffic::PlanningEnvironment& environm
     // Допуск к выдаче base запрашивается отдельно от оценки обстановки.
     return traffic_.plan({.environment = environment, .snapshot = snapshot, .state = state,
                           .group_search = search, .admission = std::nullopt});
+}
+
+namespace {
+
+traffic::PlanningRequest movement_request(const MapCalculation& work, const traffic::GroupSearchOptions& search) {
+    return {.environment = *work.environment, .snapshot = work.inputs.traffic, .state = *work.prior,
+            .group_search = search, .admission = std::nullopt};
+}
+
+} // namespace
+
+std::expected<std::shared_ptr<const traffic::DecisionBatch>, traffic::PlanningError>
+PlanningCoordinator::plan_decisions(const MapCalculation& work, const traffic::GroupSearchOptions& search) const {
+    return traffic_.plan_decisions(movement_request(work, search));
+}
+
+std::expected<traffic::DecisionValidation, traffic::PlanningError>
+PlanningCoordinator::validate_decision(const traffic::DecisionBatch& batch, const MapCalculation& work,
+                                       const traffic::GroupSearchOptions& search) const {
+    return traffic_.validate_decision(batch, movement_request(work, search));
 }
 
 } // namespace fleet_control::planning

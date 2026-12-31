@@ -28,7 +28,7 @@ using Candidates = std::vector<mission_planning_core::Candidate>;
 // Начало и завершение расчётов принадлежат циклу карты.
 using Update = std::function<void(MapPlanningContext&)>;
 
-enum class Target { Active, Replacement };
+enum class Target { Active, Replacement, Validation };
 
 struct Assess {
     snapshots::SnapshotContext settings;
@@ -57,6 +57,7 @@ struct AutomaticPlanning {
     Search search;
     std::function<void(MapResult<>)> assessed;
     std::optional<MissionSelection> missions{};
+    std::function<void(MapResult<std::shared_ptr<const traffic_planning_core::DecisionValidation>>)> validated{};
 };
 
 // Обработчик видит результат каждого State до чтения следующего сообщения карты.

@@ -36,17 +36,18 @@ class MapReview {
     friend class MapPlanningContext;
     using Outcome = MapResult<std::shared_ptr<const traffic_planning_core::PlanningState>>;
 
-    MapReview(traffic_planning_core::SnapshotId id, Outcome result, snapshots::Milliseconds deadline = {},
+    MapReview(const MapCalculation& work, Outcome result, snapshots::Milliseconds deadline = {},
               std::optional<snapshots::Milliseconds> motion_deadline = {},
-              std::shared_ptr<const movement::Review> proposals = {})
-        : source(std::move(id)), outcome(std::move(result)), review_at(deadline), motion_at(motion_deadline),
-          movements(std::move(proposals)) {}
+              std::shared_ptr<const movement::Review> proposals = {});
 
+    std::shared_ptr<const traffic_planning_core::PlanningEnvironment> environment;
     traffic_planning_core::SnapshotId source;
     Outcome outcome;
     snapshots::Milliseconds review_at;
     std::optional<snapshots::Milliseconds> motion_at;
     std::shared_ptr<const movement::Review> movements;
+    std::shared_ptr<const traffic_planning_core::DecisionBatch> decisions;
+    std::shared_ptr<const traffic_planning_core::DecisionValidation> validation;
 };
 
 // Рабочему потоку нужны только неизменяемые данные одного прохода.
@@ -58,6 +59,7 @@ struct MapCalculation {
     std::shared_ptr<const traffic_planning_core::PlanningState> prior;
     snapshots::PlanningSnapshots inputs;
     movement::Holds holds;
+    std::shared_ptr<const traffic_planning_core::DecisionBatch> to_validate{};
     // Только для смены версии. Старая защита нужна для сверки после пересчёта.
     std::shared_ptr<const traffic_planning_core::PlanningState> previous_version{};
 
@@ -103,6 +105,10 @@ public:
     [[nodiscard]] std::shared_ptr<const movement::Review> movement_review() const {
         return movements_ && current(movements_->source) ? movements_ : nullptr;
     }
+
+    [[nodiscard]] bool needs_validation() const { return pending_validation_ && !replacement_ && !running_; }
+    [[nodiscard]] auto validated_movements() const { return validated_; }
+    [[nodiscard]] MapResult<Calculation> begin_validation(snapshots::SnapshotContext settings);
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
     [[nodiscard]] MapResult<snapshots::Change> observe(snapshots::LiveState state, snapshots::ClockSample now,
@@ -154,6 +160,7 @@ private:
         std::optional<LoadHold> load{};
         std::optional<std::uint64_t> load_changed_at{};
         std::uint64_t move_sequence{};
+        std::uint64_t revision{};
         bool binding_stopped{};
         bool verified{};
         bool expired{};
@@ -176,6 +183,8 @@ private:
     std::uint64_t input_revision_{};
     Calculation running_;
     std::shared_ptr<const movement::Review> movements_;
+    std::shared_ptr<const traffic_planning_core::DecisionBatch> pending_validation_;
+    std::shared_ptr<const traffic_planning_core::DecisionValidation> validated_;
     bool dirty_{true};
     bool traffic_pending_{};
     bool assignment_pending_{};
@@ -185,6 +194,7 @@ private:
 
     void traffic_changed() {
         ++input_revision_;
+        validated_.reset();
         dirty_ = true;
         paused_.reset();
     }
@@ -199,7 +209,7 @@ private:
 
     [[nodiscard]] bool assignment_current(const assignment::Task& task, snapshots::ClockSample now) const;
 
-    enum class Purpose { Traffic, Assignment, Replacement };
+    enum class Purpose { Traffic, Assignment, Replacement, Validation };
     [[nodiscard]] MapResult<Calculation> start(Purpose purpose, snapshots::SnapshotContext settings);
     void prepare_movements(MapCalculation& work, const snapshots::SnapshotContext& settings) const;
     [[nodiscard]] MapResult<Robot*> verified_robot(const std::string& id);

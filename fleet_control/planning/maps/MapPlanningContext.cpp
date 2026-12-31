@@ -90,6 +90,13 @@ MapResult<Calculation> MapPlanningContext::begin(snapshots::SnapshotContext sett
     return start(Purpose::Traffic, std::move(settings));
 }
 
+MapResult<Calculation> MapPlanningContext::begin_validation(snapshots::SnapshotContext settings) {
+    if (!needs_validation()) return std::unexpected(PlanningFailure{MapFailure::OutdatedResult});
+    auto work = start(Purpose::Validation, std::move(settings));
+    if (!work) pending_validation_.reset();
+    return work;
+}
+
 MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::SnapshotContext settings) {
     if (!replacement_) return std::unexpected(PlanningFailure{MapFailure::NoReplacement});
     return start(Purpose::Replacement, std::move(settings));
@@ -119,6 +126,7 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     settings.sequence = sequence_ + 1;
     auto inputs = snapshots::build_snapshots(*target, settings, frames, queue_);
     if (!inputs) return std::unexpected(PlanningFailure{inputs.error().issue, inputs.error().robot_id});
+    for (auto& robot : inputs->traffic.robots) robot.revision = robots_.at(robot.robot_id).revision;
     inputs->traffic.retired = std::move(retired);
     MapCalculation work{target, state_, std::move(*inputs)};
     if (purpose != Purpose::Assignment) prepare_movements(work, settings);
@@ -128,27 +136,46 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
         work.previous_version = state_;
         work.prior = std::make_shared<const traffic::PlanningState>();
     }
+    if (purpose == Purpose::Validation) work.to_validate = pending_validation_;
     paused_.reset();
     running_ = std::make_shared<const MapCalculation>(std::move(work));
+    pending_validation_.reset();
+    validated_.reset();
     sequence_ = settings.sequence;
     dirty_ = false;
     return running_;
 }
 
+MapReview::MapReview(const MapCalculation& work, Outcome result, Milliseconds deadline,
+                     std::optional<Milliseconds> motion_deadline, std::shared_ptr<const movement::Review> proposals)
+    : environment(work.environment), source(work.id()), outcome(std::move(result)), review_at(deadline),
+      motion_at(motion_deadline), movements(std::move(proposals)) {}
+
 MapReview MapCalculation::assess(const traffic::GroupSearchOptions& search) const {
-    auto result = PlanningCoordinator{}.assess_traffic(*environment, inputs.traffic, *prior, search);
-    if (!result) return {id(), std::unexpected(PlanningFailure{result.error()})};
+    const PlanningCoordinator coordinator;
+    if (to_validate) {
+        auto validation = coordinator.validate_decision(*to_validate, *this, search);
+        if (!validation) return {*this, std::unexpected(PlanningFailure{validation.error()})};
+        MapReview reply{*this, prior};
+        reply.validation = std::make_shared<const traffic::DecisionValidation>(std::move(*validation));
+        return reply;
+    }
+    auto batch = coordinator.plan_decisions(*this, search);
+    if (!batch) return {*this, std::unexpected(PlanningFailure{batch.error()})};
+    const auto& result = (*batch)->result();
     if (previous_version) {
-        const auto safe = change::verify(*previous_version, *result);
-        if (!safe) return {id(), std::unexpected(safe.error())};
+        const auto safe = change::verify(*previous_version, result);
+        if (!safe) return {*this, std::unexpected(safe.error())};
     }
     // Этот проход только учитывает наблюдения. При наличии команд нужен отдельный исход по каждому роботу.
     const traffic::ExecutionFeedback feedback{id(), traffic::ApplicationStatus::Applied};
-    auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, *result, feedback);
-    if (!next) return {id(), std::unexpected(PlanningFailure{next.error()})};
-    auto movements = std::make_shared<const movement::Review>(id(), std::move(result->proposals), holds);
-    return {id(), std::make_shared<const traffic::PlanningState>(std::move(*next)), result->review_at,
-            next_motion_review(*result), std::move(movements)};
+    auto next = traffic::TrafficPlanner{}.apply_feedback(*prior, result, feedback);
+    if (!next) return {*this, std::unexpected(PlanningFailure{next.error()})};
+    auto movements = std::make_shared<const movement::Review>(id(), result.proposals, holds);
+    MapReview reply{*this, std::make_shared<const traffic::PlanningState>(std::move(*next)), result.review_at,
+                    next_motion_review(result), std::move(movements)};
+    reply.decisions = std::move(*batch);
+    return reply;
 }
 
 bool MapPlanningContext::current(const traffic::SnapshotId& source) const {
@@ -164,18 +191,32 @@ bool MapPlanningContext::abandon(const traffic::SnapshotId& source) {
 
 MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     const auto outdated = std::unexpected(PlanningFailure{MapFailure::OutdatedResult});
-    if (assignment_ || !running_ || running_->id() != review.source) return outdated;
+    if (assignment_ || !running_ || running_->id() != review.source || running_->environment != review.environment)
+        return outdated;
     const auto work = std::move(running_);
-    if (dirty_) return outdated;
+    if (dirty_) {
+        // Устаревший снимок целиком не применяем. Разрешена одна проверка его независимых предложений.
+        if (!replacement_ && !work->previous_version && review.decisions && !review.decisions->dependencies().empty())
+            pending_validation_ = std::move(review.decisions);
+        return outdated;
+    }
     dirty_ = true;
     if (!review.outcome) return std::unexpected(review.outcome.error());
-    const auto& next = *review.outcome;
-    if (!next || next->last_applied != review.source || next->last_time != work->inputs.traffic.now)
-        return outdated;
     if (now < work->inputs.traffic.now) return std::unexpected(PlanningFailure{MapFailure::InvalidTime});
     if (work->lost_freshness(now))
         return std::unexpected(PlanningFailure{MapFailure::UnverifiedProtection});
 
+    if (work->to_validate) {
+        if (!review.validation || review.validation->checked_on != work->id() ||
+            review.validation->source != work->to_validate->result().source || state_ != work->prior)
+            return outdated;
+        // Проверка не применяет старое состояние. Для новых данных всё ещё нужен обычный проход.
+        validated_ = std::move(review.validation);
+        return {};
+    }
+    const auto& next = *review.outcome;
+    if (!next || next->last_applied != review.source || next->last_time != work->inputs.traffic.now)
+        return outdated;
     if (work->previous_version) {
         if (replacement_ != work->environment || state_ != work->previous_version) return outdated;
         for (auto& [id, robot] : robots_) {
@@ -186,6 +227,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
         }
         environment_ = std::move(replacement_);
     }
+    validated_.reset();
     state_ = next;
     movements_ = std::move(review.movements);
     traffic_pending_ = false;

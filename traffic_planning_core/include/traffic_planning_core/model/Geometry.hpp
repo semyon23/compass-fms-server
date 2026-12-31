@@ -46,6 +46,7 @@ struct GeometryState {
     std::optional<std::vector<LoadFootprint>> loads{}; // Отсутствие наблюдения отличается от пустого списка.
     std::vector<LoadFootprint> pending_loads{}; // Прежние и ожидаемые грузы до подтверждения операции.
     std::optional<double> device_height_m{};
+    bool operator==(const GeometryState&) const = default;
 };
 
 struct Motion {

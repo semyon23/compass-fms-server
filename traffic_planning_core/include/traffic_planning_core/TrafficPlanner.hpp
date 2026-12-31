@@ -1,11 +1,13 @@
 #pragma once
 
+#include "traffic_planning_core/DecisionValidation.hpp"
 #include "traffic_planning_core/ExecutionFeedback.hpp"
 #include "traffic_planning_core/PlanningRequest.hpp"
 #include "traffic_planning_core/PlanningResult.hpp"
 #include "traffic_planning_core/RouteEvaluation.hpp"
 
 #include <expected>
+#include <memory>
 
 namespace traffic_planning_core {
 
@@ -22,6 +24,13 @@ public:
 
     [[nodiscard]] std::expected<PlanningResult, PlanningError>
     plan(const PlanningRequest& request) const;
+
+    // Для асинхронного Control. Корректность не зависит от времени жизни исходных ссылок.
+    [[nodiscard]] std::expected<std::shared_ptr<const DecisionBatch>, PlanningError>
+    plan_decisions(const PlanningRequest& request) const;
+
+    [[nodiscard]] std::expected<DecisionValidation, PlanningError>
+    validate_decision(const DecisionBatch& batch, const PlanningRequest& current) const;
 
     [[nodiscard]] std::expected<RouteEvaluation, PlanningError>
     prepare_routes(std::shared_ptr<const PlanningEnvironment> environment,

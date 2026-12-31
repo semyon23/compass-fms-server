@@ -59,6 +59,7 @@ struct Operation {
     std::size_t visit{};
     std::optional<Milliseconds> duration{};
     std::optional<Milliseconds> started_at{};
+    bool operator==(const Operation&) const = default;
 };
 
 struct RequiredExit {
@@ -74,6 +75,7 @@ struct StopContext {
     std::vector<OccupiedArea> required_exits{};
     std::vector<OccupiedArea> occupied{};
     std::optional<std::size_t> first_blocked_edge{}; // Индекс в полном маршруте, начиная с 0.
+    bool operator==(const StopContext&) const = default;
 };
 
 struct PendingExtension {
@@ -98,6 +100,7 @@ struct ExecutionState {
     std::optional<PendingExtension> pending_extension{};
     std::optional<std::string> rejected_extension_id{}; // Подтверждено, что команда не может исполниться.
     std::map<std::size_t, std::string> station_visits{};
+    bool operator==(const ExecutionState&) const = default;
 };
 
 enum class MotionIssue {

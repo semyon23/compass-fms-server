@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <expected>
 #include <stdexcept>
 #include <utility>
 
@@ -82,6 +83,15 @@ std::optional<Request> ScheduledMap::next(MapPlanningContext& map) {
                       }};
     }
 
+    if (*step == PlanningStep::Assess && map.needs_validation()) {
+        // Полный проход нужен и при исключении в рабочем потоке до вызова обработчика.
+        schedule_.request();
+        return Assess{options_.settings, options_.search, [this, &map](MapResult<> result) {
+            if (!options_.validated) return;
+            if (result) options_.validated(map.validated_movements());
+            else options_.validated(std::unexpected(result.error()));
+        }, Target::Validation};
+    }
     const auto target = *step == PlanningStep::Replace ? Target::Replacement : Target::Active;
     return Assess{options_.settings, options_.search, [this, &map](MapResult<> result) {
         if (result && options_.missions && map.needs_assignment()) schedule_.request();

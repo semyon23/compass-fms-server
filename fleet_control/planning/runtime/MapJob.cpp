@@ -16,13 +16,21 @@ Review take(Outcome&& outcome) {
     return std::get<Review>(std::move(outcome));
 }
 
+MapResult<Calculation> begin_review(MapPlanningContext& map, Assess& request) {
+    auto settings = std::move(request.settings);
+    switch (request.target) {
+    case Target::Active: return map.begin(std::move(settings));
+    case Target::Replacement: return map.begin_replacement(std::move(settings));
+    case Target::Validation: return map.begin_validation(std::move(settings));
+    }
+    throw std::invalid_argument("Unknown review target");
+}
+
 std::optional<MapJob> assess(MapPlanningContext& map, Assess request, const Clock& now,
                              const Calculations& calculations) {
     if (!request.complete) throw std::invalid_argument("Missing assessment completion");
     request.settings.clock = now();
-    auto started = request.target == Target::Replacement
-        ? map.begin_replacement(std::move(request.settings))
-        : map.begin(std::move(request.settings));
+    auto started = begin_review(map, request);
     if (!started) {
         request.complete(std::unexpected(started.error()));
         return {};

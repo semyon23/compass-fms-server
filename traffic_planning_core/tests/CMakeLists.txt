@@ -20,6 +20,7 @@ add_executable(traffic_planning_core_tests
     unit/test_route_search.cpp
     integration/test_admission.cpp
     integration/test_command_feedback.cpp
+    integration/test_decision_validation.cpp
     integration/test_cycle_recovery.cpp
     integration/test_reconnection.cpp
     scenarios/test_delivery.cpp

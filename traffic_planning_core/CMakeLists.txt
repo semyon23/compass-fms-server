@@ -41,6 +41,8 @@ add_library(traffic_planning_core STATIC
     src/network/Passages.cpp
     src/network/Topology.cpp
     src/network/TransportNetwork.cpp
+    src/planning/DecisionDependencies.cpp
+    src/planning/DecisionValidation.cpp
     src/planning/TrafficPlanner.cpp
     src/reservations/ReservationTable.cpp
     src/reservations/Protection.cpp

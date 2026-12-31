@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@ struct RoutingWindow {
     Milliseconds latest_arrival{}; // Включительно, по монотонной шкале снимка.
     std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
     double idle_position_tolerance_m{}; // Допуск будущего исполнения при старте со стоянки.
+    bool operator==(const RoutingWindow&) const = default;
 };
 
 struct MovementRequest {
@@ -25,6 +27,7 @@ struct MovementRequest {
     std::optional<RoutingWindow> timing{};
     MissionPriority priority{MissionPriority::Normal};
     std::optional<std::string> arrival_node_id{}; // Закреплённый подъезд к цели, включая станцию.
+    bool operator==(const MovementRequest&) const = default;
 };
 
 struct RobotState {
@@ -35,6 +38,8 @@ struct RobotState {
     std::optional<std::string> incoming_edge_id{}; // Обязательно при старте внутри Transit.
     std::optional<GeometryState> geometry{};
     std::optional<StationaryObservation> stationary{}; // Подтверждённая стоянка без исполняемого пути.
+    std::uint64_t revision{}; // Версия значимых событий Control, включая отмену и повторное назначение.
+    bool operator==(const RobotState&) const = default;
 };
 
 enum class Reconciliation { MissingHistory, Verified, Disconnected };
@@ -43,6 +48,7 @@ enum class Reconciliation { MissingHistory, Verified, Disconnected };
 struct ReconnectConfirmation {
     std::uint64_t disconnect_snapshot;
     std::uint64_t observation_sequence;
+    bool operator==(const ReconnectConfirmation&) const = default;
 };
 
 struct PlanningSnapshot {
@@ -64,12 +70,14 @@ struct GroupSearchOptions {
     Milliseconds switch_margin{1000};
     std::optional<std::size_t> max_passes{}; // Предел подтверждённых пропусков готовой заявки.
     bool record_alternatives{}; // Диагностика расписаний. Не влияет на выбор и допуск.
+    bool operator==(const GroupSearchOptions&) const = default;
 };
 
 struct AdmissionOptions {
     std::optional<std::size_t> max_new_edges{}; // Только реальный лимит передачи, без искусственного горизонта.
     std::optional<BaseHorizon> horizon{}; // Без настроек оборудования оставляем прежний выбор границы.
     BaseReviewMode review_mode{BaseReviewMode::Selective};
+    bool operator==(const AdmissionOptions&) const = default;
 };
 
 // Данные принадлежат вызывающей стороне и должны жить до конца вызова.

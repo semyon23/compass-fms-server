@@ -4,6 +4,7 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
 
 #include <expected>
+#include <memory>
 
 namespace fleet_control::planning {
 
@@ -28,6 +29,14 @@ public:
                    const traffic_planning_core::PlanningSnapshot& snapshot,
                    const traffic_planning_core::PlanningState& state,
                    const traffic_planning_core::GroupSearchOptions& search) const;
+
+    [[nodiscard]] std::expected<std::shared_ptr<const traffic_planning_core::DecisionBatch>,
+                                traffic_planning_core::PlanningError>
+    plan_decisions(const MapCalculation& work, const traffic_planning_core::GroupSearchOptions& search) const;
+
+    [[nodiscard]] std::expected<traffic_planning_core::DecisionValidation, traffic_planning_core::PlanningError>
+    validate_decision(const traffic_planning_core::DecisionBatch& batch, const MapCalculation& work,
+                      const traffic_planning_core::GroupSearchOptions& search) const;
 
 private:
     mission_planning_core::MissionPlanner missions_;

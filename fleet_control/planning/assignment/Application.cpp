@@ -159,7 +159,9 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
     for (auto& binding : changes->bindings) {
         binding.approach_window = task->policy_.approach_window;
         const auto& pair = binding.assignment.candidate;
-        robots_.at(pair.robot_id).binding = binding;
+        auto& robot = robots_.at(pair.robot_id);
+        robot.binding = binding;
+        ++robot.revision;
     }
     for (const auto& skip : changes->queue.skips) {
         auto job = std::ranges::find(queue_.missions, skip.mission_id, &mission::MissionRequest::mission_id);
@@ -188,6 +190,7 @@ MapResult<> MapPlanningContext::release_assignment(const std::string& id,
     if (robot.move || robot.load || robot.retired || !facts.idle || facts.driving || facts.route_pending ||
         facts.next_edge || facts.operating || !facts.mission_id.empty())
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
+    ++robot.revision;
     robot.binding.reset();
     robot.binding_stopped = false;
     inputs_changed();

@@ -208,6 +208,62 @@ TEST_CASE("Mission binding follows the traffic review and triggers one new traff
     CHECK(control.errors.empty());
 }
 
+TEST_CASE("The worker rechecks one interrupted movement batch before the next complete review") {
+    Control control;
+    Gate gate;
+    Replies replies;
+    Assignment assigned;
+    std::shared_ptr<const traffic::DecisionValidation> checked;
+    std::atomic<int> searches{};
+    std::atomic<int> checks{};
+    bool fail = false;
+    SECTION("normal recheck") {}
+    SECTION("worker failed before returning the recheck") { fail = true; }
+    Calculations operations;
+    operations.assign = [](assignment::Work work) {
+        return PlanningCoordinator{}.assign(std::move(work), assignment_test::frozen);
+    };
+    operations.assess = [&](Calculation work, const Search& search) {
+        if (work->to_validate) {
+            ++checks;
+            if (fail) throw std::runtime_error("Validation failed");
+        } else if (!work->inputs.traffic.movements.empty() && ++searches == 1) {
+            gate.block();
+        }
+        return work->assess(search);
+    };
+    auto runtime = control.start(1, std::move(operations));
+    auto options = automatic(replies);
+    options.missions = MissionSelection{assignment_test::policy, assignment_test::proposed,
+                                       [&](auto result) { assigned = std::move(result); }};
+    options.validated = [&](auto result) { checked = result.value(); };
+    REQUIRE(runtime.add(prepare(original), std::move(options)).has_value());
+    REQUIRE(runtime.post("floor", Update{park}));
+    REQUIRE(runtime.post("floor", Update{queue_mission}));
+    REQUIRE(control.until([&] { return assigned.has_value(); }));
+    REQUIRE(assigned->has_value());
+    control.io.poll();
+    REQUIRE(gate.started());
+    REQUIRE(runtime.post_state(at("R7", "B", 4.), accept));
+    control.io.poll();
+    gate.release();
+    REQUIRE(control.until([&] { return replies.size() >= 3; }));
+    if (fail) {
+        CHECK_FALSE(checked);
+        CHECK(control.errors.size() == 1);
+    } else {
+        REQUIRE(checked);
+        CHECK(checked->deferred.contains("R6"));
+        CHECK(checked->schedules.empty());
+        CHECK(checked->grants.empty());
+        CHECK(control.errors.empty());
+    }
+    fails_with(replies.at(1), MapFailure::OutdatedResult);
+    CHECK(replies.back().has_value());
+    CHECK(checks.load() == 1);
+    CHECK(searches.load() == 2);
+}
+
 TEST_CASE("A failed worker does not spin and a change received while it ran is retained") {
     Control control;
     Gate gate;

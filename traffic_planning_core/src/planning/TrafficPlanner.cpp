@@ -1,4 +1,5 @@
 #include "traffic_planning_core/TrafficPlanner.hpp"
+#include "planning/DecisionValidation.hpp"
 #include "admission/Selection.hpp"
 #include "conflicts/ConflictDetector.hpp"
 #include "coordination/GroupSearch.hpp"
@@ -443,6 +444,18 @@ TrafficPlanner::plan(const PlanningRequest& original) const {
     if (request.admission && !jobs.empty()) reconsider_exits(request, fleet->result, jobs, check);
     fleet->result.review_at = state::review_time(request.state, fleet->result);
     return std::move(fleet->result);
+}
+
+std::expected<PlanningResult, PlanningError> validation::observe(const PlanningRequest& request) {
+    if (const auto valid = check_request(request); !valid) return std::unexpected(valid.error());
+    auto fleet = assess_fleet(request);
+    if (!fleet) return std::unexpected(fleet.error());
+    return std::move(fleet->result);
+}
+
+std::expected<std::vector<RobotPlan>, PlanningError>
+validation::admit(const PlanningRequest& request, const PlanningResult& observed) {
+    return select_bases(request, observed);
 }
 
 struct RouteEvaluation::Data {

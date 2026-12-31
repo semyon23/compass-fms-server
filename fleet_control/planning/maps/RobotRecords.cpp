@@ -104,6 +104,7 @@ MapResult<snapshots::Change> MapPlanningContext::observe(snapshots::LiveState st
     }
     if (*change == snapshots::Change::Duplicate || *change == snapshots::Change::OutOfOrder) return *change;
     if (!robot.verified || *change == snapshots::Change::Updated) {
+        ++robot.revision;
         if (robot.move && robot.verified) traffic_changed();
         else inputs_changed();
     }
@@ -119,6 +120,7 @@ MapResult<> MapPlanningContext::set_access(const std::string& id, snapshots::Ass
     auto& robot = **entry;
     if (robot.access.availability == access.availability && robot.access.reason == access.reason &&
         robot.access.allowed == access.allowed && robot.station_id == station_id) return {};
+    ++robot.revision;
     robot.access = std::move(access);
     robot.station_id = std::move(station_id);
     inputs_changed();
@@ -151,6 +153,7 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
     } else {
         traffic_changed();
     }
+    ++robot.revision;
     robot.move = std::move(move);
     return {};
 }
@@ -170,6 +173,7 @@ MapResult<> MapPlanningContext::confirm_stop(const traffic::ExecutionId& executi
         !stopped_on_route(environment_->network(), robot.move->issued, facts))
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
     // Право остаётся в PlanningState, пока ядро не подтвердит стоянку по новому снимку.
+    ++robot.revision;
     robot.retired = execution;
     // Закрытый шаг нельзя запустить снова по тому же назначению после снятия защиты.
     robot.binding_stopped = robot.binding.has_value();
@@ -199,6 +203,7 @@ MapResult<> MapPlanningContext::begin_load_change(const std::string& id, LoadCha
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
     if (motion.load_speed_limit_mps && (!limit || *motion.load_speed_limit_mps < *limit))
         limit = motion.load_speed_limit_mps;
+    ++robot.revision;
     robot.load = LoadHold{std::move(change.operation_id), seen.sequence, *current,
                           std::move(change.expected_loads), limit};
     robot.load_changed_at = seen.sequence;
@@ -216,6 +221,7 @@ MapResult<> MapPlanningContext::confirm_load_change(const std::string& id, std::
         seen.sequence <= robot.load->started_after || seen.state.facts.operating || seen.state.facts.interrupted ||
         seen.state.robot.motion.geometry->loads != robot.load->expected)
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
+    ++robot.revision;
     robot.load.reset();
     robot.load_changed_at = seen.sequence;
     inputs_changed();
