@@ -170,6 +170,9 @@ public:
                                          std::optional<std::string> station_id = {});
     void set_queue(snapshots::MissionQueue queue, assignment::Confirm confirm = {},
                    assignment::MayMove may_move = {});
+    [[nodiscard]] MapResult<> synchronize_step(const assignment::Binding& binding, std::uint32_t add_attempt,
+                                                snapshots::ConfirmedMove move, snapshots::Milliseconds now,
+                                                snapshots::Milliseconds state_timeout);
     [[nodiscard]] MapResult<> record_move(snapshots::ConfirmedMove move);
     [[nodiscard]] MapResult<> confirm_stop(const traffic_planning_core::ExecutionId& execution);
     [[nodiscard]] MapResult<> begin_load_change(const std::string& robot_id, LoadChange change);
@@ -246,6 +249,7 @@ private:
         std::optional<traffic_planning_core::ExecutionId> retired{};
         std::optional<LoadHold> load{};
         std::optional<std::uint64_t> load_changed_at{};
+        bool awaiting_pick_state{};
         std::uint64_t move_sequence{};
         std::uint64_t revision{};
         bool binding_stopped{};
@@ -350,7 +354,9 @@ private:
     [[nodiscard]] MapResult<Calculation> start(Purpose purpose, snapshots::SnapshotContext settings,
                                                dispatch::Mode mode = dispatch::Mode::Observe);
     [[nodiscard]] bool may_move(const assignment::Binding& binding) const {
-        return !may_move_ || may_move_(binding);
+        if (!may_move_) return true;
+        const auto& robot = robots_.at(binding.assignment.candidate.robot_id);
+        return may_move_(binding, robot.move ? assignment::MoveKind::Continue : assignment::MoveKind::Start);
     }
     void collect_waits(const movement::Review& review, movement::Status& status) const;
     void offer_commands(const Calculation& work, const MapReview& review, snapshots::Milliseconds now);

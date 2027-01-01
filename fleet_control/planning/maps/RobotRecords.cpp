@@ -29,7 +29,7 @@ bool stopped_on_route(const traffic::TransportNetwork& graph, const traffic::Exe
 } // namespace
 
 bool MapPlanningContext::Robot::state_ahead() const {
-    if (!move || pending || !settled || !settled->accepted()) return false;
+    if (!move || pending || (settled ? !settled->accepted() : !binding)) return false;
     const auto& facts = history.latest()->state.facts;
     return facts.node_sequence / 2 > move->confirmed_visit;
 }
@@ -130,7 +130,8 @@ MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveSta
         return std::unexpected(PlanningFailure{change.error().issue, id});
     }
     if (*change == snapshots::Change::Duplicate || *change == snapshots::Change::OutOfOrder) return *change;
-    const bool changed = !robot.verified || *change == snapshots::Change::Updated;
+    const bool changed = !robot.verified || robot.awaiting_pick_state || *change == snapshots::Change::Updated;
+    robot.awaiting_pick_state = false;
     if (changed) {
         ++robot.revision;
         if (robot.move && robot.verified) traffic_changed();
@@ -182,7 +183,7 @@ MapResult<> MapPlanningContext::record_move(snapshots::ConfirmedMove move) {
     if (!entry) return std::unexpected(entry.error());
     auto& robot = **entry;
     if (robot.pending) return std::unexpected(PlanningFailure{MapFailure::PendingCommand, id});
-    if (robot.binding && robot.binding->mission.mission_id != move.mission_id)
+    if (robot.binding && !robot.binding->matches(move))
         return std::unexpected(PlanningFailure{MapFailure::WrongAssignment, id});
     const auto& extension = route.pending_extension;
     if (route.id.environment != environment_->id || route.base_end > route.edges.size() ||

@@ -17,6 +17,8 @@ add_library(fleet_control_planning STATIC
     PlanningCoordinator.cpp
     assignment/Selection.cpp
     assignment/Application.cpp
+    assignment/Step.cpp
+    assignment/Cargo.cpp
     dispatch/Commands.cpp
     dispatch/Passages.cpp
     movement/Requests.cpp
@@ -30,6 +32,7 @@ add_library(fleet_control_planning STATIC
     recovery/Recovery.cpp
     recovery/Verification.cpp
     maps/RobotRecords.cpp
+    maps/StepProgress.cpp
     maps/EnvironmentChange.cpp
     snapshots/ObservationHistory.cpp
     snapshots/BuildSnapshots.cpp

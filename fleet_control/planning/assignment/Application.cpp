@@ -166,6 +166,12 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
         const auto& pair = binding.assignment.candidate;
         auto& robot = robots_.at(pair.robot_id);
         robot.binding = binding;
+        // Один и тот же уже принятый State не может получить другой габарит после назначения.
+        const auto record = state_->reservations.robots.find(pair.robot_id);
+        if (binding.expects_pick() && record != state_->reservations.robots.end() && record->second.occupancy) {
+            const auto& stop = record->second.occupancy->stationary;
+            robot.awaiting_pick_state = stop && stop->sequence == robot.history.latest()->sequence;
+        }
         ++robot.revision;
     }
     for (const auto& skip : changes->queue.skips) {
@@ -198,6 +204,7 @@ MapResult<> MapPlanningContext::release_assignment(const std::string& id,
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
     ++robot.revision;
     robot.binding.reset();
+    robot.awaiting_pick_state = false;
     robot.add_attempt.reset();
     robot.completion.reset();
     robot.checkpoint_version = 0;

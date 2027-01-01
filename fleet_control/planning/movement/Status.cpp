@@ -126,6 +126,8 @@ movement::Status MapPlanningContext::movement_status() const {
         route.robot_id = id;
         route.map_id = status.map_id;
         route.mission_id = job.mission_id;
+        if (!std::in_range<int>(robot.binding->step.index)) continue;
+        route.step_index = static_cast<int>(robot.binding->step.index);
         for (const auto& step : job.requirements.steps) route.goals.push_back(step.target_id);
         route.nodes = std::move(parts->released.nodes);
         route.edges = std::move(parts->released.edges);

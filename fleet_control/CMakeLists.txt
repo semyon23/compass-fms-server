@@ -43,6 +43,8 @@ target_link_libraries(fleet_control_dispatch_adapter
 add_library(fleet_control_planning_inputs STATIC
         alarms/MovementWarnings.cpp
         assignment/PlanningAssignments.cpp
+        planning/assignment/Itinerary.cpp
+        fleet/DispatchMission.cpp
         assignment/Requirements.cpp
         fleet/Availability.cpp
         fleet/PlanningFleet.cpp
@@ -215,6 +217,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_planning_observations.cpp
             unit_tests/test_dispatch_commands.cpp
             unit_tests/test_planning_recovery.cpp
+            unit_tests/test_mission_steps.cpp
             unit_tests/test_router.cpp
             unit_tests/test_mission.cpp
             unit_tests/test_mission_lifecycle.cpp

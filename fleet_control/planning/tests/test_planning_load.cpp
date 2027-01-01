@@ -89,7 +89,7 @@ void confirm_path(PlanningRuntime& runtime, int lane, Progress progress = Progre
     sample.state.stamp.header_id = progress == Progress::AtStart ? 11 : 12;
     sample.state.facts.extension_requested = progress == Progress::Requested;
     move.issued.id.robot_id = "R" + n;
-    move.issued.id.order_id = sample.state.facts.order_id = "order" + n;
+    move.issued.id.order_id = sample.state.facts.order_id = "M" + n + "-s0";
     move.mission_id = sample.state.facts.mission_id = "M" + n;
     move.issued.origin = move.confirmed_node = "A" + n;
     move.issued.edges = {"ab" + n, "bc" + n, "cd" + n};

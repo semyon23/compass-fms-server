@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <vector>
 
 namespace fleet_control::planning::dispatch::journal {
 
@@ -14,6 +15,12 @@ struct Grant {
     snapshots::IssuedMove issued;
     fms::v1::Mission effective;
     std::size_t confirmed_before{};
+    std::size_t step_index{};
+};
+
+struct CompletedGrant {
+    std::uint32_t revision{};
+    std::uint32_t minimum_attempt{1};
 };
 
 struct History {
@@ -23,7 +30,12 @@ struct History {
     std::optional<Grant> previous;
     std::set<std::string> command_ids;
     bool cancellation{};
+    std::vector<CompletedGrant> prefix;
 };
+
+// Dispatch начинает следующий шаг и повтор без нового AddMission.
+[[nodiscard]] bool select_step(History& history, const traffic_planning_core::PlanningEnvironment& environment,
+                               std::size_t index, std::uint32_t attempt);
 
 // Только одна попытка назначения. Пропущенная ревизия делает границу выданного пути неизвестной.
 [[nodiscard]] std::expected<History, Issue>

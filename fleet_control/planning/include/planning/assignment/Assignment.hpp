@@ -5,6 +5,9 @@
 #include "traffic_planning_core/PlanningResult.hpp"
 
 #include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -77,11 +80,29 @@ public:
     [[nodiscard]] Metrics metrics() const { return metrics_; }
 };
 
+struct Step {
+    std::size_t index{};
+    std::uint32_t attempt{1};
+    std::string arrival{}; // Для первого шага подъезд фиксирует исходное назначение.
+
+    [[nodiscard]] std::string id() const;
+    [[nodiscard]] std::string order(const std::string& mission) const;
+    bool operator==(const Step&) const = default;
+};
+
 struct Binding {
     traffic_planning_core::SnapshotId source;
     mission_planning_core::MissionRequest mission;
     mission_planning_core::Assignment assignment;
     snapshots::Milliseconds approach_window{};
+    Step step{};
+
+    [[nodiscard]] std::optional<mission_planning_core::Candidate> destination() const;
+    [[nodiscard]] bool matches(const snapshots::ConfirmedMove& move) const;
+    [[nodiscard]] bool follows(const Binding& prior, const snapshots::ConfirmedMove& before,
+                               const snapshots::ConfirmedMove& after) const;
+    [[nodiscard]] bool expects_pick() const;
+    [[nodiscard]] bool cargo_confirmed(const snapshots::LiveState& state, bool completed = false) const;
 };
 
 struct Applied {
@@ -92,7 +113,8 @@ struct Applied {
 
 // Синхронно у владельца карты после проверки всех пар. Обработчик не попадает в рабочий поток.
 using Confirm = std::function<bool(const Applied&, snapshots::ClockSample)>;
-using MayMove = std::function<bool(const Binding&)>;
+enum class MoveKind { Start, Continue };
+using MayMove = std::function<bool(const Binding&, MoveKind)>;
 
 } // namespace assignment
 } // namespace fleet_control::planning

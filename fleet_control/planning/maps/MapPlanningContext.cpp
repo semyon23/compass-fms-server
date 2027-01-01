@@ -152,13 +152,23 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     const auto& target = replacing ? replacement_ : environment_;
     std::vector<snapshots::RobotFrame> frames;
     frames.reserve(robots_.size() + recoveries_.size());
+    const auto add_frame = [&](const Robot& robot) -> snapshots::RobotFrame& {
+        auto& frame = frames.emplace_back(robot.frame());
+        if (robot.binding && !robot.binding_stopped && !robot.awaiting_pick_state &&
+            robot.binding->expects_pick() && !robot.load) {
+            const auto& shape = *frame.observation.state.robot.motion.geometry;
+            const auto profile = target->profiles().find(shape.profile_id);
+            if (profile != target->profiles().end()) frame.pending_loads = profile->second.possible_loads;
+        }
+        return frame;
+    };
     std::vector<traffic::ExecutionId> retired;
     for (const auto& [id, robot] : robots_) {
         if (recovering(id)) continue;
         if (!robot.verified) return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
         if (robot.awaiting_load_state(*state_))
             return std::unexpected(PlanningFailure{MapFailure::AwaitingLoadState, id});
-        auto& frame = frames.emplace_back(robot.frame());
+        auto& frame = add_frame(robot);
         if (robot.retired) retired.push_back(*robot.retired);
         if (replacing && frame.move) frame.move->issued.id.environment = target->id;
     }
@@ -170,7 +180,7 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
             slot.staged.reset();
             continue;
         }
-        frames.push_back(robot.frame());
+        add_frame(robot);
         if (robot.retired) retired.push_back(*robot.retired);
     }
 
@@ -334,7 +344,13 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
         robot.load_changed_at.reset();
         if (!robot.retired) continue;
         const auto& record = state_->reservations.robots.at(id);
-        if (!record.route && record.occupancy && record.occupancy->confirmed) robot.retired.reset();
+        if (!record.occupancy || !record.occupancy->confirmed) continue;
+        if (!record.route) robot.retired.reset();
+        else if (robot.move && record.route->execution == robot.move->issued.id &&
+                 !record.route->execution.same_step(*robot.retired)) {
+            robot.retired.reset();
+            traffic_pending_ = true;
+        }
     }
     dirty_ = false;
     return {};

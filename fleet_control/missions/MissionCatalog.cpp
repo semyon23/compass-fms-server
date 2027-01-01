@@ -5,6 +5,16 @@
 #include <algorithm>
 #include <utility>
 
+namespace {
+
+std::uint32_t current_attempt(const Mission& job) {
+    if (!job.current_step || *job.current_step < 0 || !std::cmp_less(*job.current_step, job.step_states.size()))
+        return 0;
+    return job.step_states[*job.current_step].attempts;
+}
+
+} // namespace
+
 bool MissionCatalog::accept(Mission mission) {
     if (!mission_lifecycle::valid_active(mission) || latest(mission.id)) return false;
     const auto id = mission.id;
@@ -134,7 +144,8 @@ void MissionCatalog::publish(Mission& mission, std::int64_t now, const std::stri
                              std::uint64_t final_version) {
     const auto id = mission.id;
     auto& previous = active_.at(id).published;
-    if (mission.state != previous.state || mission.state == "QUEUED" || mission.finished() ||
+    if (mission.current_step != previous.current_step || current_attempt(mission) != current_attempt(previous) ||
+        mission.state != previous.state || mission.state == "QUEUED" || mission.finished() ||
         previous.robot_id != mission.robot_id)
         ++revisions_[mission.map_id];
     mission.updated_at_ms = now;

@@ -14,6 +14,12 @@ struct RecoveryRecords {
 
 [[nodiscard]] fms::v1::GetExecutionCheckpointRequest checkpoint_request(const std::string& mission_id);
 
+// При смене заказа сверяем адресный ответ Dispatch с журналом и уже принятым State.
+[[nodiscard]] std::expected<void, Issue>
+synchronize_step(MapPlanningContext& map, const fms::dispatch::v1::GetMissionResponse& current,
+                 std::span<const fms::database::v1::StoredControlCommand> records,
+                 snapshots::Milliseconds now, snapshots::Milliseconds state_timeout);
+
 // После сохранения подтверждённого итога миссии в Control.
 [[nodiscard]] std::expected<fms::database::v1::CloseMissionCommandsRequest, Issue>
 closure_request(const MapPlanningContext& map, const std::string& robot);

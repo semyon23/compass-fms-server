@@ -1,6 +1,7 @@
 #include "fleet/ExecutionRecovery.hpp"
 
 #include "fleet/CommandJournal.hpp"
+#include "fleet/DispatchRoute.hpp"
 
 #include <google/protobuf/util/message_differencer.h>
 
@@ -42,20 +43,34 @@ bool owns_mission(const Inventory& inventory, const Checkpoint& cp) {
     return found == active;
 }
 
-const api::StepStatus* step_for(const api::MissionStatus& status, const journal::Grant& grant) {
+// Шаг может смениться между двумя командами Control. Переход подтверждает только полный статус Dispatch.
+bool select_report(journal::History& history, const traffic_planning_core::PlanningEnvironment& environment,
+                   const api::MissionStatus& status, const std::string& step_id) {
+    const auto& mission = history.latest.effective;
+    if (status.steps_size() != mission.nodes_size() || step_id.empty()) return false;
+    for (int i = 0; i < status.steps_size(); ++i) {
+        if (mission.nodes(i).id() != step_id) continue;
+        return journal::select_step(history, environment, static_cast<std::size_t>(i), status.steps(i).attempts());
+    }
+    return false;
+}
+
+const api::StepStatus* step_for(const api::MissionStatus& status, const journal::Grant& grant,
+                                const journal::History& history) {
     const auto& id = grant.issued.route.id;
     if (status.robot_id() != id.robot_id || status.mission_id() != grant.issued.mission_id ||
-        status.steps_size() != grant.effective.nodes_size() || status.has_error()) return nullptr;
-    const auto& step = status.steps(0);
-    if (!step.has_move() || step.node_id() != id.step_id || step.attempts() != grant.issued.attempt) return nullptr;
-    for (int i = 1; i < status.steps_size(); ++i) {
-        const auto& later = status.steps(i);
-        if (later.node_id() != grant.effective.nodes(i).id() || later.node_id() == id.step_id ||
-            later.attempts() || (later.state() != api::STEP_STATE_PENDING && later.state() != api::STEP_STATE_CANCELED))
-            return nullptr;
+        grant.step_index != history.prefix.size() || !route::consistent_steps(grant.effective, status, grant.step_index))
+        return nullptr;
+    const auto index = static_cast<int>(grant.step_index);
+    for (int i = 0; i < index; ++i) {
+        const auto& report = status.steps(i);
+        const auto& prior = history.prefix.at(i);
+        if (report.move().revision() != prior.revision || report.attempts() < prior.minimum_attempt) return nullptr;
     }
+    const auto& step = status.steps(index);
+    if (!step.has_move() || step.node_id() != id.step_id || step.attempts() != grant.issued.attempt) return nullptr;
     const auto& progress = step.move();
-    const auto& path = grant.effective.nodes(0).move();
+    const auto& path = grant.effective.nodes(index).move();
     if (progress.revision() != id.revision || progress.released_nodes() != path.released_nodes() ||
         progress.total_nodes() != static_cast<std::uint32_t>(path.nodes_size()) ||
         progress.last_node_index() >= progress.released_nodes() ||
@@ -82,22 +97,25 @@ const journal::Grant* checkpoint_grant(const journal::History& history, const Ch
     return nullptr;
 }
 
-std::optional<ConfirmedMove> active_move(const journal::Grant& grant, const Checkpoint& cp,
+std::optional<ConfirmedMove> active_move(const journal::History& history, const journal::Grant& grant,
+                                         const Checkpoint& cp,
                                          const wire::GetMissionResponse* live, const std::string& instance) {
     if (!live || live->instance_id() != instance || !live->has_add_attempt() ||
         live->add_attempt() != cp.add_attempt() || live->has_unpublished_revision() ||
-        !MessageDifferencer::Equals(live->mission(), grant.effective) || !step_for(live->status(), grant))
+        !MessageDifferencer::Equals(live->mission(), grant.effective) || !step_for(live->status(), grant, history))
         return {};
     auto move = snapshots::confirm_move(grant.issued, live->status());
-    if (!move || move->confirmed_visit < cp.status().steps(0).move().last_node_index()) return {};
+    const auto& saved = cp.status().steps(static_cast<int>(grant.step_index)).move();
+    if (!move || move->confirmed_visit < saved.last_node_index()) return {};
     return *move;
 }
 
-std::optional<Status> terminal(const api::MissionStatus& status, const api::StepStatus& step) {
+std::optional<Status> terminal(const api::MissionStatus& status, const api::StepStatus& step,
+                               const journal::Grant& grant) {
     if (!status.current_node_id().empty() || step.move().waiting_for_release() ||
         !step.move().update_rejected().empty() || step.move().revision() != step.move().confirmed_revision()) return {};
-    if (status.state() == api::MISSION_STATE_COMPLETED && step.state() == api::STEP_STATE_COMPLETED &&
-        status.steps_size() == 1 && step.move().last_node_index() + 1 == step.move().total_nodes()) return Status::Completed;
+    if (status.state() == api::MISSION_STATE_COMPLETED && std::cmp_equal(grant.step_index + 1, status.steps_size()) &&
+        route::completed(grant.effective.nodes(status.steps_size() - 1).move(), step)) return Status::Completed;
     if (status.state() == api::MISSION_STATE_CANCELED && step.state() == api::STEP_STATE_CANCELED)
         return Status::Cancelled;
     return {};
@@ -118,12 +136,12 @@ std::optional<Resolution> resolve(const journal::History& history, const Checkpo
                                   const wire::GetMissionResponse* live, const std::string& instance) {
     const auto* grant = checkpoint_grant(history, cp);
     if (!grant) return {};
-    const auto* step = step_for(cp.status(), *grant);
+    const auto* step = step_for(cp.status(), *grant, history);
     if (!step || step->move().last_node_index() < grant->confirmed_before) return {};
     const auto& progress = step->move();
     const bool current = grant == &history.latest;
     if (cp.kind() == Checkpoint::CONFIRMED_TERMINAL) {
-        const auto status = terminal(cp.status(), *step);
+        const auto status = terminal(cp.status(), *step, *grant);
         if (live || !current || !status) return {};
         return Resolution{progress_at(*grant, progress), *status};
     }
@@ -134,7 +152,7 @@ std::optional<Resolution> resolve(const journal::History& history, const Checkpo
     ConfirmedMove move;
     if (progress.confirmed_revision() == progress.revision()) {
         if (!progress.update_rejected().empty()) return {};
-        auto confirmed = active_move(*grant, cp, live, instance);
+        auto confirmed = active_move(history, *grant, cp, live, instance);
         if (!confirmed) return {};
         if (current) return Resolution{std::move(*confirmed), Status::Active};
         move = std::move(*confirmed);
@@ -156,6 +174,33 @@ std::optional<Resolution> resolve(const journal::History& history, const Checkpo
 }
 
 } // namespace
+
+std::expected<void, Issue>
+synchronize_step(MapPlanningContext& map, const fms::dispatch::v1::GetMissionResponse& current,
+                 std::span<const fms::database::v1::StoredControlCommand> records,
+                 snapshots::Milliseconds now, snapshots::Milliseconds state_timeout) {
+    const auto& status = current.status();
+    const auto& id = status.robot_id();
+    const auto* binding = map.binding(id);
+    const auto* sample = map.observation(id);
+    const auto invalid = std::unexpected(Issue::WrongExecution);
+    if (!binding || !sample || !current.has_add_attempt() || current.has_unpublished_revision() ||
+        current.instance_id() != sample->state.stamp.session.dispatch_instance ||
+        status.state() != api::MISSION_STATE_RUNNING) return invalid;
+    auto history = journal::replay(map.environment(), binding->mission, records);
+    if (!history) return std::unexpected(history.error());
+    if (history->cancellation || current.add_attempt() != history->accepted.attempt() ||
+        !MessageDifferencer::Equals(current.mission(), history->latest.effective) ||
+        !select_report(*history, map.environment(), status, status.current_node_id()) ||
+        !step_for(status, history->latest, *history)) return invalid;
+    if (history->binding.step.index > binding->step.index &&
+        status.steps(static_cast<int>(binding->step.index)).attempts() != binding->step.attempt) return invalid;
+    auto move = snapshots::confirm_move(history->latest.issued, status);
+    if (!move || move->confirmed_visit < history->latest.confirmed_before) return invalid;
+    if (!map.synchronize_step(history->binding, current.add_attempt(), std::move(*move), now, state_timeout))
+        return invalid;
+    return {};
+}
 
 api::GetExecutionCheckpointRequest checkpoint_request(const std::string& mission_id) {
     api::GetExecutionCheckpointRequest result;
@@ -198,6 +243,8 @@ recover_execution(const recovery::Ticket& ticket, const RecoveryRecords& records
         return std::unexpected(Issue::IncompleteInventory);
     auto history = journal::replay(environment, job, records.commands);
     if (!history) return std::unexpected(history.error());
+    if (!select_report(*history, environment, cp.status(), cp.grant_step()))
+        return std::unexpected(Issue::InconsistentCheckpoint);
     auto outcome = resolve(*history, cp, live, ticket->dispatch_instance);
     if (!outcome) return std::unexpected(Issue::InconsistentCheckpoint);
     recovery::Execution proof{std::move(history->binding), std::move(outcome->move), outcome->status,

@@ -52,7 +52,8 @@ bool matches_execution(const recovery::Request& request, const recovery::Executi
     const auto& path = move.issued;
     const auto& id = request.loss.robot_id;
     const auto& environment = request.loss.source.environment;
-    if (path.id.environment != environment || path.id.robot_id != id || binding.source.environment != environment ||
+    if (!binding.destination() || !binding.matches(move) ||
+        path.id.environment != environment || path.id.robot_id != id || binding.source.environment != environment ||
         pair.robot_id != id || pair.mission_id != binding.mission.mission_id || pair.mission_id.empty() ||
         move.mission_id != pair.mission_id || !move.attempt || !proof.checkpoint_version ||
         proof.command_id.empty() || !proof.command_ids.contains(proof.command_id) ||
@@ -108,6 +109,7 @@ MapPlanningContext::restore_robot(const recovery::Request& request, recovery::Ev
     if (prior != robots_.end()) robot.history = std::move(history);
     const auto& seen = *robot.history.latest();
     robot.verified = true;
+    robot.awaiting_pick_state = false;
     robot.expired = false;
     ++robot.revision;
     auto* proof = std::get_if<recovery::Execution>(&evidence.authority);
@@ -152,7 +154,13 @@ MapPlanningContext::restore_robot(const recovery::Request& request, recovery::Ev
     } else if (robot.move && robot.move->issued.pending_extension && proof->status == Status::RejectedUpdate) {
         move.issued.rejected_extension_id = proof->command_id;
     }
-    if (robot.move && !snapshots::continues(*robot.move, move)) return invalid;
+    if (robot.move && !snapshots::continues(*robot.move, move)) {
+        if (!robot.binding || robot.retired || !proof->binding.follows(*robot.binding, *robot.move, move))
+            return invalid;
+        robot.retired = robot.move->issued.id;
+    }
+    if (!proof->binding.cargo_confirmed(seen.state, proof->status == Status::Completed))
+        return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
     if (robot.move && robot.move->issued.pending_extension &&
         !proof->command_ids.contains(robot.move->issued.pending_extension->command_id)) return invalid;
     if (proof->terminal()) {
@@ -160,7 +168,7 @@ MapPlanningContext::restore_robot(const recovery::Request& request, recovery::Ev
             return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
         robot.completion = recovery::Completion{proof->status, move.mission_id, proof->add_attempt,
                                                  proof->checkpoint_version, std::move(proof->command_ids)};
-        robot.retired = move.issued.id;
+        if (!robot.retired) robot.retired = move.issued.id;
         robot.move.reset();
     } else {
         if (!snapshots::confirms_boundary(*environment_, seen.state, move)) return invalid;

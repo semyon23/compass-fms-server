@@ -42,8 +42,8 @@ start(const traffic::EnvironmentId& environment, const traffic::RobotPlan& plan,
         !facts.idle || facts.driving || facts.route_pending || facts.next_edge || !facts.mission_id.empty())
         return std::unexpected(Issue::WrongExecution);
     traffic::ExecutionState path;
-    // Идентификатор первого MoveStep совпадает с ActiveMission::current_order_id в Dispatch.
-    path.id = {environment, plan.robot_id, plan.request_id + "-s0", "s0", 0};
+    const assignment::Step first;
+    path.id = {environment, plan.robot_id, first.order(plan.request_id), first.id(), 0};
     path.origin = plan.origin;
     path.position_tolerance_m = tolerance;
     path.surroundings.emplace();
@@ -99,18 +99,19 @@ continuation(const traffic::PlanningEnvironment& environment, const traffic::Rob
 std::expected<Command, Issue>
 prepare(const traffic::PlanningEnvironment& environment, const traffic::RobotPlan& plan,
         const assignment::Binding& binding, const snapshots::RobotFrame& robot, double start_tolerance_m) {
-    const auto& pair = binding.assignment.candidate;
+    const auto pair = binding.destination();
     const auto& seen = robot.observation.state;
-    const auto& steps = binding.mission.requirements.steps;
-    if (binding.source.environment != environment.id || plan.robot_id != pair.robot_id ||
-        plan.request_id.empty() || plan.request_id != pair.mission_id || plan.request_id != binding.mission.mission_id ||
-        steps.empty() || steps.front().target_id != pair.target_id) return std::unexpected(Issue::WrongAssignment);
+    if (!pair || binding.source.environment != environment.id || plan.robot_id != pair->robot_id ||
+        plan.request_id.empty() || plan.request_id != pair->mission_id ||
+        (robot.move && !binding.matches(*robot.move)) ||
+        (!robot.move && (binding.step.index || binding.step.attempt != 1)))
+        return std::unexpected(Issue::WrongAssignment);
     if (robot.pending_command) return std::unexpected(Issue::PendingCommand);
     if (seen.stamp.session.dispatch_instance.empty() || seen.robot.motion.robot_id != plan.robot_id ||
         seen.facts.map_id != environment.id.map_id ||
         seen.facts.interrupted || seen.facts.operating || seen.facts.charging)
         return std::unexpected(Issue::WrongExecution);
-    if (!valid_path(environment.network(), plan, pair)) return std::unexpected(Issue::WrongRoute);
+    if (!valid_path(environment.network(), plan, *pair)) return std::unexpected(Issue::WrongRoute);
     if (!valid_limits(plan)) return std::unexpected(Issue::MissingSpeed);
 
     auto path = plan.decision == traffic::Decision::Start

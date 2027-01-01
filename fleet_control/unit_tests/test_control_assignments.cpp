@@ -64,6 +64,42 @@ TEST_CASE("Control assigns 20 queued missions to 30 robots without granting move
     CHECK_FALSE(map.command_offers());
 }
 
+TEST_CASE("A new step or retry invalidates a prepared start even while the mission stays running") {
+    MissionCatalog catalog;
+    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    auto& map = add(registry);
+    park(map);
+    auto request = delivery("M", "B");
+    request.steps.push_back({"C"});
+    request.step_states.resize(2);
+    REQUIRE(catalog.accept(request));
+    connect(map, catalog);
+    bind_selected(map);
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    map.finish(work->assess({256}), 2s).value();
+    const auto offers = map.command_offers();
+    REQUIRE(offers);
+    auto& job = *catalog.find("M");
+    job.state = "RUNNING";
+    job.current_step = 0;
+    job.step_states[0].state = "RUNNING";
+    job.step_states[0].attempts = 1;
+    catalog.publish(job, 21000, "dispatch", 0);
+    const auto revision = catalog.revision("floor");
+    SECTION("same step retried") { job.step_states[0].attempts = 2; }
+    SECTION("next step") {
+        job.current_step = 1;
+        job.step_states[0].state = "COMPLETED";
+        job.step_states[1].state = "RUNNING";
+        job.step_states[1].attempts = 1;
+    }
+    catalog.publish(job, 21001, "dispatch", 0);
+    CHECK(catalog.revision("floor") > revision);
+    const std::array selected{dispatch::Selection{"R6", "stale"}};
+    fails_with(map.install_commands(*offers, selected, 2s), MapFailure::OutdatedResult);
+    CHECK(map.state().commands.empty());
+}
+
 TEST_CASE("Cancellation after assignment blocks movement at every handoff without releasing a pending route") {
     MissionCatalog catalog;
     PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};

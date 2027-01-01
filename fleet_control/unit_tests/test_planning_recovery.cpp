@@ -175,6 +175,8 @@ TEST_CASE("A restart restores the binding and live visit from the durable Add an
     CHECK(map.binding("R6")->mission.mission_id == "M");
     CHECK(map.state().observations.at("R6").visit == 1);
     CHECK(map.state().commands.at("R6").ids.contains("start"));
+    CHECK_FALSE(trip.review_for(map));
+    map.set_access("R6", fixture::available()).value();
     const auto offers = trip.review_for(map);
     REQUIRE(offers);
     CHECK(offers->commands.at("R6")->previous_end() == 1);

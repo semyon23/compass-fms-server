@@ -16,7 +16,8 @@ bool matches_visit(const traffic::TransportNetwork& graph, const dispatch::Comma
                    const RobotReply& reply) {
     const bool rejected = reply.result == RobotReply::Result::Rejected;
     if (reply.result == RobotReply::Result::Completed) {
-        if (reply.visit != command.next.edges.size() || reply.waiting_for_release) return false;
+        if (command.binding.step.index + 1 != command.binding.mission.requirements.steps.size() ||
+            reply.visit != command.next.edges.size() || reply.waiting_for_release) return false;
     } else if (!rejected && reply.result != RobotReply::Result::Accepted) return false;
     if (rejected && !command.previous)
         return !reply.visit && reply.node == command.next.origin && !reply.waiting_for_release;
@@ -45,7 +46,7 @@ snapshots::ConfirmedMove progress(const dispatch::Command& command, const RobotR
     const bool rejected = reply.result == RobotReply::Result::Rejected;
     return {rejected ? command.previous->issued : command.next, command.binding.mission.mission_id,
             rejected ? command.previous->order_update : command.order_update,
-            reply.visit, reply.node, reply.waiting_for_release, command.previous ? command.previous->attempt : 1u};
+            reply.visit, reply.node, reply.waiting_for_release, command.binding.step.attempt};
 }
 
 } // namespace
@@ -110,14 +111,16 @@ MapResult<Handling> MapPlanningContext::report_progress(Robot& robot, const disp
     const auto* next = std::get_if<RobotReply>(&report);
     const auto invalid = std::unexpected(PlanningFailure{MapFailure::InvalidCommand, command.next.id.robot_id});
     if (robot.pending || !robot.move || !previous || !next ||
-        previous->result != RobotReply::Result::Accepted || next->result != RobotReply::Result::Accepted ||
+        previous->result != RobotReply::Result::Accepted || next->result == RobotReply::Result::Rejected ||
         next->add_attempt != previous->add_attempt || robot.move->issued.id != command.next.id ||
         next->visit < previous->visit || next->visit < robot.move->confirmed_visit ||
         !matches_visit(environment_->network(), command, *next)) return invalid;
     // Одинаковое подтверждение может прийти и из потока, и из адресного чтения.
-    if (previous->visit == next->visit && previous->waiting_for_release == next->waiting_for_release)
+    if (previous->result == next->result && previous->visit == next->visit &&
+        previous->waiting_for_release == next->waiting_for_release)
         return Handling::Duplicate;
-    if (previous->waiting_for_release && !next->waiting_for_release) return invalid;
+    if (previous->waiting_for_release && !next->waiting_for_release &&
+        next->result != RobotReply::Result::Completed) return invalid;
     if (now < robot.history.latest()->observed_at) return invalid;
 
     settled.report = report;
@@ -137,6 +140,13 @@ Handling MapPlanningContext::reconcile_progress(Robot& robot, Milliseconds now) 
     const auto& command = *settled.ticket->command;
     if (robot.move->issued.id != command.next.id || robot.move->order_update != command.order_update ||
         robot.move->confirmed_visit > reply.visit) return Handling::AwaitingState;
+    if (reply.result == RobotReply::Result::Completed) {
+        if (robot.load || !command.binding.cargo_confirmed(seen.state, true) ||
+            !stopped(environment_->network(), command, reply, seen.state.facts) ||
+            !confirm_stop(command.next.id)) return Handling::AwaitingState;
+        settled.awaiting_progress = false;
+        return Handling::Progress;
+    }
     auto next = *robot.move;
     next.confirmed_visit = reply.visit;
     next.confirmed_node = reply.node;
@@ -161,7 +171,9 @@ MapResult<Handling> MapPlanningContext::reconcile_command(Robot& robot, Millisec
 
     const bool completed = reply.result == RobotReply::Result::Completed;
     if (completed || (reply.result == RobotReply::Result::Rejected && !command.previous)) {
-        if (!stopped(environment_->network(), command, reply, seen.state.facts)) return Handling::AwaitingState;
+        if (!stopped(environment_->network(), command, reply, seen.state.facts) ||
+            (completed && (robot.load || !command.binding.cargo_confirmed(seen.state, true))))
+            return Handling::AwaitingState;
         return apply_outcome(robot, completed ? Handling::Accepted : Handling::Rejected);
     }
     auto move = progress(command, reply);

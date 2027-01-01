@@ -25,6 +25,21 @@ bool matches(const api::Action& action, const mission::ActionSignature& required
     });
 }
 
+bool matches_load(const api::Action& action, const mission::LoadOperation& operation) {
+    if ((operation.action == mission::LoadAction::Pick) != (action.action_type() == "pick")) return false;
+    const auto& load = operation.load;
+    const auto agrees = [&](std::string_view key, const std::string& value, bool required) {
+        const auto& fields = action.parameters();
+        const auto named = [&](const auto& field) { return field.key() == key; };
+        const auto it = std::ranges::find_if(fields, named);
+        if (it == fields.end()) return !required;
+        return std::ranges::count_if(fields, named) == 1 && !value.empty() && it->value().string_value() == value;
+    };
+    return agrees("loadId", load.load_id, !load.load_id.empty()) &&
+           agrees("loadType", load.load_type, !load.load_type.empty()) &&
+           agrees("lhd", load.position.value_or(""), false);
+}
+
 api::RouteNode node(const traffic::Node& point, const std::string& map) {
     api::RouteNode output;
     output.set_node_id(point.id);
@@ -77,22 +92,104 @@ std::optional<double> speed_at(const Command& command, std::size_t index) {
     return command.horizon_limits_mps.at(index - command.next.base_end);
 }
 
-template<class Route>
-std::expected<void, Issue> append(const traffic::PlanningEnvironment& environment, const Command& command,
-                                  std::size_t begin, Route& route) {
+template<class Route, class Limit>
+std::expected<void, Issue> append(const traffic::PlanningEnvironment& environment, const std::vector<std::string>& edges,
+                                  std::size_t begin, Route& route, Limit limit) {
     const auto& graph = environment.network();
-    for (auto i = begin; i < command.next.edges.size(); ++i) {
-        const auto& road = graph.edges.at(command.next.edges[i]).edge;
+    for (auto i = begin; i < edges.size(); ++i) {
+        const auto& road = graph.edges.at(edges[i]).edge;
         const auto& point = graph.nodes.at(road.to).point;
         // На карте есть только тип действия, без параметров и blocking_type.
         if (!road.actions.empty() || !point.actions.empty()) return std::unexpected(Issue::UnsupportedAction);
-        *route.add_edges() = edge(road, speed_at(command, i));
+        *route.add_edges() = edge(road, limit(i));
         *route.add_nodes() = node(point, environment.id.map_id);
     }
     return {};
 }
 
 } // namespace
+
+bool allowed_attempt(const api::MissionNode& step, std::uint32_t attempt) {
+    return attempt == 1 || (attempt > 1 && step.on_failure() == api::FAILURE_ACTION_RETRY &&
+                            attempt - 1 <= step.max_retries());
+}
+
+bool completed(const api::MoveStep& path, const api::StepStatus& status) {
+    if (path.nodes().empty() || status.state() != api::STEP_STATE_COMPLETED || !status.has_move()) return false;
+    const auto& progress = status.move();
+    const auto& goal = path.nodes(path.nodes_size() - 1);
+    if (!std::cmp_equal(progress.total_nodes(), path.nodes_size()) ||
+        progress.released_nodes() != progress.total_nodes() || path.released_nodes() != progress.total_nodes() ||
+        progress.last_node_index() != progress.total_nodes() - 1 || progress.last_node_id() != goal.node_id() ||
+        progress.waiting_for_release() || !progress.update_rejected().empty() ||
+        progress.confirmed_revision() != progress.revision() || status.actions_size() != goal.actions_size())
+        return false;
+    for (int i = 0; i < goal.actions_size(); ++i) {
+        const auto& expected = goal.actions(i);
+        const auto& done = status.actions(i);
+        if (done.status() != api::ACTION_STATUS_FINISHED || done.node_id() != goal.node_id() ||
+            done.action_type() != expected.action_type() || done.action_id().empty() ||
+            (!expected.action_id().empty() && expected.action_id() != done.action_id())) return false;
+    }
+    return true;
+}
+
+bool consistent_steps(const api::Mission& mission, const api::MissionStatus& status, std::size_t active) {
+    if (status.steps_size() != mission.nodes_size() || !std::cmp_less(active, status.steps_size()) ||
+        status.has_error()) return false;
+    for (int i = 0; i < status.steps_size(); ++i) {
+        const auto& item = mission.nodes(i);
+        const auto& step = status.steps(i);
+        if (item.id() != step.node_id()) return false;
+        if (std::cmp_greater(i, active)) {
+            const bool cancelled = status.state() == api::MISSION_STATE_CANCELED && step.state() == api::STEP_STATE_CANCELED;
+            if (step.attempts() || (step.state() != api::STEP_STATE_PENDING && !cancelled)) return false;
+        } else {
+            if (!allowed_attempt(item, step.attempts())) return false;
+            if (std::cmp_less(i, active) && !completed(item.move(), step)) return false;
+        }
+    }
+    return true;
+}
+
+bool valid_chain(const traffic::PlanningEnvironment& environment, const assignment::Binding& binding,
+                 const api::Mission& submitted) {
+    const auto& steps = binding.mission.requirements.steps;
+    if (steps.empty() || submitted.nodes_size() != std::ssize(steps) ||
+        submitted.mission_id() != binding.mission.mission_id ||
+        submitted.robot_id() != binding.assignment.candidate.robot_id) return false;
+    std::string previous;
+    for (int i = 0; i < submitted.nodes_size(); ++i) {
+        const auto& item = submitted.nodes(i);
+        const auto& move = item.move();
+        if (item.id() != assignment::Step{static_cast<std::size_t>(i)}.id() ||
+            !item.parent_id().empty() || !item.has_move() || move.nodes().empty() ||
+            move.nodes_size() != move.edges_size() + 1 || !move.has_released_nodes() ||
+            move.released_nodes() == 0 || std::cmp_greater(move.released_nodes(), move.nodes_size()) ||
+            (i && move.nodes(0).node_id() != previous) ||
+            (std::cmp_greater(i, binding.step.index) && move.released_nodes() != 1)) return false;
+        const auto& goal = move.nodes(move.nodes_size() - 1);
+        const auto& stop = steps.at(i);
+        if ((!i && goal.node_id() != binding.assignment.candidate.arrival_node_id) ||
+            !std::ranges::contains(stop.arrivals, goal.node_id(), &mission::Arrival::node_id) ||
+            !std::ranges::contains(environment.network().destinations(stop.target_id), goal.node_id()) ||
+            !valid_actions(goal, stop)) return false;
+
+        traffic::ExecutionState proposed;
+        proposed.origin = move.nodes(0).node_id();
+        proposed.base_end = move.released_nodes() - 1;
+        for (const auto& road : move.edges()) {
+            proposed.edges.push_back(road.edge_id());
+            if (proposed.edges.size() <= proposed.base_end) {
+                if (!road.has_maximum_speed()) return false;
+                proposed.issued_speed_limits_mps.emplace_back(road.maximum_speed());
+            }
+        }
+        if (!check_recorded(environment, proposed, move)) return false;
+        previous = goal.node_id();
+    }
+    return true;
+}
 
 bool valid_actions(const api::RouteNode& goal, const mission::MissionStep& step) {
     auto required = step.required_actions;
@@ -102,8 +199,7 @@ bool valid_actions(const api::RouteNode& goal, const mission::MissionStep& step)
         const bool operation = !step.load_operations.empty() && fms::move_tail::is_load_action(action.action_type());
         if (operation) {
             if (load == step.load_operations.size()) return false;
-            const auto kind = step.load_operations[load++].action;
-            if ((kind == mission::LoadAction::Pick) != (action.action_type() == "pick")) return false;
+            if (!matches_load(action, step.load_operations[load++])) return false;
         }
         const auto match = std::ranges::find_if(required, [&](const auto& rule) { return matches(action, rule); });
         if (match != required.end()) required.erase(match);
@@ -112,12 +208,26 @@ bool valid_actions(const api::RouteNode& goal, const mission::MissionStep& step)
     return required.empty() && load == step.load_operations.size();
 }
 
+std::expected<api::MoveStep, Issue> future(const traffic::PlanningEnvironment& environment,
+                                            const assignment::Leg& leg) {
+    if (leg.limits_mps.size() != leg.edges.size()) return std::unexpected(Issue::MissingSpeed);
+    api::MoveStep step;
+    const auto& origin = environment.network().nodes.at(leg.origin).point;
+    if (!origin.actions.empty()) return std::unexpected(Issue::UnsupportedAction);
+    *step.add_nodes() = node(origin, environment.id.map_id);
+    const auto added = append(environment, leg.edges, 0, step, [&](auto index) { return leg.limits_mps[index]; });
+    if (!added) return std::unexpected(added.error());
+    step.set_released_nodes(1);
+    return step;
+}
+
 std::expected<api::MoveStep, Issue> build(const traffic::PlanningEnvironment& environment, const Command& command) {
     api::MoveStep step;
     const auto& origin = environment.network().nodes.at(command.next.origin).point;
     if (!origin.actions.empty()) return std::unexpected(Issue::UnsupportedAction);
     *step.add_nodes() = node(origin, environment.id.map_id);
-    if (auto added = append(environment, command, 0, step); !added) return std::unexpected(added.error());
+    const auto added = append(environment, command.next.edges, 0, step, [&](auto i) { return speed_at(command, i); });
+    if (!added) return std::unexpected(added.error());
     step.set_released_nodes(command.released_nodes());
     return step;
 }
@@ -178,7 +288,8 @@ replace(const traffic::PlanningEnvironment& environment, const Command& command,
     fms::dispatch::v1::RouteTail tail;
     const auto anchor = static_cast<std::uint32_t>(command.previous_end());
     tail.set_from_index(anchor);
-    if (auto added = append(environment, command, anchor, tail); !added) return std::unexpected(added.error());
+    const auto added = append(environment, command.next.edges, anchor, tail, [&](auto i) { return speed_at(command, i); });
+    if (!added) return std::unexpected(added.error());
     const auto& previous = *command.previous;
     const std::string_view order = previous.attempt == 1 ? previous.issued.id.order_id : std::string_view{};
     api::MoveStep checked;

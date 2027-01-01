@@ -94,12 +94,17 @@ Deferred synchronize(MapPlanningContext& map, const requirements::Stations& stat
             revision = catalog.revision(id.map_id);
             return true;
         },
-        [&catalog](const Binding& binding) {
+        [&catalog](const Binding& binding, MoveKind kind) {
             const auto& pair = binding.assignment.candidate;
             const auto* job = catalog.latest(pair.mission_id);
-            return job && job->map_id == binding.source.environment.map_id && job->robot_id == pair.robot_id &&
-                   job->created_at_ms == binding.mission.queued_at.time_since_epoch().count() &&
-                   (job->state == "ASSIGNED" || job->state == "RUNNING");
+            if (!job || job->map_id != binding.source.environment.map_id || job->robot_id != pair.robot_id ||
+                job->created_at_ms != binding.mission.queued_at.time_since_epoch().count()) return false;
+            if (kind == MoveKind::Start)
+                return job->state == "ASSIGNED" && !job->current_step && !binding.step.index && binding.step.attempt == 1;
+            return job->state == "RUNNING" && job->current_step &&
+                   std::cmp_equal(*job->current_step, binding.step.index) && binding.step.index < job->step_states.size() &&
+                   job->step_states[binding.step.index].state == "RUNNING" &&
+                   job->step_states[binding.step.index].attempts == binding.step.attempt;
         });
     return std::move(input.deferred);
 }

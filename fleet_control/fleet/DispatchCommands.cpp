@@ -9,6 +9,7 @@
 #include <iterator>
 #include <set>
 #include <string>
+#include <utility>
 
 namespace fleet_control::planning::dispatch {
 namespace {
@@ -86,20 +87,14 @@ const api::MoveStep* running_step(const Command& command, const wire::GetMission
         current.add_attempt() != expected_add_attempt || current.has_unpublished_revision() ||
         current.mission().mission_id() != previous.mission_id || current.mission().robot_id() != id.robot_id)
         return nullptr;
-    auto order = previous.mission_id + "-" + id.step_id;
-    if (previous.attempt > 1) order += "-a" + std::to_string(previous.attempt);
-    if (id.order_id != order) return nullptr;
+    if (!command.binding.matches(previous)) return nullptr;
+    if (!route::consistent_steps(current.mission(), current.status(), command.binding.step.index)) return nullptr;
 
     const auto confirmed = snapshots::confirm_move(
         {previous.issued, previous.mission_id, previous.order_update, previous.attempt}, current.status());
     if (!confirmed || *confirmed != previous) return nullptr;
-    const api::MoveStep* result = nullptr;
-    for (const auto& step : current.mission().nodes()) {
-        if (step.id() != id.step_id) continue;
-        if (result || !step.has_move()) return nullptr;
-        result = &step.move();
-    }
-    return result;
+    const auto& item = current.mission().nodes(static_cast<int>(command.binding.step.index));
+    return item.id() == id.step_id && item.has_move() ? &item.move() : nullptr;
 }
 
 } // namespace
@@ -114,6 +109,8 @@ PreparedRequest::start(const Offers& offers, std::string_view robot, wire::AddMi
     if (!first) return std::unexpected(first.error());
     auto status = compose(*prototype.mutable_mission(), command, std::move(*first));
     if (!status) return std::unexpected(status.error());
+    if (!route::valid_chain(*offers.environment, command.binding, prototype.mission()))
+        return std::unexpected(Issue::WrongRoute);
     const auto attempt = prototype.attempt();
     auto effective = prototype.mission().nodes(0).move();
     return PreparedRequest{offers, it->second, std::move(prototype), attempt, std::move(effective)};
@@ -128,10 +125,16 @@ PreparedRequest::update(const Offers& offers, std::string_view robot, const wire
     const auto& command = *it->second;
     const auto* step = running_step(command, current, expected_add_attempt);
     if (!step) return std::unexpected(Issue::WrongExecution);
+    if (command.binding.mission.requirements.steps.size() > 1 &&
+        !route::valid_chain(*offers.environment, command.binding, current.mission()))
+        return std::unexpected(Issue::WrongRoute);
     const auto checked = route::check_current(*offers.environment, command, *step);
     if (!checked) return std::unexpected(checked.error());
     const auto& goal = step->nodes(step->nodes_size() - 1);
-    if (!route::valid_actions(goal, command.binding.mission.requirements.steps.front()))
+    const auto& position = command.binding.step;
+    if (position.index >= command.binding.mission.requirements.steps.size())
+        return std::unexpected(Issue::InvalidStep);
+    if (!route::valid_actions(goal, command.binding.mission.requirements.steps[position.index]))
         return std::unexpected(Issue::UnsupportedAction);
 
     wire::ExtendMissionRequest request;

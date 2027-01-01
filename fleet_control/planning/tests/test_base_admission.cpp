@@ -46,7 +46,7 @@ snapshots::ConfirmedMove lead(MapPlanningContext& map, std::vector<std::string> 
     auto move = fixture::drive(sample);
     ++sample.state.stamp.header_id;
     move.issued.id.robot_id = "R7";
-    move.issued.id.order_id = sample.state.facts.order_id = "lead";
+    move.issued.id.order_id = sample.state.facts.order_id = "L-s0";
     move.mission_id = sample.state.facts.mission_id = "L";
     move.issued.origin = move.confirmed_node = sample.state.facts.node_id;
     move.issued.edges = std::move(edges);

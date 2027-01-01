@@ -27,14 +27,9 @@ traffic::MissionPriority traffic_priority(mission::MissionPriority priority) {
 
 bool valid_approach(const traffic::TransportNetwork& graph, const std::string& robot_id,
                     const assignment::Binding& binding) {
-    const auto& job = binding.mission;
-    const auto& pair = binding.assignment.candidate;
-    if (pair.robot_id != robot_id || pair.mission_id != job.mission_id || job.requirements.steps.empty())
-        return false;
-    const auto& first = job.requirements.steps.front();
-    return first.target_id == pair.target_id &&
-           std::ranges::contains(first.arrivals, pair.arrival_node_id, &mission::Arrival::node_id) &&
-           std::ranges::contains(graph.destinations(pair.target_id), pair.arrival_node_id);
+    const auto pair = binding.destination();
+    return pair && pair->robot_id == robot_id &&
+           std::ranges::contains(graph.destinations(pair->target_id), pair->arrival_node_id);
 }
 
 std::optional<Hold> check_execution(const traffic::TransportNetwork& graph, const snapshots::ConfirmedMove& move,
@@ -81,7 +76,9 @@ std::optional<movement::Hold> MapPlanningContext::Robot::movement_hold(const Map
     if (binding_stopped || retired) return Hold::Stopped;
     if (settled && settled->rejected()) return Hold::Unreconciled;
     if (state_ahead() || (settled && settled->awaiting_progress)) return Hold::AwaitingProgress;
-    if (load) return Hold::PendingLoad;
+    if (load || awaiting_pick_state || !binding->cargo_confirmed(seen.state)) return Hold::PendingLoad;
+    if (binding->expects_pick() && work.environment->profiles().at(seen.state.robot.motion.geometry->profile_id)
+                                       .possible_loads.empty()) return Hold::PendingLoad;
     if (work.prior->unreconciled.contains(id) || work.prior->connection_losses.contains(id))
         return Hold::Unreconciled;
     if (now - seen.observed_at > timeout) return Hold::StaleState;
@@ -91,12 +88,14 @@ std::optional<movement::Hold> MapPlanningContext::Robot::movement_hold(const Map
     const auto horizon = binding->approach_window;
     if (horizon <= Milliseconds::zero() || now >= Milliseconds::max() - horizon) return Hold::InvalidWindow;
 
-    const auto& pair = binding->assignment.candidate;
+    const auto pair = *binding->destination();
     if (move) {
+        if (!binding->matches(*move)) return Hold::Unreconciled;
         if (access.availability != mission::Availability::Ready &&
             access.availability != mission::Availability::Busy) return Hold::Unavailable;
         return check_execution(graph, *move, pair);
     }
+    if (binding->step.index || binding->step.attempt != 1) return Hold::Unreconciled;
     if (!ready_to_start(seen, access, *binding, work.inputs.assignments.pair_constraints)) return Hold::Unavailable;
     if (facts.node_id == pair.arrival_node_id) return Hold::AtApproach;
     return {};
@@ -122,7 +121,7 @@ void MapPlanningContext::prepare_movements(MapCalculation& work, const snapshots
         }
 
         const auto& binding = *robot.binding;
-        const auto& pair = binding.assignment.candidate;
+        const auto pair = *binding.destination();
         traffic::RoutingWindow window{now + binding.approach_window};
         if (!robot.move) {
             window.idle_surroundings.emplace();

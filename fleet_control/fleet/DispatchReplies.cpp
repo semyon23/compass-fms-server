@@ -1,6 +1,7 @@
 #include "fleet/DispatchCommands.hpp"
 
 #include "fleet/PlanningObservations.hpp"
+#include "fleet/DispatchRoute.hpp"
 
 #include <google/protobuf/util/message_differencer.h>
 
@@ -16,7 +17,7 @@ const api::StepStatus* step_for(const Command& command, const api::MissionStatus
     const auto& id = command.next.id;
     if (status.mission_id() != command.binding.mission.mission_id || status.robot_id() != id.robot_id)
         return nullptr;
-    const auto attempt = command.previous ? command.previous->attempt : 1u;
+    const auto attempt = command.binding.step.attempt;
     const api::StepStatus* found = nullptr;
     for (const auto& step : status.steps()) {
         if (step.node_id() != id.step_id) continue;
@@ -161,9 +162,8 @@ MapResult<Handling> PreparedRequest::report(MapPlanningContext& map, const Ticke
     const auto& progress = step->move();
     if (!same_update(*draft_, progress)) return invalid;
     if (status.state() == api::MISSION_STATE_COMPLETED) {
-        if (step->state() != api::STEP_STATE_COMPLETED || !status.current_node_id().empty() ||
-            !progress.update_rejected().empty() || progress.confirmed_revision() != progress.revision() ||
-            progress.waiting_for_release()) return invalid;
+        if (draft_->binding.step.index + 1 != draft_->binding.mission.requirements.steps.size()) return invalid;
+        if (!status.current_node_id().empty() || !route::completed(effective_, *step)) return invalid;
         const RobotReply reply{RobotReply::Result::Completed, progress.last_node_index(), progress.last_node_id(),
                                false, add_attempt_};
         return map.report_command(ticket, reply, now);
