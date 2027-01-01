@@ -162,10 +162,16 @@ std::optional<Resolution> resolve(const journal::History& history, const Checkpo
         if (current) return Resolution{std::move(*confirmed), Status::Active};
         move = std::move(*confirmed);
     } else {
-        // Dispatch уже сохранил правку, но робот ещё едет по предыдущему orderUpdateId.
-        if (!current || !history.previous || live ||
+        if (!current || !history.previous ||
             progress.confirmed_revision() != history.previous->issued.route.id.revision ||
             progress.last_node_index() > history.previous->issued.route.base_end) return {};
+        if (live) {
+            if (!progress.update_rejected().empty()) return {};
+            auto confirmed = active_move(history, *grant, cp, live, instance);
+            if (!confirmed) return {};
+            return Resolution{std::move(*confirmed), Status::Active};
+        }
+        // Без подтверждения нового пути сохраняем предыдущую границу и защищаем продление.
         move = progress_at(*history.previous, progress);
         if (!progress.update_rejected().empty()) return Resolution{std::move(move), Status::RejectedUpdate};
     }

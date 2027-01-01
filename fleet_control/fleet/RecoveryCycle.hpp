@@ -15,6 +15,7 @@ struct RecoveryOwner {
     // Версия ненулевая только для финала. Закрытие сверяется с записью Database независимо от ответа здесь.
     std::function<bool(const fms::v1::MissionStatus&, std::uint64_t, const std::string& verified_command)> publish;
     std::function<void(const std::string& robot, RecoveryFault)> report;
+    std::function<bool(const Mission&)> requeue{};
 };
 
 // Один объект на карту. Все входы принимает владелец карты в цикле Control.

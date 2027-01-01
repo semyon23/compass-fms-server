@@ -31,7 +31,7 @@ mission_request(const Mission& job, const traffic_planning_core::TransportNetwor
                                    const MissionCatalog& catalog, Commit commit, ServiceGate service_gate = {});
 
 [[nodiscard]] runtime::MissionSelection
-selection(const compass_config::Missions& settings, snapshots::Milliseconds approach_window,
+selection(const compass_config::Missions& settings, snapshots::Milliseconds waiting_allowance,
           std::function<void(MapResult<Applied>)> complete);
 
 } // namespace fleet_control::planning::assignment

@@ -112,16 +112,15 @@ void accept(Result& result, Claims& claims, const Input& input, const Options& o
 std::expected<Result, assignment::Failure> Search::run(assignment::Policy policy, assignment::Clock now) {
     using snapshots::Milliseconds;
     const auto& frame = input_.frame;
-    const auto start = frame.settings.clock.elapsed;
-    if (!now || !frame.source || policy.approach_window <= Milliseconds::zero() ||
-        policy.time_limit <= Milliseconds::zero() || start >= Milliseconds::max() - policy.approach_window)
+    if (!now || !frame.source || policy.waiting_allowance <= Milliseconds::zero() ||
+        policy.time_limit <= Milliseconds::zero() || policy.waiting_allowance == Milliseconds::max())
         return std::unexpected(mission::PlanningError::SnapshotMismatch);
 
     const auto began = now();
     const auto expired = [&] { return std::chrono::duration_cast<Milliseconds>(now() - began) >= policy.time_limit; };
     const mission::PlanningOptions options{policy.protection_after_skips, policy.protection_after_wait, expired};
-    traffic::RoutingWindow window{start + policy.approach_window, traffic::StopContext{},
-                                  frame.settings.idle_tolerance_m, frame.settings.start_position_tolerance_m};
+    const auto window = traffic::RoutingWindow::for_route(policy.waiting_allowance, traffic::StopContext{},
+        frame.settings.idle_tolerance_m.value_or(0.), frame.settings.start_position_tolerance_m);
     Claims claims = input_.claims;
     Result result{frame.source, {}, input_.waiting};
     for (const auto& [id, need] : input_.needs) result.waiting[id] = Reason::WaitingForSpace;

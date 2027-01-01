@@ -99,8 +99,8 @@ bool translate(Record& row, const Json& saved, const Mission& job, const Json& d
     const Json metadata{
         {"schema", "planning/2"}, {"environment_revision", environment.id.revision},
         {"assignment", std::uint64_t{row.attempt()} + 1}, {"target", target}, {"arrival", nodes.back()},
-        {"window_ms", layout.approach_window.count()}, {"order", step.order(job.id)}, {"update", update},
-        {"step_index", index}, {"step_attempt", 1}, {"confirmed_visit", reached}, {"tolerance_m", layout.tolerance_m},
+        {"window_ms", layout.waiting_allowance.count()}, {"order", step.order(job.id)}, {"update", update},
+        {"step_index", index}, {"step_attempt", 1}, {"confirmed_visit", reached}, {"tolerance_m", saved_tolerance(layout.tolerance_m)},
         {"stations", stations}, {"legacy_nodes", prefix}, {"legacy_edges", links}
     };
     row.set_recovery_json(metadata.dump());
@@ -110,8 +110,8 @@ bool translate(Record& row, const Json& saved, const Mission& job, const Json& d
 } // namespace
 
 std::optional<LegacyLayout> legacy_layout(const traffic_planning_core::EnvironmentId& id, const Json& document,
-                                           snapshots::Milliseconds window, double tolerance_m) {
-    if (window.count() <= 0 || !std::isfinite(tolerance_m) || tolerance_m < 0.) return {};
+                                           snapshots::Milliseconds window, std::optional<double> tolerance_m) {
+    if (window.count() <= 0 || (tolerance_m && (!std::isfinite(*tolerance_m) || *tolerance_m < 0.))) return {};
     LegacyLayout result{id, {}, {}, window, tolerance_m};
     try {
         for (const auto* field : {"waypoints", "stations"}) {

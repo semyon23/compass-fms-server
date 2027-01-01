@@ -29,12 +29,13 @@ bool matches_visit(const traffic::TransportNetwork& graph, const dispatch::Comma
     return edge != graph.edges.end() && edge->second.edge.to == reply.node;
 }
 
-bool stopped(const traffic::TransportNetwork& graph, const dispatch::Command& command,
-             const RobotReply& reply, const snapshots::MotionFacts& facts) {
+bool stopped(const traffic::PlanningEnvironment& environment, const dispatch::Command& command,
+             const RobotReply& reply, const snapshots::LiveState& state) {
+    const auto& facts = state.facts;
     if (!facts.idle || facts.driving || facts.operating || facts.interrupted || facts.route_pending ||
         facts.next_edge || !facts.mission_id.empty() || facts.node_id != reply.node ||
         facts.speed_mps.value_or(0.) != 0. || facts.angular_speed.value_or(0.) != 0.) return false;
-    if (!command.next.at_node(reply.visit, graph.nodes.at(reply.node).point, facts.position)) return false;
+    if (!snapshots::at_reported_node(environment, state, command.next, reply.visit)) return false;
     if (reply.result == RobotReply::Result::Rejected) return facts.order_id != command.next.id.order_id;
     return facts.order_id == command.next.id.order_id && facts.order_update == command.order_update &&
            facts.node_sequence % 2 == 0 && facts.node_sequence / 2 == reply.visit;
@@ -140,7 +141,7 @@ Handling MapPlanningContext::reconcile_progress(Robot& robot, Milliseconds now) 
         robot.move->confirmed_visit > reply.visit) return Handling::AwaitingState;
     if (reply.result == RobotReply::Result::Completed) {
         if (robot.load || !command.binding.cargo_confirmed(seen.state, true) ||
-            !stopped(environment_->network(), command, reply, seen.state.facts) ||
+            !stopped(*environment_, command, reply, seen.state) ||
             !confirm_stop(command.next.id)) return Handling::AwaitingState;
         settled.awaiting_progress = false;
         return Handling::Progress;
@@ -169,7 +170,7 @@ MapResult<Handling> MapPlanningContext::reconcile_command(Robot& robot, Millisec
 
     const bool completed = reply.result == RobotReply::Result::Completed;
     if (completed || (reply.result == RobotReply::Result::Rejected && !command.previous)) {
-        if (!stopped(environment_->network(), command, reply, seen.state.facts) ||
+        if (!stopped(*environment_, command, reply, seen.state) ||
             (completed && (robot.load || !command.binding.cargo_confirmed(seen.state, true))))
             return Handling::AwaitingState;
         return apply_outcome(robot, completed ? Handling::Accepted : Handling::Rejected, now);
@@ -220,6 +221,7 @@ MapResult<Handling> MapPlanningContext::apply_outcome(Robot& robot, Handling out
             // До подтверждения стоянки в новом расчёте все выданные права сохраняются.
             robot.wait.interrupt(observations_.waits());
             robot.retired = ticket.command->next.id;
+            robot.remember_arrival(ticket.command->next, robot.history.latest()->state.facts.node_sequence / 2);
             robot.binding_stopped = true;
             robot.move.reset();
         } else if (move) {

@@ -123,9 +123,12 @@ std::expected<void, PlanningError> assess_stops(const AssessmentInput& input, co
             const bool leaving = reason == StopReason::Junction;
             report.base_needs_review = reason != StopReason::Candidate && !leaving;
             if (const auto& horizon = constraints.horizon) {
-                report.base_review = BaseReview{visit.distance_m, next_state_distance(input, sample, *horizon, path),
-                                                visit.distance_m <= horizon->base_extension_threshold_m,
-                                                constraints.requested};
+                const auto next = next_state_distance(input, sample, *horizon, path);
+                const auto threshold = horizon->base_extension_threshold_m;
+                const bool ahead = visit.distance_m > threshold && visit.distance_m > next &&
+                                   visit.distance_m - next <= threshold;
+                report.base_review = BaseReview{visit.distance_m, next, visit.distance_m <= threshold,
+                                                constraints.requested, ahead};
             }
             report.review_at = leaving ? input.now : review_time(input, sample, visit.distance_m, constraints.horizon);
         }

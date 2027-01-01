@@ -220,7 +220,13 @@ void RecoveryCycle::State::verify(MapPlanningContext& map, Slot& slot) {
         deny(expected.error());
         return;
     }
-    if (*expected && (!read.document || read.document->id != **expected)) {
+    const auto& unissued = read.unissued;
+    if (unissued && (!*expected || **expected != unissued->id || !owner.requeue || map.binding(id) ||
+                     slot.ticket->cause != recovery::Cause::Restart || !read.commands.empty())) {
+        deny(RecoveryFault::ConflictingAssignment);
+        return;
+    }
+    if (*expected && !unissued && (!read.document || read.document->id != **expected)) {
         deny(RecoveryFault::ConflictingAssignment);
         return;
     }
@@ -275,6 +281,13 @@ void RecoveryCycle::State::applied(MapPlanningContext& map, const Pending& slot)
         slot->published = true;
     }
     if (!completion) {
+        if (slot->read && slot->read->unissued && !slot->published) {
+            if (!owner.requeue(*slot->read->unissued)) {
+                owner.report(id, RecoveryFault::ConflictingAssignment);
+                return;
+            }
+            slot->published = true;
+        }
         if (commands.resume(map, slot->ticket)) slots.erase(id);
         else owner.report(id, RecoveryFault::UnconfirmedExecution);
         return;

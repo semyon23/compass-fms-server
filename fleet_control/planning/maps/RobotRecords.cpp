@@ -28,6 +28,20 @@ bool stopped_on_route(const traffic::TransportNetwork& graph, const traffic::Exe
 
 } // namespace
 
+void MapPlanningContext::Robot::remember_arrival(const traffic::ExecutionState& route, std::size_t visit) {
+    // У шага без движения нет нового направления прибытия.
+    if (!visit || visit > route.base_end || visit > route.edges.size()) return;
+    const auto& state = history.latest()->state;
+    arrival = Arrival{route.edges[visit - 1], state.facts.node_id, state.stamp.registration,
+                      route.id.environment.map_version};
+}
+
+void MapPlanningContext::Robot::check_arrival() {
+    const auto& state = history.latest()->state;
+    if (arrival && (state.facts.node_id != arrival->node || state.stamp.registration != arrival->registration ||
+                    state.facts.order_id.empty())) arrival.reset();
+}
+
 bool MapPlanningContext::Robot::state_ahead() const {
     if (!move || pending || (settled ? !settled->accepted() : !binding)) return false;
     const auto& facts = history.latest()->state.facts;
@@ -184,6 +198,7 @@ MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveSta
         return std::unexpected(PlanningFailure{change.error().issue, id});
     }
     if (*change == snapshots::Change::Duplicate || *change == snapshots::Change::OutOfOrder) return *change;
+    robot.check_arrival();
     const bool changed = !robot.verified || robot.awaiting_pick_state || *change == snapshots::Change::Updated;
     robot.awaiting_pick_state = false;
     if (*change == snapshots::Change::Updated) timeline_.changed(id, robot.history.latest()->state.stamp);
@@ -279,6 +294,7 @@ MapResult<> MapPlanningContext::confirm_stop(const traffic::ExecutionId& executi
     ++robot.revision;
     robot.wait.interrupt(observations_.waits());
     robot.retired = execution;
+    robot.remember_arrival(robot.move->issued, facts.node_sequence / 2);
     // Закрытый шаг нельзя запустить снова по тому же назначению после снятия защиты.
     robot.binding_stopped = robot.binding.has_value();
     robot.move.reset();

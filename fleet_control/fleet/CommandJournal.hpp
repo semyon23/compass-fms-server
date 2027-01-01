@@ -3,12 +3,16 @@
 #include "fleet/DispatchCommands.hpp"
 #include "fleet/PlanningObservations.hpp"
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <optional>
 #include <set>
 #include <span>
 #include <vector>
 
 namespace fleet_control::planning::dispatch::journal {
+
+[[nodiscard]] nlohmann::json saved_tolerance(std::optional<double> tolerance);
 
 struct Grant {
     std::string command_id;

@@ -85,8 +85,8 @@ std::optional<movement::Hold> MapPlanningContext::Robot::movement_hold(const Map
     if (facts.interrupted || facts.charging || facts.operating) return Hold::Unavailable;
     const auto& graph = work.environment->network();
     if (!valid_approach(graph, id, *binding)) return Hold::InvalidApproach;
-    const auto horizon = binding->approach_window;
-    if (horizon <= Milliseconds::zero() || now >= Milliseconds::max() - horizon) return Hold::InvalidWindow;
+    if (binding->waiting_allowance <= Milliseconds::zero() || binding->waiting_allowance == Milliseconds::max())
+        return Hold::InvalidWindow;
 
     const auto pair = *binding->destination();
     if (move) {
@@ -102,7 +102,6 @@ std::optional<movement::Hold> MapPlanningContext::Robot::movement_hold(const Map
 }
 
 void MapPlanningContext::prepare_movements(MapCalculation& work, const snapshots::SnapshotContext& settings) const {
-    const auto now = work.inputs.traffic.now;
     auto& requests = work.inputs.traffic.movements;
     std::vector<traffic::MovementRequest> starts;
     for (const auto& [id, robot] : robots_) {
@@ -122,10 +121,10 @@ void MapPlanningContext::prepare_movements(MapCalculation& work, const snapshots
 
         const auto& binding = *robot.binding;
         const auto pair = *binding.destination();
-        traffic::RoutingWindow window{now + binding.approach_window};
+        auto window = traffic::RoutingWindow::for_route(binding.waiting_allowance);
         if (!robot.move) {
             window.idle_surroundings.emplace();
-            window.idle_position_tolerance_m = settings.idle_tolerance_m;
+            window.idle_position_tolerance_m = settings.idle_tolerance_m.value_or(0.);
             window.start_position_tolerance_m = settings.start_position_tolerance_m;
         }
         auto& batch = robot.move ? requests : starts;

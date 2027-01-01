@@ -34,9 +34,9 @@ bool valid_limits(const traffic::RobotPlan& plan) {
 
 std::expected<traffic::ExecutionState, Issue>
 start(const traffic::EnvironmentId& environment, const traffic::RobotPlan& plan,
-      const snapshots::RobotFrame& robot, double tolerance) {
+      const snapshots::RobotFrame& robot, std::optional<double> tolerance) {
     const auto& facts = robot.observation.state.facts;
-    if (!std::isfinite(tolerance) || tolerance < 0. || facts.speed_mps.value_or(0.) != 0. ||
+    if ((tolerance && (!std::isfinite(*tolerance) || *tolerance < 0.)) || facts.speed_mps.value_or(0.) != 0. ||
         facts.angular_speed.value_or(0.) != 0. || plan.execution || robot.move || plan.previous_end ||
         facts.node_id != plan.origin ||
         !facts.idle || facts.driving || facts.route_pending || facts.next_edge || !facts.mission_id.empty())
@@ -98,7 +98,7 @@ continuation(const traffic::PlanningEnvironment& environment, const traffic::Rob
 
 std::expected<Command, Issue>
 prepare(const traffic::PlanningEnvironment& environment, const traffic::RobotPlan& plan,
-        const assignment::Binding& binding, const snapshots::RobotFrame& robot, double execution_tolerance_m,
+        const assignment::Binding& binding, const snapshots::RobotFrame& robot, std::optional<double> stop_margin_m,
         std::optional<double> start_position_tolerance_m) {
     const auto pair = binding.destination();
     const auto& seen = robot.observation.state;
@@ -116,7 +116,7 @@ prepare(const traffic::PlanningEnvironment& environment, const traffic::RobotPla
     if (!valid_limits(plan)) return std::unexpected(Issue::MissingSpeed);
 
     auto path = plan.decision == traffic::Decision::Start
-        ? start(environment.id, plan, robot, execution_tolerance_m)
+        ? start(environment.id, plan, robot, stop_margin_m)
         : continuation(environment, plan, robot);
     if (!path) return std::unexpected(path.error());
     if (plan.decision == traffic::Decision::Start && start_position_tolerance_m) {

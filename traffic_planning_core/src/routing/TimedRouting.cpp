@@ -31,7 +31,7 @@ std::expected<TimedStart, PlanningError> departure(const ExecutionState& executi
     const Pose pose = last ? Pose{node.position, last->heading_rad}
                            : Pose{sample.position.value_or(node.position), *robot.geometry->heading_rad};
     TimedStart start{base.node_id, pose, incoming, end, *base.departure_at, *execution.surroundings,
-                     *area, execution.position_tolerance_m};
+                     *area, execution.stop_margin_m()};
     if (auto blocked = start.context.first_blocked_edge; blocked && *blocked >= end) {
         start.closed_edge = execution.edges.at(*blocked);
     }
@@ -78,7 +78,7 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
     const MovementRequest& candidate, const RobotState& robot, const GeometryProfile* profile,
     const ReservationTable& table, std::span<const reservations::Estimate> estimates, TimedOptions options) {
     const auto deadline = candidate.timing->latest_arrival;
-    if (deadline < request.snapshot.now || deadline == Milliseconds::max()) {
+    if (!candidate.timing->valid_at(request.snapshot.now)) {
         return std::unexpected(PlanningError::InvalidTimeWindow);
     }
     for (const auto& [id, records] : table.robots) {
@@ -101,7 +101,8 @@ std::expected<RouteEstimate, PlanningError> evaluate_timed(const PlanningRequest
     const reservations::Calendar calendar(table, robot.robot_id, request.snapshot.now, options.limits, options.exits);
     SearchBudget budget(request.max_route_expansions, options.expired);
     return sipp({*space, resources, calendar, *start, candidate.goal_id, deadline,
-                 {robot.robot_id, request.snapshot.required_exits, request.snapshot.minimum_robot_gap_m}, options}, budget);
+                 {robot.robot_id, request.snapshot.required_exits, request.snapshot.minimum_robot_gap_m},
+                 options, candidate.timing->waiting_allowance}, budget);
 }
 
 std::expected<const Distances*, PlanningError>

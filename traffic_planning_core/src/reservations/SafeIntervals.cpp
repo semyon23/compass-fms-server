@@ -64,6 +64,22 @@ std::optional<Milliseconds> Calendar::departure(const std::string& id, const Rob
     return exit->time;
 }
 
+Milliseconds Calendar::last_change() const {
+    auto last = now_;
+    for (const auto& [id, robot] : table_.robots) {
+        if (id == robot_) continue;
+        for (const auto& plan : robot.planned) {
+            if (plan.interval) last = std::max(last, plan.interval->end.value_or(plan.interval->begin));
+        }
+    }
+    for (const auto& limit : limits_) {
+        if (limit.leader.interval && limit.leader.interval->end)
+            last = std::max(last, *limit.leader.interval->end);
+    }
+    for (const auto& exit : exits_) last = std::max(last, exit.time);
+    return last;
+}
+
 Availability Calendar::availability(const ReservationSpace& space) const {
     Availability result;
     std::vector<TimeWindow> blocked;

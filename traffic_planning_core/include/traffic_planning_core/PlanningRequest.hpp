@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace traffic_planning_core {
@@ -18,6 +19,21 @@ struct RoutingWindow {
     std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
     double idle_position_tolerance_m{}; // Допуск будущего исполнения при старте со стоянки.
     std::optional<double> start_position_tolerance_m{}; // Только первый узел нового заказа.
+    std::optional<Milliseconds> waiting_allowance{}; // Суммарное ожидание на всём новом пути.
+
+    // Горизонт каждого варианта равен времени движения по его рёбрам плюс запас ожидания.
+    // Оставляем один такт для полуоткрытого интервала резервирования в конце шкалы.
+    static RoutingWindow for_route(Milliseconds allowance, std::optional<StopContext> idle = {},
+                                   double tolerance_m = 0., std::optional<double> start_tolerance_m = {}) {
+        return {Milliseconds::max() - Milliseconds{1}, std::move(idle), tolerance_m, start_tolerance_m, allowance};
+    }
+
+    bool valid_at(Milliseconds now) const {
+        return now <= latest_arrival && latest_arrival < Milliseconds::max() &&
+               (!waiting_allowance || (*waiting_allowance >= Milliseconds::zero() &&
+                                       *waiting_allowance < Milliseconds::max()));
+    }
+
     bool operator==(const RoutingWindow&) const = default;
 };
 

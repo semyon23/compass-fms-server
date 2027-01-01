@@ -24,6 +24,26 @@ TEST_CASE("A work request runs both estimate stages and leaves the map untouched
     fails_with(map.begin(fixture::context), MapFailure::Running);
 }
 
+TEST_CASE("A long approach can be assigned without releasing the entire route") {
+    PlanningRegistry registry{release_to_b};
+    traffic::NetworkDefinition graph{
+        .nodes = {{"A", {0, 0}}, {"B", {32, 0}}, {"C", {62.58, 0}}},
+        .edges = {{"ab", "A", "B", {}, 1.}, {"bc", "B", "C", {}, 1.}}
+    };
+    registry.add(prepare(original, graph)).value();
+    auto& map = *registry.find("floor");
+    park(map);
+    map.set_queue({{request("M", "C")}, {}});
+    bind_selected(map);
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    map.finish(work->assess({256}), 2s).value();
+    const auto offers = map.command_offers();
+    REQUIRE(offers);
+    const auto& route = offers->commands.at("R6")->next;
+    CHECK(route.edges == std::vector<std::string>{"ab", "bc"});
+    CHECK(route.base_end == 1);
+}
+
 TEST_CASE("Group selection rules out unreachable pairs before SIPP") {
     PlanningRegistry registry;
     auto& map = parallel(registry);
@@ -85,20 +105,24 @@ TEST_CASE("A busy addressed robot cannot be replaced even when another robot is 
     CHECK(map.needs_assignment());
 }
 
-TEST_CASE("An explicit approach window differs from the assignment time budget") {
+TEST_CASE("The waiting allowance limits neither driving nor assignment computation") {
     PlanningRegistry registry;
     auto& map = queued(registry);
-    SECTION("too far") {
+    SECTION("driving takes longer than the waiting allowance") {
         const auto result = choose(map, {3999ms});
-        REQUIRE(result.selection().has_value());
-        CHECK(result.selection()->waiting.at(0).reason == mission::WaitReason::NoPathInWindow);
-        CHECK(result.metrics().timed_searches == 0);
+        REQUIRE(proposed(result).size() == 1);
+        CHECK(result.selection()->assignments.front().approach.time == 4s);
+        CHECK(result.metrics().timed_searches == 1);
     }
-    SECTION("arrival on boundary") {
-        const auto result = choose(map, {4s});
-        CHECK(proposed(result).size() == 1);
+    SECTION("freshness depends on State even with a small allowance") {
+        const auto result = choose(map, {1ms});
+        REQUIRE(proposed(result).size() == 1);
+        auto now = fixture::arrival;
+        now.elapsed += 2ms;
+        now.wall += 2ms;
+        CHECK(map.apply_assignments(result, now, proposed(result)).has_value());
     }
-    SECTION("missing window") {
+    SECTION("missing allowance") {
         fails_with(map.begin_assignment(fixture::context, {}), MapFailure::InvalidAssignmentPolicy);
         CHECK_FALSE(map.running());
     }
@@ -209,8 +233,8 @@ TEST_CASE("Selective refinement matches checking every feasible pair for the sam
     std::vector<mission::PairEstimate> costs;
     for (const auto& pair : candidates.candidates) {
         const auto& input = calculation->inputs.traffic;
-        const traffic::RoutingWindow window{input.now + policy.approach_window, traffic::StopContext{},
-                                            fixture::context.idle_tolerance_m};
+        const auto window = traffic::RoutingWindow::for_route(policy.waiting_allowance, traffic::StopContext{},
+                                                              fixture::context.idle_tolerance_m.value_or(0.));
         const auto route = traffic::TrafficPlanner{}.evaluate_route(
             {*calculation->environment, input, *calculation->prior},
             {pair.mission_id, pair.robot_id, pair.target_id, window}).value();

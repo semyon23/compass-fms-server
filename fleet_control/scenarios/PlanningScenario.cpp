@@ -74,7 +74,7 @@ PlanningScenario::PlanningScenario()
 
 runtime::AutomaticPlanning PlanningScenario::automatic() {
     const auto control = settings();
-    auto options = runtime::movement_cycle(control, fixture::session.dispatch_instance, fixture::context.idle_tolerance_m,
+    auto options = runtime::movement_cycle(control, fixture::session.dispatch_instance,
         [this](MapResult<> result) {
             if (!result) failure_ = result.error();
             ++completed_;

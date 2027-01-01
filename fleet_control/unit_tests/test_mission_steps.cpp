@@ -211,10 +211,21 @@ struct Journey {
     }
 };
 
+TEST_CASE("Visit zero of the next Order starts with the confirmed approach of the previous step") {
+    Journey trip;
+    trip.start();
+    trip.advance(1);
+    REQUIRE(trip.sync());
+    const auto work = trip.map.begin(fixture::context).value();
+    CHECK(work->inputs.traffic.robots.front().incoming_edge_id == "ab");
+}
+
 TEST_CASE("Each new Order keeps its start radius through extension and journal replay") {
     Journey trip;
     auto settings = fixture::context;
     settings.start_position_tolerance_m = .30;
+    SECTION("new orders follow the map and the robot body") { settings.idle_tolerance_m.reset(); }
+    SECTION("old orders preserve the recorded radius") { settings.idle_tolerance_m = .10; }
     trip.start(false, settings);
     for (const auto& step : trip.accepted.mission().nodes()) {
         const auto& route = step.move();
@@ -227,7 +238,7 @@ TEST_CASE("Each new Order keeps its start radius through extension and journal r
     const auto history = dispatch::journal::replay(trip.map.environment(), trip.request_data, trip.rows);
     REQUIRE(history);
     CHECK(history->latest.issued.route.start_position_tolerance_m == .30);
-    CHECK(history->latest.issued.route.position_tolerance_m == .10);
+    CHECK(history->latest.issued.route.position_tolerance_m == settings.idle_tolerance_m);
 }
 
 TEST_CASE("One Add and two independent revisions carry a mission from s0 through s2") {
@@ -382,6 +393,7 @@ TEST_CASE("A restart between steps uses the active grant even before the first E
     REQUIRE(checked);
     REQUIRE(checked->status);
     CHECK(checked->status->current_node_id() == cp.grant_step());
+    CHECK(checked->evidence.state.robot.motion.incoming_edge_id == (index == 1 ? "ab" : "bc"));
     restored.stage_recovery(ticket, std::move(checked->evidence), fixture::arrival, 500ms).value();
     CHECK_FALSE(calculate_steps(restored));
     REQUIRE(restored.binding("R6"));
@@ -445,6 +457,31 @@ TEST_CASE("A pick after an earlier parking review never changes the area of an o
     REQUIRE(trip.map.command_offers());
 }
 
+TEST_CASE("Forecast keeps the approach through a step without motion and turns only at the dead end") {
+    auto graph = roads();
+    SECTION("short round trip") {}
+    SECTION("the next step alone takes over a minute") { graph.nodes.at(2).position.x = 80.; }
+    graph.edges.push_back({"ba", "B", "A", {}, 1.});
+    graph.edges.push_back({"cb", "C", "B", {}, 1.});
+    assignment::Binding binding{};
+    binding.source = {original, 1};
+    binding.waiting_allowance = 60s;
+    binding.assignment.candidate = {"M", "R6", "B", "B"};
+    binding.mission = request("M", "B");
+    binding.mission.requirements.steps.push_back({"B", {{"B", {}}}, {}, {}});
+    binding.mission.requirements.steps.push_back({"A", {{"A", {}}}, {}, {}});
+    traffic::ExecutionState first{};
+    first.id = {original, "R6", "M-s0", "s0", 0};
+    first.origin = "A";
+    first.edges = {"ab"};
+    first.position_tolerance_m = .1;
+    const auto legs = assignment::forecast_steps(prepare(original, graph), binding, first,
+                                                 fixture::profile(), rt::unloaded(), {256});
+    REQUIRE(legs);
+    CHECK(legs->at(1).edges.empty());
+    CHECK(legs->at(2).edges == std::vector<std::string>{"bc", "cb", "ba"});
+}
+
 TEST_CASE("A to S to B must use the same physical station approach across both legs") {
     traffic::NetworkDefinition graph{
         .nodes = {{"P", {-4, 0}}, {"A", {0, 0}}, {"X", {4, 0}}, {"Y", {8, 0}}, {"B", {12, 0}}},
@@ -458,7 +495,7 @@ TEST_CASE("A to S to B must use the same physical station approach across both l
     start.next.position_tolerance_m = 0.1;
     auto& binding = start.binding;
     binding.source = {original, 1};
-    binding.approach_window = 60s;
+    binding.waiting_allowance = 60s;
     binding.assignment.candidate = {"M", "R6", "A", "A"};
     binding.mission = request("M", "A");
     binding.mission.requirements.steps.push_back({"S", {{"X", {}}, {"Y", {}}}, {}, {}});

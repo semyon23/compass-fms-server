@@ -101,12 +101,17 @@ TEST_CASE("The configured base target limits the initial proposal without issuin
 
 TEST_CASE("Control lets the core evaluate each independent extension trigger") {
     PlanningRegistry registry{horizon};
-    auto graph = road();
+    auto graph = road(2., 7., 9.);
     std::size_t end = 2;
     bool request = false;
     bool threshold = false;
+    bool ahead = false;
     bool last = false;
     SECTION("sufficient distance and another node before the boundary") {}
+    SECTION("the next confirmed node would already be inside the threshold") {
+        graph = road();
+        ahead = true;
+    }
     SECTION("threshold reached exactly with one more intermediate node") {
         graph = road(2., 4., 8.);
         threshold = true;
@@ -124,9 +129,10 @@ TEST_CASE("Control lets the core evaluate each independent extension trigger") {
     REQUIRE(signal);
     CHECK(signal->requested == request);
     CHECK(signal->threshold_reached == threshold);
+    CHECK(signal->threshold_ahead == ahead);
     CHECK(signal->last_chance() == last);
     const auto& plan = plan_for(*report, "R6");
-    const bool due = threshold || request || last;
+    const bool due = threshold || ahead || request || last;
     CHECK(plan.decision == (due ? traffic::Decision::Extend : traffic::Decision::Keep));
     CHECK(plan.previous_end == end);
     CHECK(plan.base_end == (due ? end + 1 : end));
@@ -161,8 +167,8 @@ TEST_CASE("An identical confirmed route and refreshed State do not wake the owne
 
 TEST_CASE("An extension request on one road leaves the assignment on a separate road alone") {
     PlanningRegistry registry{horizon};
-    auto graph = road();
-    graph.nodes.insert(graph.nodes.end(), {{"W", {0, 8}}, {"X", {3, 8}}, {"Y", {6, 8}}, {"Z", {9, 8}}});
+    auto graph = road(2., 7., 9.);
+    graph.nodes.insert(graph.nodes.end(), {{"W", {0, 8}}, {"X", {2, 8}}, {"Y", {7, 8}}, {"Z", {9, 8}}});
     graph.edges.insert(graph.edges.end(), {{"wx", "W", "X", {}, 1.}, {"xy", "X", "Y", {}, 1.},
                                            {"yz", "Y", "Z", {}, 1.}});
     registry.add(prepare(original, std::move(graph))).value();

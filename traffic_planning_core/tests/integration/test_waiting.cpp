@@ -34,7 +34,7 @@ TEST_CASE("Circular projections span the seam in both travel directions", "[dead
             CHECK(plan.flow.limits.at("R1").through == 1);
             CHECK(plan.flow.limits.at("R2").through == 1);
         };
-        check_seam(11.3 - 2 * fleet.execution().position_tolerance_m);
+        check_seam(11.3 - 2 * fleet.execution().stop_margin_m());
         fleet.report_origin_positions();
         check_seam(11.3);
     }

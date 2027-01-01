@@ -10,6 +10,49 @@ namespace {
 
 using namespace std::chrono_literals;
 
+TEST_CASE("Only the physical body can cover a route without a declared corridor", "[motion][progress]") {
+    MotionFixture fleet;
+    fleet.execution().position_tolerance_m.reset();
+    fleet.robot().geometry = loaded_robot();
+    fleet.snapshot.minimum_robot_gap_m = .3;
+    fleet.on_edge(0, {2, .24});
+    const auto progress = fleet.assess();
+    REQUIRE(progress.accepted);
+    CHECK(progress.edge_progress_m == 2.);
+    CHECK(progress.accepted->position == Point{2, .24});
+    fleet.on_edge(0, {2, .31});
+    CHECK(fleet.assess().issue == MotionIssue::UncertainPosition);
+}
+
+TEST_CASE("An explicit asymmetric corridor limits progress on the confirmed edge", "[motion][progress]") {
+    auto map = timed_path();
+    map.edges[0].corridor = EdgeCorridor{.25, .04, CorridorReference::Center};
+    MotionFixture fleet(map);
+    fleet.execution().position_tolerance_m.reset();
+    fleet.on_edge(0, {2, .2});
+    CHECK(fleet.assess().accepted.has_value());
+    fleet.on_edge(0, {2, -.2});
+    CHECK(fleet.assess().issue == MotionIssue::UncertainPosition);
+    fleet.on_edge(0, {2, .26});
+    CHECK(fleet.assess().issue == MotionIssue::UncertainPosition);
+}
+
+TEST_CASE("Rechecking a prior turn uses the heading from its own State", "[motion][progress]") {
+    MotionFixture fleet(timed_path(), 2);
+    fleet.execution().position_tolerance_m.reset();
+    fleet.robot().node_id = fleet.sample().node_id = "B";
+    fleet.sample().visit = 1;
+    fleet.sample().position = Point{4.65, 0.};
+    fleet.sample().status = MotionStatus::Moving;
+    REQUIRE(fleet.assess().accepted);
+    fleet.accept();
+    ++fleet.sample().sequence;
+    fleet.robot().geometry->heading_rad = quarter_turn_rad;
+    CHECK(fleet.assess().issue == MotionIssue::UncertainPosition);
+    fleet.sample().position = Point{5., 0.};
+    CHECK(fleet.assess().accepted.has_value());
+}
+
 TEST_CASE("A fresh pose revises a 15 second route to 13 seconds remaining", "[motion][time]") {
     MotionFixture fleet;
     fleet.snapshot.now = 0ms;

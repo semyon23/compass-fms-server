@@ -8,6 +8,34 @@ namespace {
 
 using namespace std::chrono_literals;
 
+TEST_CASE("The waiting allowance covers every delay on one trip including transit", "[sipp][wait]") {
+    auto map = timed_path();
+    map.nodes[1] = transit("B", {5, 0});
+    SippFixture fleet(map);
+    fleet.block_lane("bc", {0ms, 9s});
+    fleet.block_lane("cd", {0ms, 18s});
+    const auto route = fleet.search_with_wait(7s).value();
+    CHECK(route.travel_time == 15s);
+    CHECK(route.schedule->waiting == 7s);
+    CHECK(route.schedule->visits.front().departure == 4s);
+    CHECK(route.schedule->visits.back().arrival == 22s);
+    CHECK(fleet.search_with_wait(6999ms) == std::unexpected(PlanningError::NoRouteWithinWindow));
+}
+
+TEST_CASE("A longer approach to a common lane can still reach a later opening", "[sipp][choice]") {
+    auto map = detour();
+    map.nodes.push_back({"E", {9, 0}});
+    map.nodes.push_back({"F", {12, 0}});
+    map.edges.push_back({"de", "D", "E"});
+    map.edges.push_back({"ef", "E", "F"});
+    SippFixture fleet(map);
+    fleet.block_lane("ef", {0ms, 14s});
+    const auto route = fleet.search_with_wait(1s, "F").value();
+    CHECK(route.edges == std::vector<std::string>{"ac", "cd", "de", "ef"});
+    CHECK(route.schedule->waiting == 1s);
+    CHECK(route.schedule->visits.back().arrival == 17s);
+}
+
 TEST_CASE("A short obstruction favours waiting and a long one favours the detour", "[sipp][choice]") {
     SippFixture fleet(detour());
     fleet.block_lane("bd", {0ms, 5s});

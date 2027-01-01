@@ -32,8 +32,10 @@ bool stationary(const snapshots::MotionFacts& facts) {
            facts.mission_id.empty() && facts.speed_mps.value_or(0.) == 0. && facts.angular_speed.value_or(0.) == 0.;
 }
 
-bool terminal_stop(const traffic::TransportNetwork& graph, const snapshots::MotionFacts& facts,
+bool terminal_stop(const traffic::PlanningEnvironment& environment, const snapshots::LiveState& state,
                    const recovery::Execution& proof) {
+    const auto& graph = environment.network();
+    const auto& facts = state.facts;
     const auto& move = proof.move;
     const auto& route = move.issued;
     if (!stationary(facts) || facts.order_id != route.id.order_id || facts.order_update != move.order_update ||
@@ -46,9 +48,7 @@ bool terminal_stop(const traffic::TransportNetwork& graph, const snapshots::Moti
         const auto edge = graph.edges.find(route.edges[move.confirmed_visit - 1]);
         if (edge == graph.edges.end() || edge->second.edge.to != facts.node_id) return false;
     }
-    const auto node = graph.nodes.find(facts.node_id);
-    if (node == graph.nodes.end()) return false;
-    return route.at_node(move.confirmed_visit, node->second.point, facts.position);
+    return snapshots::at_reported_node(environment, state, route, move.confirmed_visit);
 }
 
 bool matches_execution(const recovery::Request& request, const recovery::Execution& proof) {
@@ -64,7 +64,7 @@ bool matches_execution(const recovery::Request& request, const recovery::Executi
         move.mission_id != pair.mission_id || !move.attempt || !proof.checkpoint_version ||
         proof.command_id.empty() || !proof.command_ids.contains(proof.command_id) ||
         move.confirmed_visit > path.base_end || path.base_end > path.edges.size() ||
-        !std::isfinite(path.position_tolerance_m) || path.position_tolerance_m < 0. || path.command_pending ||
+        !std::isfinite(path.stop_margin_m()) || path.stop_margin_m() < 0. || path.command_pending ||
         path.rejected_extension_id || path.pending_extension.has_value() != (proof.status == Status::PendingUpdate))
         return false;
     if (const auto& pending = path.pending_extension)
@@ -127,6 +127,7 @@ MapPlanningContext::restore_robot(const recovery::Request& request, recovery::Ev
     if (evidence.state.facts.map_id != environment_->id.map_id)
         return std::unexpected(PlanningFailure{MapFailure::WrongMap, id});
     snapshots::ObservationHistory history{id, evidence.state.stamp.session, before ? before->sequence : 0};
+    const auto incoming = std::exchange(evidence.state.robot.motion.incoming_edge_id, std::nullopt);
     const auto change = history.accept(std::move(evidence.state), now, timeout);
     if (!change) return std::unexpected(PlanningFailure{change.error().issue, id});
     const auto& sample = *history.latest();
@@ -140,6 +141,10 @@ MapPlanningContext::restore_robot(const recovery::Request& request, recovery::Ev
     auto& robot = result.robot;
     if (prior != robots_.end()) robot.history = std::move(history);
     const auto& seen = *robot.history.latest();
+    robot.check_arrival();
+    if (incoming)
+        robot.arrival = Arrival{*incoming, seen.state.facts.node_id, seen.state.stamp.registration,
+                                environment_->id.map_version};
     robot.verified = true;
     robot.awaiting_pick_state = false;
     robot.expired = false;
@@ -190,17 +195,20 @@ MapPlanningContext::restore_robot(const recovery::Request& request, recovery::Ev
         if (!robot.binding || robot.retired || !proof->binding.follows(*robot.binding, *robot.move, move))
             return invalid;
         robot.retired = robot.move->issued.id;
+        if (robot.binding->step.index != proof->binding.step.index)
+            robot.remember_arrival(robot.move->issued, robot.move->issued.base_end);
     }
     if (!proof->binding.cargo_confirmed(seen.state, proof->status == Status::Completed))
         return std::unexpected(PlanningFailure{MapFailure::UnconfirmedLoad, id});
     if (robot.move && robot.move->issued.pending_extension &&
         !proof->command_ids.contains(robot.move->issued.pending_extension->command_id)) return invalid;
     if (proof->terminal()) {
-        if (!terminal_stop(environment_->network(), seen.state.facts, *proof))
+        if (!terminal_stop(*environment_, seen.state, *proof))
             return std::unexpected(PlanningFailure{MapFailure::UnconfirmedStop, id});
         robot.completion = recovery::Completion{proof->status, move.mission_id, proof->add_attempt,
                                                  proof->checkpoint_version, std::move(proof->command_ids)};
         if (!robot.retired) robot.retired = move.issued.id;
+        robot.remember_arrival(move.issued, move.confirmed_visit);
         robot.move.reset();
     } else {
         if (!snapshots::confirms_boundary(*environment_, seen.state, move)) return invalid;

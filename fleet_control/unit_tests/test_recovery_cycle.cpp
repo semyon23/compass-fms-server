@@ -35,6 +35,7 @@ struct RecoveryHarness {
     std::vector<std::string> confirmed;
     std::vector<RecoveryFault> failures;
     std::optional<std::string> assigned{"M"};
+    std::vector<std::string> requeued;
     dispatch::CommandChannel channel{{}, {}};
     dispatch::RecoveryCycle cycle{
         {
@@ -49,7 +50,8 @@ struct RecoveryHarness {
                 confirmed.push_back(command);
                 return true;
             },
-            [this](const auto&, RecoveryFault error) { failures.push_back(error); }
+            [this](const auto&, RecoveryFault error) { failures.push_back(error); },
+            [this](const Mission& current) { requeued.push_back(current.id); return true; }
         },
         {
             [this](dispatch::RecoveryQuery, Reply<SnapshotResult> reply) { reads.push_back(std::move(reply)); },
@@ -278,6 +280,43 @@ TEST_CASE("An unconfirmed extension is protected and can be verified by a later 
     CHECK(s.map.state().reservations.robots.at("R6").route->base_end == 2);
 }
 
+TEST_CASE("A scoped live receipt can confirm a saved extension before the next checkpoint") {
+    RecoveryHarness s;
+    s.trip.extend();
+    s.trip.saved_update();
+    *s.trip.live.mutable_mission() = s.trip.cp.executed_mission();
+    *s.trip.live.mutable_status() = s.trip.cp.status();
+    auto& progress = *s.trip.live.mutable_status()->mutable_steps(0)->mutable_move();
+    progress.set_confirmed_revision(1);
+    progress.set_waiting_for_release(false);
+    s.trip.state.facts.order_update = 1;
+    s.trip.state.facts.extension_requested = false;
+    s.trip.state.facts.next_edge = snapshots::ReleasedEdge{"bc", 3};
+    bool valid = false;
+    SECTION("same granted extension") { valid = true; }
+    SECTION("different attempt") { s.trip.live.set_add_attempt(5); }
+    SECTION("route changed") { s.trip.live.mutable_mission()->mutable_nodes(0)->mutable_move()->clear_edges(); }
+    SECTION("not confirmed by robot") { progress.set_confirmed_revision(0); }
+    SECTION("unpublished") { s.trip.live.set_unpublished_revision(1); }
+    s.begin();
+    s.state();
+    auto snapshot = s.snapshot();
+    REQUIRE(snapshot.robots.at("R6").live);
+    s.reads.front()(std::move(snapshot));
+    if (valid) {
+        s.apply();
+        const auto& route = s.map.state().reservations.robots.at("R6").route;
+        REQUIRE(route);
+        CHECK(route->base_end == 2);
+        CHECK_FALSE(route->pending);
+        CHECK(s.confirmed == std::vector<std::string>{"extend"});
+    } else {
+        CHECK_FALSE(s.failures.empty());
+        CHECK(s.published.empty());
+    }
+    CHECK(s.cycle.pending("R6") != valid);
+}
+
 TEST_CASE("A terminal checkpoint is closed only after the control document is durable") {
     RecoveryHarness s;
     s.trip.extend();
@@ -373,6 +412,72 @@ TEST_CASE("A failed refresh cannot leave an older read available for a late Stat
     s.reads.back()(s.snapshot());
     s.apply();
     CHECK_FALSE(s.cycle.pending("R6"));
+}
+
+TEST_CASE("A closed order restores only the verified direction of arrival") {
+    RecoveryHarness s;
+    s.assigned.reset();
+    s.trip.terminal(true);
+    s.trip.state.stamp.registration = "serial";
+    s.begin();
+    auto snapshot = s.snapshot();
+    auto& read = snapshot.robots.at("R6");
+    read = {};
+    read.previous = dispatch::PreviousVisit{{"floor", "C", 100, {}, "M", "serial", "map", 7}, s.trip.cp};
+    bool known = false;
+    SECTION("same final grant") { known = true; }
+    SECTION("other registration") { read.previous->visit.registration = "other"; }
+    SECTION("other map version") { ++read.previous->visit.map_version; }
+    SECTION("different order") { s.trip.state.facts.order_id = "other"; }
+    SECTION("different update") { ++s.trip.state.facts.order_update; }
+    SECTION("different visit") { s.trip.state.facts.node_sequence = 0; }
+    SECTION("wrong approach") {
+        read.previous->final.mutable_executed_mission()->mutable_nodes(0)->mutable_move()->mutable_edges(1)->set_edge_id("ab");
+    }
+    s.state();
+    s.reads.front()(std::move(snapshot));
+    s.apply();
+    REQUIRE_FALSE(s.cycle.pending("R6"));
+    CHECK_FALSE(s.map.binding("R6"));
+    const auto work = s.map.begin(s.trip.settings).value();
+    CHECK(work->inputs.traffic.executions.empty());
+    const auto& incoming = work->inputs.traffic.robots.at(0).incoming_edge_id;
+    if (known) CHECK(incoming == "bc");
+    else CHECK_FALSE(incoming);
+}
+
+TEST_CASE("Only a verified cold restart can requeue an assignment before the first send") {
+    RecoveryHarness s;
+    s.trip.terminal(true);
+    s.trip.state.stamp.registration = "serial";
+    s.begin();
+    auto snapshot = s.snapshot();
+    auto& read = snapshot.robots.at("R6");
+    read = {};
+    s.job.trace.registration = "serial";
+    s.job.trace.map_version = 7;
+    read.unissued = s.job;
+    bool safe = false;
+    SECTION("no command and no execution") { safe = true; }
+    SECTION("missing proof") { read.unissued.reset(); }
+    SECTION("a command exists") { read.commands = s.trip.rows; }
+    SECTION("mission has started") { read.unissued->started_at_ms = 42; }
+    SECTION("previous send uncertain") { read.unissued->trace.command = {{"outcome", "ORDER_UNKNOWN"}}; }
+    SECTION("different robot") { read.unissued->robot_id = "R7"; }
+    SECTION("changed registration") { read.unissued->trace.registration = "other"; }
+    SECTION("robot is moving") { s.trip.state.facts.driving = true; }
+    s.state();
+    s.reads.front()(std::move(snapshot));
+    CHECK(s.requeued.empty());
+    if (safe) {
+        s.apply();
+        s.cycle.reviewed(s.map);
+        CHECK(s.requeued == std::vector<std::string>{"M"});
+    } else {
+        CHECK_FALSE(s.failures.empty());
+        CHECK(s.requeued.empty());
+    }
+    CHECK(s.cycle.pending("R6") != safe);
 }
 
 TEST_CASE("A parked robot needs an empty journal, an idle State and no Dispatch owner") {

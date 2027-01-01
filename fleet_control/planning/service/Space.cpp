@@ -113,7 +113,7 @@ std::optional<Space> reserved_space(const Frame& frame, const std::string& id, c
     auto area = traffic::sweep(*shape, {{position, 0.}, position, 2. * std::numbers::pi});
     if (!area) return {};
     const auto gap = std::max(frame.settings.minimum_robot_gap_m, node.minimum_gap_m);
-    Space place{{0, std::move(*area).with_position_error(frame.settings.idle_tolerance_m),
+    Space place{{0, std::move(*area).with_position_error(frame.settings.idle_tolerance_m.value_or(0.)),
                  {traffic::StationUse{station}}, gap}, {}};
     // В свободном State может быть известен только узел, без идентификатора станции.
     for (const auto& approach : graph.destinations(station))

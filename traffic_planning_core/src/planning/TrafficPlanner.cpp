@@ -94,7 +94,8 @@ std::expected<reservations::Estimate, PlanningError> estimate(const PlanningRequ
     if (execution.id.environment != request.environment.id) return std::unexpected(PlanningError::EnvironmentMismatch);
     const auto robot = resolve_robot(request, execution.id.robot_id);
     if (!robot) return std::unexpected(robot.error());
-    const motion::AssessmentInput input{request.environment.network(), execution, robot->robot, request.snapshot.now};
+    const motion::AssessmentInput input{request.environment.network(), execution, robot->robot, request.snapshot.now,
+                                        robot->profile};
     if (auto valid = motion::validate_execution(input); !valid) return std::unexpected(valid.error());
     auto progress = motion::locate(input, request.state);
     if (progress) {
@@ -132,7 +133,8 @@ std::expected<void, PlanningError> assess_execution(const PlanningRequest& reque
     }
     const auto robot = resolve_robot(request, id);
     if (!robot) return std::unexpected(robot.error());
-    const motion::AssessmentInput input{request.environment.network(), execution, robot->robot, request.snapshot.now};
+    const motion::AssessmentInput input{request.environment.network(), execution, robot->robot, request.snapshot.now,
+                                        robot->profile};
     auto checked = motion::assess_stops(input, constraints, estimate.path, estimate.report);
     if (!checked) return std::unexpected(checked.error());
     reservations::update_intervals(records, estimate.report, request.snapshot.now);
@@ -484,7 +486,7 @@ TrafficPlanner::prepare_routes(std::shared_ptr<const PlanningEnvironment> enviro
     if (!environment || !snapshot || !state) return std::unexpected(PlanningError::InsufficientData);
     const PlanningRequest original{*environment, *snapshot, *state};
     if (auto valid = check_request(original); !valid) return std::unexpected(valid.error());
-    if (window.latest_arrival < snapshot->now || window.latest_arrival == Milliseconds::max())
+    if (!window.valid_at(snapshot->now))
         return std::unexpected(PlanningError::InvalidTimeWindow);
     if (!window.idle_surroundings) return std::unexpected(PlanningError::InsufficientData);
     if (expired && expired()) return std::unexpected(PlanningError::SearchLimitReached);
@@ -559,7 +561,7 @@ TrafficPlanner::evaluate_route(const PlanningRequest& original, const MovementRe
     const auto path = std::ranges::find_if(paths, [&](const auto& item) {
         return item.id.robot_id == candidate.robot_id;
     });
-    const auto tolerance = path == paths.end() ? 0. : path->position_tolerance_m;
+    const auto tolerance = path == paths.end() ? 0. : path->stop_margin_m();
     return routing::evaluate(graph, input->robot, candidate.goal_id, request.max_route_expansions,
                              input->profile, tolerance, candidate.arrival_node_id);
 }

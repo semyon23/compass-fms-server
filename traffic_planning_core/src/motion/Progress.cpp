@@ -7,10 +7,33 @@
 
 namespace traffic_planning_core {
 
-bool ExecutionState::at_node(std::size_t visit, const Node& node, Point position) const {
+namespace {
+
+// Без явного коридора точка пути должна оставаться под физическим корпусом.
+// Груз и защитные поля не расширяют область допустимых наблюдений.
+bool covers(const GeometryProfile* profile, std::optional<double> heading, Point position, Point target) {
+    if (position == target) return true;
+    if (!profile || !heading || !std::isfinite(*heading)) return false;
+    const auto dx = target.x - position.x;
+    const auto dy = target.y - position.y;
+    const auto c = std::cos(*heading);
+    const auto s = std::sin(*heading);
+    const Point local{dx * c + dy * s, dy * c - dx * s};
+    return std::ranges::any_of(profile->body, [&](const Polygon& body) {
+        return !body.empty() && geometry::touches_polygon(local, local, body);
+    });
+}
+
+} // namespace
+
+bool ExecutionState::at_node(std::size_t visit, const Node& node, Point position,
+                             const GeometryProfile* profile, std::optional<double> heading) const {
     if (visit == 0 && start_position_tolerance_m)
         return node.start_tolerance(*start_position_tolerance_m).contains(node.position, position);
-    return std::hypot(position.x - node.position.x, position.y - node.position.y) <= position_tolerance_m;
+    if (position_tolerance_m)
+        return std::hypot(position.x - node.position.x, position.y - node.position.y) <= *position_tolerance_m;
+    if (node.position_tolerance) return node.position_tolerance->contains(node.position, position);
+    return covers(profile, heading, position, node.position);
 }
 
 } // namespace traffic_planning_core
@@ -23,7 +46,7 @@ bool nonnegative(double value) {
 }
 
 bool valid_limits(const ExecutionState& execution) {
-    if (execution.max_observation_age.count() < 0 || !nonnegative(execution.position_tolerance_m)) return false;
+    if (execution.max_observation_age.count() < 0 || !nonnegative(execution.stop_margin_m())) return false;
     if (execution.start_position_tolerance_m && !nonnegative(*execution.start_position_tolerance_m)) return false;
     const auto& issued = execution.issued_speed_limits_mps;
     if (!issued.empty() && issued.size() != execution.base_end) return false;
@@ -58,9 +81,19 @@ bool valid_operations(const ExecutionState& execution, Milliseconds now) {
     return true;
 }
 
+bool within_route(const AssessmentInput& input, const Edge& edge, const MotionObservation& sample,
+                  Point projected, long double lateral) {
+    if (const auto fixed = input.execution.position_tolerance_m) return std::abs(lateral) <= *fixed;
+    // Полный контур с грузом и поворотом дополнительно проверяется в Trajectory::follow.
+    if (edge.corridor) return lateral >= -edge.corridor->right && lateral <= edge.corridor->left;
+    return covers(input.profile, sample.heading_rad, *sample.position, projected);
+}
+
 // Поиск идёт только по звеньям подтверждённого ребра. Две различные позиции
 // на самопересечении не дают права выбрать более позднее прохождение.
-std::optional<double> project(const TransportNetwork& graph, const Edge& edge, Point point, double tolerance) {
+std::optional<double> project(const AssessmentInput& input, const Edge& edge, const MotionObservation& sample) {
+    const auto point = *sample.position;
+    const auto& graph = input.graph;
     auto from = graph.nodes.at(edge.from).point.position;
     std::optional<double> offset;
     long double prefix = 0;
@@ -72,7 +105,8 @@ std::optional<double> project(const TransportNetwork& graph, const Edge& edge, P
         const long double y = static_cast<long double>(point.y) - from.y;
         const auto length = std::hypot(dx, dy);
         const auto t = (x * dx + y * dy) / (length * length);
-        if (t >= 0 && t <= 1 && std::hypot(x - t * dx, y - t * dy) <= tolerance) {
+        const Point projected{static_cast<double>(from.x + t * dx), static_cast<double>(from.y + t * dy)};
+        if (t >= 0 && t <= 1 && within_route(input, edge, sample, projected, (dx * y - dy * x) / length)) {
             const auto candidate = static_cast<double>(prefix + length * t);
             if (offset && *offset != candidate) return std::nullopt;
             offset = candidate;
@@ -84,7 +118,8 @@ std::optional<double> project(const TransportNetwork& graph, const Edge& edge, P
 }
 
 std::optional<double> progress_on_route(const AssessmentInput& input, const MotionObservation& sample) {
-    const auto& [graph, execution, robot, now] = input;
+    const auto& graph = input.graph;
+    const auto& execution = input.execution;
     if (sample.visit > execution.edges.size()) return std::nullopt;
     const auto& node = sample.visit == 0 ? execution.origin : graph.edges.at(execution.edges[sample.visit - 1]).edge.to;
     if (sample.node_id != node) return std::nullopt;
@@ -92,14 +127,15 @@ std::optional<double> progress_on_route(const AssessmentInput& input, const Moti
         return std::nullopt;
     }
     if (!sample.edge_id) {
-        if (sample.position && !execution.at_node(sample.visit, graph.nodes.at(node).point, *sample.position))
+        if (sample.position && !execution.at_node(sample.visit, graph.nodes.at(node).point, *sample.position,
+                                                  input.profile, sample.heading_rad))
             return std::nullopt;
         return 0.;
     }
     if (!sample.position || sample.visit >= execution.edges.size() ||
         execution.edges[sample.visit] != *sample.edge_id) return std::nullopt;
     const auto& record = graph.edges.at(*sample.edge_id);
-    const auto distance = project(graph, record.edge, *sample.position, execution.position_tolerance_m);
+    const auto distance = project(input, record.edge, sample);
     if (!distance || *distance >= record.length_m) return std::nullopt;
     return distance;
 }
@@ -151,6 +187,8 @@ std::expected<Progress, MotionIssue> locate(const AssessmentInput& input, const 
     const auto& execution = input.execution;
     if (!execution.observation) return std::unexpected(MotionIssue::MissingObservation);
     auto sample = *execution.observation;
+    if (!execution.position_tolerance_m && input.robot.geometry)
+        sample.heading_rad = input.robot.geometry->heading_rad;
     if (sample.execution != execution.id) return std::unexpected(MotionIssue::WrongExecution);
     if (!sample.connected) return std::unexpected(MotionIssue::Disconnected);
     if (!sample.localized) return std::unexpected(MotionIssue::Unlocalized);

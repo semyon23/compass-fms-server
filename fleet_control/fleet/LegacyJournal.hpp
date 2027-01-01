@@ -12,13 +12,13 @@ struct LegacyLayout {
     traffic_planning_core::EnvironmentId environment;
     std::vector<std::string> nodes;
     std::vector<std::string> edges;
-    snapshots::Milliseconds approach_window;
-    double tolerance_m;
+    snapshots::Milliseconds waiting_allowance;
+    std::optional<double> tolerance_m{};
 };
 
 [[nodiscard]] std::optional<LegacyLayout>
 legacy_layout(const traffic_planning_core::EnvironmentId& id, const nlohmann::json& document,
-              snapshots::Milliseconds window, double tolerance_m);
+              snapshots::Milliseconds window, std::optional<double> tolerance_m = {});
 
 // Изменяется только копия метаданных. Запросы, номера попыток и command_id сохраняются.
 [[nodiscard]] bool normalize_legacy(std::vector<fms::database::v1::StoredControlCommand>& records,

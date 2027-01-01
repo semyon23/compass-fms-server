@@ -45,7 +45,7 @@ void ScheduledMap::update(MapPlanningContext& map, Update apply) {
 void ScheduledMap::reconfigure(const compass_config::Control& config) {
     options_.search = search_options(config.traffic);
     if (auto& missions = options_.missions)
-        missions->policy = assignment_policy(config.missions, missions->policy.approach_window);
+        missions->policy = assignment_policy(config.missions, missions->policy.waiting_allowance);
     next_horizon_ = base_horizon(config.traffic);
     schedule_.change_interval(config.traffic.planning_review_interval);
 }

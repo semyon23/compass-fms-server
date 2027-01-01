@@ -375,7 +375,8 @@ TEST_CASE("Separate full and selective cycles preserve rights and the queue afte
     }
 }
 
-constexpr AdmissionOptions by_node{.horizon = BaseHorizon{8., 4.}};
+// На следующем узле остаётся 3 м. До отдельного запроса оба робота ещё вне порога.
+constexpr AdmissionOptions by_node{.horizon = BaseHorizon{8., 2.}};
 
 SippFixture assigned_roads() {
     SippFixture fleet({.nodes = {{"A", {0, 0}}, {"B", {3, 0}}, {"C", {6, 0}}, {"D", {9, 0}},

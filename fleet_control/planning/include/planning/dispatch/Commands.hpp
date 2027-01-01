@@ -86,7 +86,7 @@ using Report = std::variant<Delivery, RobotReply>;
 
 [[nodiscard]] std::expected<Command, Issue>
 prepare(const traffic_planning_core::PlanningEnvironment& environment, const traffic_planning_core::RobotPlan& plan,
-        const assignment::Binding& binding, const snapshots::RobotFrame& robot, double execution_tolerance_m,
+        const assignment::Binding& binding, const snapshots::RobotFrame& robot, std::optional<double> stop_margin_m,
         std::optional<double> start_position_tolerance_m = {});
 
 [[nodiscard]] traffic_planning_core::ExecutionFeedback unissued(const traffic_planning_core::PlanningResult& result,

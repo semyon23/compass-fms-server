@@ -202,7 +202,7 @@ std::expected<motion::Leg, PlanningError> SearchSpace::leg(const NetworkEdge& re
 
 std::expected<motion::RemainingPath, PlanningError> remaining_path(const motion::AssessmentInput& input,
     const motion::Progress& progress, const GeometryProfile* profile) {
-    const auto space = robot_space(input.graph, input.robot, profile, input.execution.position_tolerance_m);
+    const auto space = robot_space(input.graph, input.robot, profile, input.execution.stop_margin_m());
     if (!space) return std::unexpected(space.error());
     const auto& sample = progress.sample;
     const auto& node = input.graph.nodes.at(sample.node_id).point;

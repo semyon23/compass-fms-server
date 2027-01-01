@@ -18,9 +18,7 @@
 namespace fleet_control::planning {
 namespace {
 using namespace std::chrono_literals;
-constexpr auto approach_window = 60s;
-// Для наблюдения уже выданного пути. Стартовый радиус берётся отдельно из настроек FMS.
-constexpr double execution_tolerance_m = 0.1;
+constexpr auto waiting_allowance = 1min; // На ожидание проезда сверх времени движения до очередной цели.
 }
 
 MapSession::MapSession(ControlInputs inputs, std::string id)
@@ -31,9 +29,9 @@ MapSession::MapSession(ControlInputs inputs, std::string id)
           [this](const auto& event) { delivery(event); },
           dispatch::planning_transport(inputs.services, inputs.io, inputs.runtime.executor(),
               [this](const auto& command) { return start_input(command); }))),
-      reader_(dispatch::recovery_transport(inputs.services, inputs.io)),
+      reader_(dispatch::recovery_transport(inputs.services, inputs.io, inputs.missions, inputs.documents)),
       recovery_(dispatch::recovery_owner(inputs.runtime, id_, inputs.maps, inputs.missions, inputs.clock,
-          {inputs.config.service.monitoring.state_timeout, approach_window, execution_tolerance_m},
+          {inputs.config.service.monitoring.state_timeout, waiting_allowance},
           [id = id_](const std::string& robot, dispatch::RecoveryFault fault) {
               spdlog::warn("[recovery] map={} robot={} fault={}", id, robot, static_cast<int>(fault));
           }), reader_, commands_) {
@@ -47,18 +45,18 @@ MapPlanningContext& MapSession::context() const {
 void MapSession::reconfigure() {
     const auto& config = inputs_.config;
     search_ = runtime::search_options(config.service.traffic);
-    policy_ = runtime::assignment_policy(config.service.missions, approach_window);
+    policy_ = runtime::assignment_policy(config.service.missions, waiting_allowance);
     schedule_->configure(config.service.automation, config.revision);
 }
 
 void MapSession::attach() {
     context().require_inventory(true);
     const auto& config = inputs_.config.service;
-    auto cycle = runtime::movement_cycle(config, {}, execution_tolerance_m, [this](MapResult<> result) {
+    auto cycle = runtime::movement_cycle(config, {}, [this](MapResult<> result) {
         if (result) reviewed();
         else if (!inputs_.trace_missions.empty()) spdlog::debug("[movement] deferred map={}", id_);
     });
-    cycle.missions = assignment::selection(config.missions, approach_window,
+    cycle.missions = assignment::selection(config.missions, waiting_allowance,
         [this](MapResult<assignment::Applied> result) {
             if (!result) return;
             auto reports = assignment::reports(*result, [this](const std::string& robot) {

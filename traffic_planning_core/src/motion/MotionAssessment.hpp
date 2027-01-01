@@ -32,6 +32,7 @@ struct AssessmentInput {
     const ExecutionState& execution;
     const RobotState& robot;
     Milliseconds now;
+    const GeometryProfile* profile{};
 };
 
 std::expected<void, PlanningError> validate_execution(const AssessmentInput& input);

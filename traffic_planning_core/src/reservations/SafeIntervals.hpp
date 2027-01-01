@@ -33,6 +33,7 @@ public:
              std::span<const PassageLimit> limits = {}, std::span<const ForecastExit> exits = {})
         : table_(table), robot_(std::move(robot)), now_(now), limits_(limits), exits_(exits) {}
     [[nodiscard]] Availability availability(const ReservationSpace& space) const;
+    [[nodiscard]] Milliseconds last_change() const;
 
 private:
     const ReservationTable& table_;

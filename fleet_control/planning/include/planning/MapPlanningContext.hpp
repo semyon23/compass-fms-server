@@ -75,7 +75,7 @@ struct MapCalculation {
     snapshots::PlanningSnapshots inputs;
     movement::Holds holds;
     dispatch::Mode command_mode{dispatch::Mode::Observe};
-    double execution_tolerance_m{};
+    std::optional<double> stop_margin_m{};
     std::optional<double> start_position_tolerance_m{};
     snapshots::Milliseconds state_timeout{};
     std::optional<traffic_planning_core::AdmissionOptions> admission{};
@@ -290,8 +290,15 @@ private:
             return reply && reply->result == dispatch::RobotReply::Result::Rejected;
         }
     };
+    struct Arrival {
+        std::string edge;
+        std::string node;
+        std::string registration;
+        std::uint64_t map_version;
+    };
     struct Robot {
         snapshots::ObservationHistory history;
+        std::optional<Arrival> arrival{};
         std::optional<PendingCommand> pending{};
         recovery::Ticket restored_by{};
         std::optional<SettledCommand> settled{};
@@ -317,6 +324,8 @@ private:
         void observe_wait(const traffic_planning_core::PlanningEnvironment& environment, metrics::WaitMetrics& totals,
                           const snapshots::ConfirmedMove& confirmed);
 
+        void remember_arrival(const traffic_planning_core::ExecutionState& route, std::size_t visit);
+        void check_arrival();
         [[nodiscard]] bool state_ahead() const;
         [[nodiscard]] snapshots::RobotFrame frame() const;
         [[nodiscard]] snapshots::RobotFrame planning_frame(const traffic_planning_core::PlanningEnvironment& target) const;

@@ -10,6 +10,51 @@
 namespace fleet_control::planning::dispatch {
 namespace {
 
+// Шаг с действиями на месте не меняет направление прибытия.
+std::optional<std::string> completed_approach(const Checkpoint& cp, int count, const std::string& node,
+                                            const traffic_planning_core::PlanningEnvironment& environment) {
+    const auto& route = cp.executed_mission();
+    if (count > route.nodes_size() || count > cp.status().steps_size()) return {};
+    for (int i = count - 1; i >= 0; --i) {
+        const auto& step = cp.status().steps(i);
+        const auto& move = route.nodes(i).move();
+        const auto& progress = step.move();
+        const int end = move.edges_size();
+        if (step.state() != fms::v1::STEP_STATE_COMPLETED || route.nodes(i).id() != step.node_id() ||
+            !step.has_move() || move.nodes_size() != end + 1 || move.nodes(end).node_id() != node ||
+            move.nodes(end).map_id() != environment.id.map_id || progress.last_node_id() != node ||
+            std::cmp_not_equal(progress.last_node_index(), end) || progress.released_nodes() <= progress.last_node_index())
+            return {};
+        if (!end) continue;
+        const auto& edge = move.edges(end - 1).edge_id();
+        const auto found = environment.network().edges.find(edge);
+        if (found == environment.network().edges.end() || found->second.edge.to != node ||
+            found->second.edge.from != move.nodes(end - 1).node_id()) return {};
+        return edge;
+    }
+    return {};
+}
+
+bool matches_visit(const PreviousVisit& previous, const snapshots::LiveState& state,
+                   const traffic_planning_core::PlanningEnvironment& environment) {
+    const auto& [visit, cp] = previous;
+    const auto& facts = state.facts;
+    const auto& status = cp.status();
+    const auto& route = cp.executed_mission();
+    const auto& robot = state.robot.motion.robot_id;
+    if (visit.registration.empty() || visit.registration != state.stamp.registration ||
+        visit.map != environment.id.map_id || visit.map_version != environment.id.map_version ||
+        cp.kind() != Checkpoint::CONFIRMED_TERMINAL || !cp.checkpoint_version() ||
+        cp.mission_id() != visit.mission_id || cp.robot_id() != robot || status.robot_id() != robot ||
+        status.mission_id() != visit.mission_id || status.state() != fms::v1::MISSION_STATE_COMPLETED ||
+        route.robot_id() != robot || route.mission_id() != visit.mission_id ||
+        !status.steps_size() || status.steps_size() != route.nodes_size()) return false;
+    const auto& last = status.steps(status.steps_size() - 1);
+    return !facts.order_id.empty() && cp.grant_order() == facts.order_id && cp.grant_step() == last.node_id() &&
+           cp.has_grant_update() && cp.grant_update() == facts.order_update && facts.node_sequence % 2 == 0 &&
+           last.move().last_node_index() == facts.node_sequence / 2;
+}
+
 bool compatible(const Inventory& view, const std::string& instance) {
     if (instance.empty() || view.instance_id() != instance || !view.revision() ||
         view.state() != Inventory::READY || !view.has_live_restrictions()) return false;
@@ -103,8 +148,8 @@ live_request(const Checkpoint& checkpoint, const std::string& instance) {
         !checkpoint.has_grant_update() || checkpoint.grant_step().empty()) return {};
     for (const auto& step : checkpoint.status().steps()) {
         if (step.node_id() != checkpoint.grant_step() || !step.has_move()) continue;
-        // Пока робот подтверждает прошлое обновление, Dispatch не удостоверит новый путь через GetMission.
-        if (step.move().revision() != step.move().confirmed_revision()) return {};
+        // Квитанция робота может появиться в Dispatch позже сохранения самой выдачи.
+        if (!step.move().update_rejected().empty()) return {};
         fms::dispatch::v1::GetMissionRequest request;
         request.set_mission_id(checkpoint.mission_id());
         request.set_expected_robot_id(checkpoint.robot_id());
@@ -125,6 +170,17 @@ verify_execution(const recovery::Ticket& ticket, const Inventory& inventory, con
     if (read.commands.empty()) {
         if (input || read.document || read.live || read.checkpoint.has_status())
             return std::unexpected(RecoveryFault::InvalidJournal);
+        if (const auto& job = read.unissued; job &&
+            (job->state != "ASSIGNED" || job->service || job->current_step || job->started_at_ms ||
+             !job->trace.command.is_null() || job->trace.registration.empty() ||
+             job->trace.registration != state.stamp.registration || job->robot_id != state.robot.motion.robot_id ||
+             job->map_id != environment.id.map_id || job->trace.map_version != environment.id.map_version))
+            return std::unexpected(RecoveryFault::ConflictingAssignment);
+        if (read.previous && matches_visit(*read.previous, state, environment)) {
+            const auto& cp = read.previous->final;
+            state.robot.motion.incoming_edge_id = completed_approach(cp, cp.status().steps_size(),
+                                                                    state.facts.node_id, environment);
+        }
         auto parked = recover_parked(ticket, {inventory, {}}, std::move(state));
         if (!parked) return std::unexpected(RecoveryFault::UnconfirmedExecution);
         return Verified{std::move(*parked), {}};
@@ -138,10 +194,16 @@ verify_execution(const recovery::Ticket& ticket, const Inventory& inventory, con
     auto rows = read.commands;
     if (!journal::normalize_legacy(rows, input->document, environment, input->legacy.get()))
         return std::unexpected(RecoveryFault::InvalidJournal);
-    auto evidence = recover_execution(ticket, {inventory, rows}, std::move(state), environment, input->request, cp,
-                                      read.live ? &*read.live : nullptr);
+    // Пока State подтверждает старую base, сохраняем защиту неподтверждённого продления.
+    const auto* live = read.live && state.facts.order_id == cp.grant_order() &&
+        state.facts.order_update == cp.grant_update() ? &*read.live : nullptr;
+    auto evidence = recover_execution(ticket, {inventory, rows}, std::move(state), environment, input->request, cp, live);
     if (!evidence) return std::unexpected(RecoveryFault::UnconfirmedExecution);
-    const auto& status = read.live ? read.live->status() : cp.status();
+    const auto& proof = std::get<recovery::Execution>(evidence->authority);
+    if (!proof.move.confirmed_visit && proof.binding.step.index)
+        evidence->state.robot.motion.incoming_edge_id = completed_approach(
+            cp, static_cast<int>(proof.binding.step.index), proof.move.confirmed_node, environment);
+    const auto& status = live ? live->status() : cp.status();
     if (!dispatch_status::project(input->document, status))
         return std::unexpected(RecoveryFault::ConflictingAssignment);
     return Verified{std::move(*evidence), status};

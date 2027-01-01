@@ -159,7 +159,17 @@ TEST_CASE("An explicit end of execution and a later idle State are both required
     REQUIRE(record.occupancy);
     CHECK(record.occupancy->confirmed);
     CHECK(record.occupancy->stationary->position == traffic::Point{4., 0.});
-    CHECK(review(floor)->inputs.traffic.retired.empty());
+    CHECK(work->inputs.traffic.robots.front().incoming_edge_id == "ab");
+    ++stopped.stamp.header_id;
+    publish(floor, stopped);
+    const auto parked = review(floor);
+    CHECK(parked->inputs.traffic.retired.empty());
+    CHECK(parked->inputs.traffic.robots.front().incoming_edge_id == "ab");
+    ++stopped.stamp.header_id;
+    stopped.facts.order_id.clear();
+    stopped.facts.order_update = stopped.facts.node_sequence = 0;
+    publish(floor, stopped);
+    CHECK_FALSE(review(floor)->inputs.traffic.robots.front().incoming_edge_id);
 }
 
 TEST_CASE("An idle message from another order or visit cannot retire the current execution") {

@@ -38,7 +38,7 @@ bool Binding::matches(const snapshots::ConfirmedMove& move) const {
 bool Binding::follows(const Binding& prior, const snapshots::ConfirmedMove& before,
                       const snapshots::ConfirmedMove& after) const {
     if (source != prior.source || assignment.candidate != prior.assignment.candidate ||
-        mission.queued_at != prior.mission.queued_at || approach_window != prior.approach_window ||
+        mission.queued_at != prior.mission.queued_at || waiting_allowance != prior.waiting_allowance ||
         !prior.matches(before) || !matches(after) || !destination() ||
         before.issued.command_pending || before.issued.pending_extension || before.issued.rejected_extension_id ||
         after.issued.command_pending || after.issued.pending_extension || after.issued.rejected_extension_id ||

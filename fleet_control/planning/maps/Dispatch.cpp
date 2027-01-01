@@ -73,7 +73,7 @@ void MapPlanningContext::offer_commands(const Calculation& work, const MapReview
         const auto& robot = robots_.at(plan.robot_id);
         if (!robot.binding || work->holds.contains(plan.robot_id) || !may_move(*robot.binding)) continue;
         auto command = dispatch::prepare(*environment_, plan, *robot.binding, robot.frame(),
-                                         work->execution_tolerance_m, work->start_position_tolerance_m);
+                                         work->stop_margin_m, work->start_position_tolerance_m);
         if (command) offers.commands.emplace(plan.robot_id, std::make_shared<const dispatch::Command>(std::move(*command)));
         else offers.deferred.emplace(plan.robot_id, command.error());
     }

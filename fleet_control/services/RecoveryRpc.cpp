@@ -1,7 +1,9 @@
 #include "services/RecoveryRpc.hpp"
 
 #include "assignment/PlanningAssignments.hpp"
+#include "maps/MapStore.hpp"
 #include "missions/DispatchStatus.hpp"
+#include "missions/MissionLifecycle.hpp"
 #include "missions/MissionRecords.hpp"
 
 #include <boost/asio/co_spawn.hpp>
@@ -73,7 +75,49 @@ asio::awaitable<void> execution(Services& services, const std::string& instance,
     }
 }
 
-asio::awaitable<SnapshotResult> load(Services& services, RecoveryQuery query) {
+asio::awaitable<bool> never_sent(Services& services, const std::string& id) {
+    db::ListControlCommandsRequest list;
+    list.set_mission_id(id);
+    list.set_include_resolved(true);
+    OpenJournal history;
+    const auto stored = co_await services.call<&Database::PrepareAsyncListControlCommands>(
+        *services.control, list, history);
+    if (!stored.ok() || history.commands_size()) co_return false;
+    auto query = checkpoint_request(id);
+    Checkpoint checkpoint;
+    const auto status = co_await services.call<&Dispatch::PrepareAsyncGetExecutionCheckpoint>(
+        *services.dispatch, query, checkpoint);
+    co_return status.error_code() == grpc::StatusCode::NOT_FOUND;
+}
+
+asio::awaitable<void> parked(Services& services, MissionStore& missions, const std::string& map,
+                             const std::string& instance, const std::string& robot, ExecutionRead& read) {
+    // История завершённого заказа даёт только направление, без права продолжать этот заказ.
+    const auto* visit = missions.catalog().last_visit(robot);
+    if (visit && visit->map == map && !instance.empty() && visit->map_instance == instance &&
+        !visit->mission_id.empty() && !visit->registration.empty()) {
+        PreviousVisit previous{*visit, {}};
+        auto request = checkpoint_request(previous.visit.mission_id);
+        const auto status = co_await services.call<&Dispatch::PrepareAsyncGetExecutionCheckpoint>(
+            *services.dispatch, request, previous.final);
+        if (status.ok()) read.previous = std::move(previous);
+        else if (status.error_code() != grpc::StatusCode::NOT_FOUND) {
+            read.failure = RecoveryFault::DispatchUnavailable;
+            co_return;
+        }
+    }
+    for (const auto* job : missions.active()) {
+        if (job->robot_id != robot || job->map_id != map || job->state != "ASSIGNED" ||
+            job->trace.map_instance != instance || job->service || !job->trace.command.is_null()) continue;
+        const auto saved = *job;
+        if (co_await never_sent(services, saved.id)) read.unissued = saved;
+        co_return;
+    }
+}
+
+asio::awaitable<SnapshotResult> load(Services& services, RecoveryQuery query, MissionStore& missions,
+                                     const MapStore& maps) {
+    if (!missions.loaded()) co_return std::unexpected(RecoveryFault::StorageUnavailable);
     Inventory before;
     OpenJournal rows;
     if (!co_await inventory(services, before)) co_return std::unexpected(RecoveryFault::DispatchUnavailable);
@@ -81,7 +125,9 @@ asio::awaitable<SnapshotResult> load(Services& services, RecoveryQuery query) {
     auto result = collect(query, before, rows);
     if (!result) co_return result;
     for (auto& [robot, read] : result->robots) {
-        if (!read.failure && !read.commands.empty()) co_await execution(services, query.instance, read);
+        if (read.failure) continue;
+        if (!read.commands.empty()) co_await execution(services, query.instance, read);
+        else co_await parked(services, missions, query.map, maps.instance(query.map), robot, read);
     }
 
     // Между чтением контрольных точек могла смениться привязка миссии или появиться новая команда.
@@ -133,10 +179,11 @@ bool same_job(const Mission& left, const Mission& right) {
 
 } // namespace
 
-RecoveryTransport recovery_transport(Services& services, asio::io_context& control) {
+RecoveryTransport recovery_transport(Services& services, asio::io_context& control,
+                                      MissionStore& missions, const MapStore& maps) {
     return {
-        [&services, &control](RecoveryQuery query, Reply<SnapshotResult> reply) {
-            asio::co_spawn(control, load(services, std::move(query)),
+        [&services, &control, &missions, &maps](RecoveryQuery query, Reply<SnapshotResult> reply) {
+            asio::co_spawn(control, load(services, std::move(query), missions, maps),
                 [reply](std::exception_ptr error, SnapshotResult result) {
                     if (error) reply(std::unexpected(RecoveryFault::StorageUnavailable));
                     else reply(std::move(result));
@@ -176,7 +223,7 @@ RecoveryOwner recovery_owner(runtime::PlanningRuntime& runtime, std::string map_
             try {
                 auto request = assignment::mission_request(job, env.network(), *stations);
                 RecoveryInput input{job, std::move(request), {}};
-                auto layout = journal::legacy_layout(env.id, *document, settings.approach_window, settings.tolerance_m);
+                auto layout = journal::legacy_layout(env.id, *document, settings.waiting_allowance);
                 if (layout) input.legacy = std::make_shared<const journal::LegacyLayout>(std::move(*layout));
                 return input;
             } catch (const std::invalid_argument&) {
@@ -194,7 +241,15 @@ RecoveryOwner recovery_owner(runtime::PlanningRuntime& runtime, std::string map_
             missions.changed(*current, "recovery", version);
             return true;
         },
-        std::move(report)
+        std::move(report),
+        [&missions](const Mission& saved) {
+            auto* current = missions.find(saved.id);
+            if (!current || !same_job(saved, *current) || !current->trace.command.is_null() ||
+                current->trace.revision != saved.trace.revision ||
+                !mission_lifecycle::return_unstarted(*current)) return false;
+            missions.changed(*current, "recovery_before_send");
+            return true;
+        }
     };
 }
 

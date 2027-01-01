@@ -173,6 +173,32 @@ TEST_CASE("A second visit to A is identified by sequence four on A-B-A-C") {
     CHECK_FALSE(move.issued.observation);
 }
 
+TEST_CASE("A confirmed turn inside the body keeps its actual pose and requires the right sequence") {
+    const auto map = floor_map();
+    Observation seen{reading(), 8, 1900ms};
+    auto move = drive(seen);
+    move.issued.position_tolerance_m.reset();
+    move.issued.start_position_tolerance_m = .30;
+    move.confirmed_visit = 1;
+    auto& facts = seen.state.facts;
+    facts.node_id = move.confirmed_node = "B";
+    facts.node_sequence = 2;
+    facts.position = {3.75, 0.};
+    REQUIRE(confirms_boundary(map, seen.state, move));
+    const auto pair = build(map, {seen, available(), move});
+    REQUIRE(pair);
+    const auto& sample = *pair->traffic.executions.front().observation;
+    CHECK_FALSE(sample.edge_id);
+    CHECK(sample.position == facts.position);
+    CHECK(sample.heading_rad == seen.state.robot.motion.geometry->heading_rad);
+    facts.node_sequence = 0;
+    CHECK_FALSE(confirms_boundary(map, seen.state, move));
+    facts.node_sequence = 2;
+    facts.position.x = 3.;
+    CHECK_FALSE(confirms_boundary(map, seen.state, move));
+    CHECK_FALSE(build(map, {seen, available(), move}));
+}
+
 TEST_CASE("A remaining released edge alone does not prove departure from A") {
     const auto map = floor_map();
     Observation seen{reading(), 1, 1900ms};

@@ -134,7 +134,7 @@ bool EscapeSearch::check_path(WaitCycle& cycle, const flow::Participant& robot, 
         state.geometry->heading_rad = stop->heading_rad;
         const auto& profile = request.environment.profiles().at(state.geometry->profile_id);
         const auto onward = routing::evaluate(graph, state, goal, request.max_route_expansions, &profile,
-                                              robot.execution.position_tolerance_m, arrival);
+                                              robot.execution.stop_margin_m(), arrival);
         if (!onward) {
             if (onward.error() == PlanningError::SearchLimitReached) cycle.action = CycleAction::SearchLimitReached;
             return false;

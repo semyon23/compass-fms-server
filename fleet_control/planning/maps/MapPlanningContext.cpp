@@ -152,6 +152,11 @@ MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::Snapshot
 
 snapshots::RobotFrame MapPlanningContext::Robot::planning_frame(const traffic::PlanningEnvironment& target) const {
     auto result = frame();
+    if (arrival && arrival->map_version == target.id.map_version) {
+        const auto edge = target.network().edges.find(arrival->edge);
+        if (edge != target.network().edges.end() && edge->second.edge.to == arrival->node)
+            result.arrival_edge = arrival->edge;
+    }
     if (binding && !binding_stopped && !awaiting_pick_state && binding->expects_pick() && !load) {
         const auto& shape = *result.observation.state.robot.motion.geometry;
         const auto profile = target.profiles().find(shape.profile_id);
@@ -216,7 +221,7 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     inputs->traffic.retired = std::move(retired);
     MapCalculation work{target, state_, std::move(*inputs)};
     work.command_mode = mode;
-    work.execution_tolerance_m = settings.idle_tolerance_m;
+    work.stop_margin_m = settings.idle_tolerance_m;
     work.start_position_tolerance_m = settings.start_position_tolerance_m;
     work.state_timeout = settings.state_timeout;
     const bool reconciled = !inventory_missing_ && state_->unreconciled.empty();

@@ -51,16 +51,19 @@ struct Candidate {
     }
 };
 
-bool dominates(const Label& a, const Label& b, Objective objective) {
-    // Более раннее прибытие полезно только если из него достижимы все выезды b.
-    // Дорогой быстрый подход не исключает более дешёвый поздний.
-    if (objective == Objective::EarliestArrival && a.penalty == b.penalty && a.distance > b.distance) return false;
-    return a.arrival <= b.arrival && a.last_departure >= b.last_departure && a.penalty <= b.penalty;
+// arrival уже содержит время движения с учётом скоростей рёбер, зон и груза.
+// При переходе на следующее ребро запас ожидания не возобновляется.
+Milliseconds wait_until(const TimedSearch& search, const Label& step) {
+    if (!search.waiting_allowance) return search.deadline;
+    const auto remaining = *search.waiting_allowance - step.waiting;
+    return step.arrival + std::min(remaining, search.deadline - step.arrival);
 }
 
 class Frontier {
 public:
-    explicit Frontier(const TimedOptions& options) : objective_(options.objective) {
+    explicit Frontier(const TimedSearch& search)
+        : search_(search), last_change_(search.waiting_allowance ? search.calendar.last_change() : Milliseconds{}) {
+        const auto& options = search.options;
         // После последнего ограничения вновь можно объединять одинаковые подходы к узлу.
         for (const auto& limit : options.limits) {
             // Позднее посещение не снимает ограничение манёвра. Достаточно сравнить окна выезда.
@@ -74,10 +77,10 @@ public:
         auto& alternatives = best_[{next.position.node, next.parent ? next.position.incoming : std::nullopt,
                                     std::min(last_distinct_, next.position.space.visit)}];
         for (const auto* old : alternatives) {
-            if (dominates(*old, next, objective_)) return;
+            if (dominates(*old, next)) return;
         }
         std::erase_if(alternatives, [&](Label* old) {
-            if (!dominates(next, *old, objective_)) return false;
+            if (!dominates(next, *old)) return false;
             old->dominated = true;
             return true;
         });
@@ -85,7 +88,7 @@ public:
         alternatives.push_back(&saved);
         // PBS сравнивает время в миллисекундах. При равном прибытии петля до открытия
         // проезда не должна выигрывать у ожидания из-за доли миллисекунды.
-        if (objective_ == Objective::EarliestArrival) {
+        if (search_.options.objective == Objective::EarliestArrival) {
             const auto drive = motion::travel_duration(saved.driving_seconds + bound);
             const auto eta = static_cast<long double>(drive.value_or(Milliseconds::max()).count()) + saved.waiting.count();
             queue_.push({eta, saved.penalty, saved.distance, labels_.size(), &saved});
@@ -104,7 +107,17 @@ public:
     }
 
 private:
-    Objective objective_;
+    bool dominates(const Label& a, const Label& b) const {
+        if (a.arrival > b.arrival || a.last_departure < b.last_departure || a.penalty > b.penalty) return false;
+        if (search_.options.objective == Objective::EarliestArrival &&
+            a.penalty == b.penalty && a.distance > b.distance) return false;
+        // Более ранний путь может исчерпать запас до открытия проезда. После последнего
+        // изменения занятости более поздний объезд уже не даёт такого преимущества.
+        return wait_until(search_, a) >= std::min(last_change_, wait_until(search_, b));
+    }
+
+    const TimedSearch& search_;
+    Milliseconds last_change_;
     std::size_t last_distinct_{};
     using Key = std::tuple<std::string, std::optional<std::string>, std::size_t>;
     std::map<Key, std::vector<Label*>> best_;
@@ -234,7 +247,7 @@ bool repeats_without_stop(const Label& from, const std::string& edge) {
 class Search {
 public:
     Search(const TimedSearch& search, const Distances& bounds)
-        : search_(search), bounds_(bounds), frontier_(search.options) {}
+        : search_(search), bounds_(bounds), frontier_(search) {}
 
     std::expected<RouteEstimate, PlanningError> run(Label start, SearchBudget& budget) {
         frontier_.offer(std::move(start), 0);
@@ -322,11 +335,13 @@ private:
             return;
         }
         bool reached = false;
+        const auto latest_start = wait_until(search_, from);
         // Оба ряда окон упорядочены. Сравниваем их в шкале выезда из исходного узла.
         auto lane = lanes.begin();
         auto node = nodes.begin();
         while (lane != lanes.end() && node != nodes.end()) {
             if (const auto range = departures(from, *lane, *node, travel, search_.deadline)) {
+                if (range->first > latest_start) break;
                 reached = true;
                 next.arrival = range->first + travel;
                 next.departure = range->first;

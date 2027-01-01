@@ -35,18 +35,17 @@ Search search_options(const compass_config::Traffic& traffic) {
     return {traffic.pbs_max_branches, traffic.route_switch_margin, traffic.max_priority_passes};
 }
 
-assignment::Policy assignment_policy(const compass_config::Missions& settings, snapshots::Milliseconds approach_window) {
-    return {approach_window, settings.assignment_time_limit,
+assignment::Policy assignment_policy(const compass_config::Missions& settings, snapshots::Milliseconds waiting_allowance) {
+    return {waiting_allowance, settings.assignment_time_limit,
             settings.protection_after_skips, settings.protection_after_wait};
 }
 
 AutomaticPlanning movement_cycle(const compass_config::Control& control, std::string dispatch_instance,
-                                  double idle_tolerance_m, std::function<void(MapResult<>)> assessed) {
+                                  std::function<void(MapResult<>)> assessed) {
     const auto& traffic = control.traffic;
     snapshots::SnapshotContext settings{};
     settings.dispatch_instance = std::move(dispatch_instance);
     settings.state_timeout = control.monitoring.state_timeout;
-    settings.idle_tolerance_m = idle_tolerance_m;
     settings.start_position_tolerance_m = traffic.start_position_tolerance_m;
     settings.minimum_robot_gap_m = traffic.minimum_robot_gap_m;
     return {std::move(settings), search_options(traffic), std::move(assessed)};

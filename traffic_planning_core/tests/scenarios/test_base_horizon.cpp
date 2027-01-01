@@ -43,10 +43,10 @@ TEST_CASE("Replanning from the same State does not stack new horizons", "[horizo
     }
 }
 
-TEST_CASE("Only measured progress can move the base past the configured threshold", "[horizon]") {
+TEST_CASE("Only fresh progress into the lookahead window triggers renewal", "[horizon]") {
     FlowFixture fleet;
     fleet.route("R1", 0, 10, 3);
-    fleet.on_edge(1, {4.9, 0});
+    fleet.on_edge(1, {4.7, 0});
     const auto result = select_base(fleet, periodic);
     REQUIRE(result.motion.front().base_review);
     const auto& review = *result.motion.front().base_review;
@@ -54,6 +54,12 @@ TEST_CASE("Only measured progress can move the base past the configured threshol
     CHECK(result.plans.front().decision == Decision::Keep);
     fleet.snapshot.now += 150ms;
     CHECK(choice(fleet, "R1", periodic).decision == Decision::Keep);
+    fleet.on_edge(1, {4.9, 0});
+    const auto ahead = select_base(fleet, periodic);
+    REQUIRE(ahead.motion.front().base_review);
+    CHECK(ahead.motion.front().base_review->threshold_ahead);
+    CHECK_FALSE(ahead.motion.front().base_review->threshold_reached);
+    CHECK(ahead.plans.front().decision == Decision::Extend);
     fleet.on_edge(1, {5., 0});
     fleet.sample().speed_mps.reset();
     const auto renewed = choice(fleet, "R1", periodic);

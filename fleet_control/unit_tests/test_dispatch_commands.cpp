@@ -179,6 +179,28 @@ TEST_CASE("An ordinary extension in motion changes the released count without re
     CHECK_FALSE(request.has_replace_tail());
 }
 
+TEST_CASE("A previous progress report racing the Extend reply is not a failed extension") {
+    using dispatch::Handling;
+    PlanningRegistry registry{traffic::BaseHorizon{8., 4.}};
+    auto& map = to_c(registry);
+    auto current = running(map);
+    mark_started(*current.mutable_status());
+    const auto offers = calculate(map);
+    auto prepared = PreparedRequest::update(*offers, "R6", current, 0).value();
+    const auto ticket = install(map, *offers);
+    REQUIRE(transmit(prepared, map, ticket));
+    REQUIRE(prepared.observe(map, ticket, "dispatch-1", current.status(), 2s).value() == Handling::AwaitingDispatch);
+    wire::ExtendMissionResponse reply;
+    auto* progress = reply.mutable_progress();
+    *progress = current.status().steps(0).move();
+    progress->set_revision(8);
+    progress->set_released_nodes(3);
+    const auto result = prepared.acknowledge(map, ticket, reply, 2s);
+    REQUIRE(result);
+    CHECK(*result == Handling::AwaitingRobot);
+    CHECK(map.state().reservations.robots.at("R6").route->pending);
+}
+
 TEST_CASE("Only the scoped, confirmed Dispatch route can be extended") {
     PlanningRegistry registry{traffic::BaseHorizon{8., 4.}};
     auto& map = to_c(registry);

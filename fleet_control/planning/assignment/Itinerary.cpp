@@ -39,13 +39,14 @@ std::optional<Leg> forecast(const traffic::PlanningEnvironment& environment, con
     const auto& graph = environment.network();
     const auto node = graph.nodes.find(origin);
     if (node == graph.nodes.end()) return {};
-    const auto window = binding.approach_window;
+    // У будущего участка собственный снимок на момент старта. Время в нём не продвигается.
+    constexpr traffic::Milliseconds observation_lifetime{1};
     robot.node_id = origin;
-    robot.stationary = traffic::StationaryObservation{1, {}, window, node->second.point.position};
+    robot.stationary = traffic::StationaryObservation{1, {}, observation_lifetime, node->second.point.position};
     traffic::PlanningSnapshot snapshot;
     snapshot.id = binding.source;
     snapshot.robots.push_back(std::move(robot));
-    const traffic::RoutingWindow timing{window, traffic::StopContext{}, tolerance};
+    const auto timing = traffic::RoutingWindow::for_route(binding.waiting_allowance, traffic::StopContext{}, tolerance);
     snapshot.movements.push_back({goal.mission_id, goal.robot_id, goal.target_id, timing,
                                   traffic::MissionPriority::Normal, goal.arrival_node_id});
 
@@ -61,6 +62,17 @@ std::optional<Leg> forecast(const traffic::PlanningEnvironment& environment, con
                           plan.horizon_speed_limits_mps.end());
     if (leg.edges.size() != leg.limits_mps.size()) return {};
     return leg;
+}
+
+const std::string& approach(const std::vector<Layer>& layers, std::size_t step, std::string node,
+                            const traffic::ExecutionState& first) {
+    while (step > 0) {
+        const auto& prior = layers[step].at(node);
+        if (!prior.edges.empty()) return prior.edges.back();
+        node = prior.origin;
+        --step;
+    }
+    return first.edges.back();
 }
 
 std::vector<Leg> unwind(const std::vector<Layer>& layers) {
@@ -117,7 +129,8 @@ forecast_steps(const traffic::PlanningEnvironment& environment, const Binding& b
         for (const auto& goal : eligible->candidates) {
             for (const auto& [origin, prior] : layers[i - 1]) {
                 if (steps[i].continues_visit && goal.arrival_node_id != origin) continue;
-                auto leg = forecast(environment, binding, first_path.position_tolerance_m, motion, origin, goal, options);
+                motion.incoming_edge_id = approach(layers, i - 1, origin, first_path);
+                auto leg = forecast(environment, binding, first_path.stop_margin_m(), motion, origin, goal, options);
                 if (!leg) continue;
                 layers[i].emplace(goal.arrival_node_id, std::move(*leg));
                 break;

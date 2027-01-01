@@ -67,8 +67,7 @@ bool MapPlanningContext::assignment_current(const assignment::Task& task, snapsh
     const auto& source = *task.source_;
     if (dirty_ || replacement_ || source.environment != environment_ || source.prior != state_) return false;
     const auto& start = task.context_.clock;
-    if (now.elapsed < start.elapsed || now.wall < start.wall ||
-        now.elapsed - start.elapsed >= task.policy_.approach_window || source.lost_freshness(now.elapsed))
+    if (now.elapsed < start.elapsed || now.wall < start.wall || source.lost_freshness(now.elapsed))
         return false;
     // Служебное пробуждение само по себе не меняет обстановку на карте.
     if (motion_at_ && start.elapsed < *motion_at_ && *motion_at_ <= now.elapsed) return false;
@@ -80,8 +79,7 @@ MapResult<assignment::Work> MapPlanningContext::begin_assignment(snapshots::Snap
     if (running_) return std::unexpected(PlanningFailure{MapFailure::Running});
     if (replacement_) return std::unexpected(PlanningFailure{MapFailure::OutdatedEnvironment});
     if (policy.time_limit <= Milliseconds::zero() || policy.protection_after_wait < Milliseconds::zero() ||
-        policy.approach_window <= Milliseconds::zero() ||
-        settings.clock.elapsed >= Milliseconds::max() - policy.approach_window)
+        policy.waiting_allowance <= Milliseconds::zero() || policy.waiting_allowance == Milliseconds::max())
         return std::unexpected(PlanningFailure{MapFailure::InvalidAssignmentPolicy});
 
     if (paused_ && paused_->policy_ == policy && same_inputs(paused_->context_, settings) &&
@@ -167,7 +165,7 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
         return changes;
     }
 
-    for (auto& binding : changes->bindings) binding.approach_window = task->policy_.approach_window;
+    for (auto& binding : changes->bindings) binding.waiting_allowance = task->policy_.waiting_allowance;
     if (confirm_assignments_ && !confirm_assignments_(*changes, now)) {
         inputs_changed();
         return outdated;

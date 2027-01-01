@@ -171,7 +171,9 @@ bool newly_affected(const std::string& id, const ReservationSpace& area, const C
 
 bool fits_window(const CoordinatedRoute& route, const Participant& actor, Milliseconds then, Milliseconds now) {
     if (!actor.movement || !route.route.schedule || route.route.schedule->visits.empty()) return false;
-    const auto deadline = actor.movement->timing->latest_arrival;
+    const auto& timing = *actor.movement->timing;
+    if (timing.waiting_allowance && route.route.schedule->waiting > *timing.waiting_allowance) return false;
+    const auto deadline = timing.latest_arrival;
     const auto arrival = route.route.schedule->visits.back().arrival;
     return deadline >= now && arrival >= then && arrival - then <= deadline - now;
 }

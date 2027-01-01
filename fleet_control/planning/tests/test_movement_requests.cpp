@@ -57,7 +57,7 @@ TEST_CASE("A bound station keeps the selected approach and a moving forecast win
     CHECK(move.arrival_node_id == "C");
     CHECK(move.priority == traffic::MissionPriority::High);
     REQUIRE(move.timing);
-    CHECK(move.timing->latest_arrival == settings.clock.elapsed + policy.approach_window);
+    CHECK(move.timing->waiting_allowance == policy.waiting_allowance);
     CHECK(move.timing->idle_surroundings.has_value());
     CHECK(move.timing->idle_position_tolerance_m == settings.idle_tolerance_m);
     map.finish(work->assess({256}), settings.clock.elapsed).value();
@@ -162,6 +162,27 @@ TEST_CASE("An issued prefix is immutable and the continuation precedes a new sta
     const auto& protected_path = map.state().reservations.robots.at("R6").route.value();
     CHECK(protected_path.base_end == 1);
     CHECK(protected_path.edges == std::vector<std::string>{"ab"});
+}
+
+TEST_CASE("Replanning from the end of base allows a long remaining trip") {
+    PlanningRegistry registry{release_to_b};
+    auto graph = roads();
+    graph.nodes.at(2).position.x = 84.;
+    registry.add(prepare(original, graph)).value();
+    auto& map = *registry.find("floor");
+    park(map);
+    map.set_queue({{request("M", "C", "R6")}, {}});
+    bind_selected(map);
+    start_to_b(map);
+    const auto work = review(map);
+    REQUIRE(work->inputs.traffic.movements.size() == 1);
+    const auto report = map.movement_review();
+    REQUIRE(report);
+    const auto& suffix = report->result().proposals.at(0).routes.at("R6").route;
+    REQUIRE(suffix.schedule);
+    CHECK(suffix.schedule->start_visit == 1);
+    CHECK(suffix.travel_time == 80s);
+    CHECK(map.state().reservations.robots.at("R6").route->base_end == 1);
 }
 
 TEST_CASE("A pending command protects the possible path and suppresses a second request") {
@@ -289,6 +310,40 @@ TEST_CASE("Reaching a bound target in the issued base requires no new route") {
     CHECK(review(map)->inputs.traffic.movements.empty());
     CHECK(map.movement_review()->holds.at("R6") == movement::Hold::CoveredByBase);
     CHECK(map.state().reservations.robots.at("R6").route->base_end == 1);
+}
+
+TEST_CASE("A new mission leaves a corridor forwards and can return from its dead end") {
+    PlanningRegistry registry{release_to_b};
+    auto graph = roads();
+    graph.edges.push_back({"ba", "B", "A", {}, 1.});
+    graph.edges.push_back({"cb", "C", "B", {}, 1.});
+    registry.add(prepare(original, graph)).value();
+    auto& map = *registry.find("floor");
+    const auto move = start_to_b(map);
+    review(map);
+    auto stopped = fixture::reading(12);
+    stopped.facts.order_id = move.issued.id.order_id;
+    stopped.facts.order_update = move.order_update;
+    stopped.facts.node_id = "B";
+    stopped.facts.node_sequence = 2;
+    stopped.facts.position.x = 4.;
+    publish(map, stopped);
+    map.confirm_stop(move.issued.id).value();
+    review(map);
+    map.set_access("R6", fixture::available()).value();
+    map.set_queue({{request("return", "A")}, {}});
+    bind_selected(map);
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    REQUIRE(work->admission);
+    REQUIRE(work->inputs.traffic.movements.size() == 1);
+    map.finish(work->assess({256}), 2s).value();
+    REQUIRE(map.movement_review());
+    const auto& plans = map.movement_review()->result().plans;
+    REQUIRE(plans.size() == 1);
+    CHECK(plans.front().decision == traffic::Decision::Start);
+    const auto offers = map.command_offers();
+    REQUIRE(offers);
+    CHECK(offers->commands.at("R6")->next.edges == std::vector<std::string>{"bc", "cb", "ba"});
 }
 
 TEST_CASE("Retiring a stopped order cannot restart the same binding on the next review") {

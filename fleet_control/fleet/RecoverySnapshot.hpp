@@ -27,12 +27,20 @@ using Inventory = fms::dispatch::v1::GetRecoveryInventoryResponse;
 using Checkpoint = fms::v1::GetExecutionCheckpointResponse;
 using Closure = fms::database::v1::CloseMissionCommandsRequest;
 
+struct PreviousVisit {
+    MissionVisit visit;
+    Checkpoint final;
+};
+
 struct ExecutionRead {
     std::vector<fms::database::v1::StoredControlCommand> commands;
     Checkpoint checkpoint;
     Observation live;
     std::optional<Mission> document;
     std::optional<RecoveryFault> failure;
+    std::optional<PreviousVisit> previous{};
+    // Назначение без единой команды в полном журнале и без выполнения в Dispatch.
+    std::optional<Mission> unissued{};
 };
 
 struct RecoverySnapshot {

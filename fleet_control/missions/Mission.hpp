@@ -50,6 +50,10 @@ struct MissionVisit {
     std::string node;
     std::int64_t completed_at;
     std::optional<TransitYieldContext> transit_yield{};
+    std::string mission_id{};
+    std::string registration{};
+    std::string map_instance{};
+    std::uint64_t map_version{};
 };
 
 enum class ServiceKind { ClearPath, Parking, Charging };

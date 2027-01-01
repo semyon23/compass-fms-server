@@ -152,7 +152,8 @@ void MissionCatalog::remember_visit(const Mission& mission) {
     if (mission.service) last_services_.insert_or_assign(mission.robot_id, mission);
     else last_services_.erase(mission.robot_id);
     visits_.insert_or_assign(mission.robot_id, MissionVisit{
-        mission.map_id, mission.steps.back().node_id, *mission.finished_at_ms, mission.transit_yield});
+        mission.map_id, mission.steps.back().node_id, *mission.finished_at_ms, mission.transit_yield,
+        mission.id, mission.trace.registration, mission.trace.map_instance, mission.trace.map_version});
 }
 
 const Mission* MissionCatalog::last_service(const std::string& robot, const std::string& mission) const {

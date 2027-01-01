@@ -66,13 +66,43 @@ TEST_CASE("The three renewal triggers are independent and combine into a single 
     }
 }
 
-TEST_CASE("The next confirmed node can be enough even with no guaranteed edge observations", "[extension]") {
+TEST_CASE("Renew before the next node reaches the threshold without a base request", "[extension]") {
     auto fleet = straight_road();
     fleet.at_node(1);
+    REQUIRE_FALSE(fleet.sample().extension_requested);
+    const auto result = select_base(fleet, nodes_only);
+    const auto& review = result.motion.front().base_review;
+    REQUIRE(review);
+    CHECK(review->remaining_m == 6.);
+    CHECK(review->next_state_distance_m == 2.);
+    CHECK_FALSE(review->threshold_reached);
+    CHECK(review->threshold_ahead);
+    CHECK_FALSE(review->last_chance());
+    CHECK(review->due());
+    CHECK(result.plans.front().decision == Decision::Extend);
+    CHECK(result.plans.front().base_end == 5);
+}
+
+TEST_CASE("Advance renewal waits for the occupied stop to clear", "[extension]") {
+    auto fleet = straight_road();
+    fleet.at_node(1);
+    fleet.context().occupied.push_back(location(10.).area);
+    const auto held = select_base(fleet, nodes_only);
+    REQUIRE(held.motion.front().base_review->threshold_ahead);
+    CHECK(held.plans.front().required.empty());
+    CHECK(held.plans.front().base_end == 4);
+    fleet.context().occupied.clear();
+    CHECK(select_base(fleet, nodes_only).plans.front().decision == Decision::Extend);
+}
+
+TEST_CASE("The next confirmed node can be enough even with no guaranteed edge observations", "[extension]") {
+    auto fleet = straight_road();
+    fleet.at_node(0);
     fleet.sample().speed_mps.reset();
     const auto result = select_base(fleet, nodes_only);
     REQUIRE(result.motion.front().base_review);
     CHECK_FALSE(result.motion.front().base_review->last_chance());
+    CHECK_FALSE(result.motion.front().base_review->due());
     CHECK(result.plans.front().reason == FlowReason::BaseSufficient);
 }
 

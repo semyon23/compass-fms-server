@@ -107,6 +107,12 @@ MapResult<Handling> PreparedRequest::observe(MapPlanningContext& map, const Tick
     const auto observed = start_times(status);
     if (!observed) return std::unexpected(PlanningFailure{MapFailure::WrongExecution});
     if (!acknowledged_) {
+        // Пока Extend в пути, поток ещё может нести прогресс предыдущей выдачи.
+        const auto* step = step_for(*draft_, status);
+        if (draft_->previous && step && step->has_move() && status.state() == api::MISSION_STATE_RUNNING &&
+            step->state() == api::STEP_STATE_RUNNING && status.current_node_id() == step->node_id() &&
+            step->move().revision() == draft_->previous->issued.id.revision)
+            return Handling::AwaitingDispatch;
         // Поток может опередить RPC. Сохраняем один статус без изменения прав на карте.
         early_status_ = status;
         return Handling::AwaitingDispatch;

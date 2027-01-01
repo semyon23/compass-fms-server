@@ -20,13 +20,31 @@ SippFixture parked(NetworkDefinition map = timed_path()) {
     return fleet;
 }
 
-auto evaluator(const SippFixture& fleet, Milliseconds latest = 60s) {
+auto evaluator(const SippFixture& fleet, const RoutingWindow& window) {
     return fleet.planner.prepare_routes(std::make_shared<const PlanningEnvironment>(fleet.environment),
         std::make_shared<const PlanningSnapshot>(fleet.snapshot), std::make_shared<const PlanningState>(fleet.state),
-        RoutingWindow{latest, StopContext{}});
+        window);
+}
+
+auto evaluator(const SippFixture& fleet, Milliseconds latest = 60s) {
+    return evaluator(fleet, RoutingWindow{latest, StopContext{}});
 }
 
 const RouteProbe first{"M1", "R1", "D", "D"};
+
+TEST_CASE("Both route probes allow a long drive with no waiting and respect explicit deadlines", "[assignment]") {
+    auto fleet = parked();
+    fleet.robot().load_speed_limit_mps = 0.125;
+    const std::array probes{first};
+    auto fixed = evaluator(fleet, 60s).value();
+    auto dynamic = evaluator(fleet, RoutingWindow::for_route(0ms, StopContext{})).value();
+    for (auto mode : {ProbeMode::LowerBound, ProbeMode::WithTraffic}) {
+        const auto rejected = fixed.evaluate_routes(mode, probes);
+        CHECK(rejected.results.at(0).outcome == std::unexpected(PlanningError::NoRouteWithinWindow));
+        const auto accepted = dynamic.evaluate_routes(mode, probes);
+        CHECK(accepted.results.at(0).outcome.value().time == 96s);
+    }
+}
 
 TEST_CASE("A route batch reuses only matching reverse searches and includes load speed", "[assignment]") {
     auto fleet = parked();
@@ -159,6 +177,11 @@ TEST_CASE("A crossing includes waiting once and preserves the other robot's issu
     CHECK(*prior == fleet.state);
     CHECK(prior->reservations.robots.at("R2").route->base_end == 1);
     CHECK(prior->reservations.robots.at("R1").committed.empty());
+    auto exact = evaluator(fleet, RoutingWindow::for_route(6s, StopContext{})).value();
+    auto short_wait = evaluator(fleet, RoutingWindow::for_route(5999ms, StopContext{})).value();
+    CHECK(exact.evaluate_routes(ProbeMode::WithTraffic, probes).results.at(0).outcome.value().time == 12s);
+    CHECK(short_wait.evaluate_routes(ProbeMode::WithTraffic, probes).results.at(0).outcome ==
+          std::unexpected(PlanningError::NoRouteWithinWindow));
 }
 
 TEST_CASE("An interrupted reverse search cannot publish incomplete bounds", "[assignment]") {
@@ -197,6 +220,11 @@ TEST_CASE("A batch rejects a different environment revision and an invalid time 
     SECTION("unbounded window") {
         const auto result = evaluator(fleet, Milliseconds::max());
         REQUIRE_FALSE(result.has_value());
+        CHECK(result.error() == PlanningError::InvalidTimeWindow);
+    }
+    SECTION("negative waiting allowance") {
+        const auto result = evaluator(fleet, RoutingWindow::for_route(-1ms, StopContext{}));
+        REQUIRE_FALSE(result);
         CHECK(result.error() == PlanningError::InvalidTimeWindow);
     }
 }

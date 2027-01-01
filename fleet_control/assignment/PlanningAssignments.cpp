@@ -135,9 +135,9 @@ Deferred synchronize(MapPlanningContext& map, const requirements::Stations& stat
     return std::move(input.deferred);
 }
 
-runtime::MissionSelection selection(const compass_config::Missions& settings, Milliseconds approach_window,
+runtime::MissionSelection selection(const compass_config::Missions& settings, Milliseconds waiting_allowance,
                                     std::function<void(MapResult<Applied>)> complete) {
-    return {runtime::assignment_policy(settings, approach_window), selected, std::move(complete)};
+    return {runtime::assignment_policy(settings, waiting_allowance), selected, std::move(complete)};
 }
 
 } // namespace fleet_control::planning::assignment

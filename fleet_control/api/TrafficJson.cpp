@@ -103,6 +103,7 @@ json base_reasons(traffic::Decision choice, const std::optional<traffic::BaseRev
     if (choice == traffic::Decision::Start) reasons.push_back("START");
     if (base) {
         if (base->threshold_reached) reasons.push_back("THRESHOLD");
+        if (base->threshold_ahead) reasons.push_back("THRESHOLD_AHEAD");
         if (base->requested) reasons.push_back("NEW_BASE_REQUEST");
         if (base->last_chance()) reasons.push_back("LAST_CHANCE");
     }

@@ -34,9 +34,10 @@ std::optional<Issue> check_move(const traffic::PlanningEnvironment& environment,
         return Issue::WrongVisit;
     if (route.base_end > route.edges.size() || move.confirmed_visit > route.base_end) return Issue::OutsideBase;
     if (facts.idle && move.confirmed_visit != route.edges.size()) return Issue::WrongExecution;
-    if (!nonnegative(route.position_tolerance_m)) return Issue::InvalidState;
+    if (!nonnegative(route.stop_margin_m())) return Issue::InvalidState;
 
     const auto& graph = environment.network();
+    if (!graph.nodes.contains(facts.node_id)) return Issue::WrongVisit;
     if (move.confirmed_visit == 0) {
         if (facts.node_id != route.origin) return Issue::WrongVisit;
     } else {
@@ -75,8 +76,7 @@ execution(const traffic::PlanningEnvironment& environment, const SnapshotContext
     if (visit > 0) robot.incoming_edge_id = route.edges[visit - 1];
 
     // Список оставшихся рёбер сам по себе не подтверждает выезд из узла.
-    const auto& node = environment.network().nodes.at(facts.node_id).point;
-    const bool on_edge = !route.at_node(visit, node, facts.position);
+    const bool on_edge = !at_reported_node(environment, seen.state, route, visit);
     if (on_edge && !facts.next_edge) return std::unexpected(Problem{Issue::WrongEdge, robot.robot_id});
 
     route.max_observation_age = context.state_timeout;
@@ -87,6 +87,7 @@ execution(const traffic::PlanningEnvironment& environment, const SnapshotContext
     sample.visit = visit;
     sample.node_id = facts.node_id;
     sample.position = facts.position;
+    if (!route.position_tolerance_m && robot.geometry) sample.heading_rad = robot.geometry->heading_rad;
     if (on_edge) sample.edge_id = facts.next_edge->id;
     sample.speed_mps = facts.speed_mps;
     sample.connected = true;
@@ -107,6 +108,7 @@ bool continues(const ConfirmedMove& previous, const ConfirmedMove& next) {
         previous.mission_id != next.mission_id || previous.attempt != next.attempt ||
         previous.order_update > next.order_update ||
         previous.confirmed_visit > next.confirmed_visit || before.origin != after.origin ||
+        before.position_tolerance_m != after.position_tolerance_m ||
         before.start_position_tolerance_m != after.start_position_tolerance_m ||
         before.base_end > after.base_end) return false;
 
@@ -123,14 +125,23 @@ bool continues(const ConfirmedMove& previous, const ConfirmedMove& next) {
            std::equal(before.edges.begin(), before.edges.begin() + protected_end, after.edges.begin());
 }
 
+bool at_reported_node(const traffic::PlanningEnvironment& environment, const LiveState& state,
+                      const traffic::ExecutionState& route, std::size_t visit) {
+    const auto& nodes = environment.network().nodes;
+    const auto node = nodes.find(state.facts.node_id);
+    if (node == nodes.end()) return false;
+    const auto& geometry = state.robot.motion.geometry;
+    const auto& profiles = environment.profiles();
+    const auto profile = geometry ? profiles.find(geometry->profile_id) : profiles.end();
+    if (profile == profiles.end()) return false;
+    return route.at_node(visit, node->second.point, state.facts.position, &profile->second, geometry->heading_rad);
+}
+
 bool confirms_boundary(const traffic::PlanningEnvironment& environment, const LiveState& state,
                        const ConfirmedMove& move) {
     if (check_move(environment, state, move)) return false;
-    const auto& nodes = environment.network().nodes;
-    const auto node = nodes.find(move.confirmed_node);
-    if (node == nodes.end()) return false;
-    return move.issued.at_node(move.confirmed_visit, node->second.point, state.facts.position) ||
-           (!move.waiting_for_release && state.facts.next_edge.has_value());
+    return (!move.waiting_for_release && state.facts.next_edge.has_value()) ||
+           at_reported_node(environment, state, move.issued, move.confirmed_visit);
 }
 
 mission::RobotSnapshot assignment_robot(const RobotFrame& frame, bool fresh) {
@@ -189,6 +200,7 @@ std::expected<void, Problem> append_robot(const traffic::PlanningEnvironment& en
     if (node == environment.network().nodes.end()) return fail(Issue::UnknownNode);
 
     robot.node_id = facts.node_id;
+    if (frame.arrival_edge) robot.incoming_edge_id = frame.arrival_edge;
     robot.geometry->pending_loads = frame.pending_loads;
     if (frame.pending_speed_limit_mps) {
         if (!nonnegative(*frame.pending_speed_limit_mps) || *frame.pending_speed_limit_mps == 0.)
@@ -207,7 +219,7 @@ std::expected<void, Problem> append_robot(const traffic::PlanningEnvironment& en
     } else {
         const bool at_work = facts.operating && !facts.mission_id.empty();
         const auto& point = node->second.point;
-        const auto radius = context.start_position_tolerance_m.value_or(context.idle_tolerance_m);
+        const auto radius = context.start_position_tolerance_m.value_or(context.idle_tolerance_m.value_or(0.));
         if (moving(facts) || (!facts.idle && !at_work) || facts.route_pending || facts.next_edge ||
             !point.start_tolerance(radius).contains(point.position, facts.position))
             return fail(Issue::UnverifiedStop);
@@ -228,7 +240,7 @@ build_snapshots(const traffic::PlanningEnvironment& environment, const SnapshotC
     if (context.dispatch_instance.empty()) return std::unexpected(Problem{Issue::WrongSession, {}});
     if (context.state_timeout <= Milliseconds::zero() || context.clock.elapsed < Milliseconds::zero())
         return std::unexpected(Problem{Issue::InvalidTime, {}});
-    if (!nonnegative(context.minimum_robot_gap_m) || !nonnegative(context.idle_tolerance_m) ||
+    if (!nonnegative(context.minimum_robot_gap_m) || !nonnegative(context.idle_tolerance_m.value_or(0.)) ||
         (context.start_position_tolerance_m && !nonnegative(*context.start_position_tolerance_m)))
         return std::unexpected(Problem{Issue::InvalidState, {}});
 

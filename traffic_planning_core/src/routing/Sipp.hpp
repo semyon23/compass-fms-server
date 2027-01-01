@@ -38,6 +38,7 @@ struct TimedSearch {
     Milliseconds deadline;
     motion::ExitConstraints exits{};
     TimedOptions options{};
+    std::optional<Milliseconds> waiting_allowance{};
 };
 
 std::expected<RouteEstimate, PlanningError> sipp(const TimedSearch& search, SearchBudget& budget);

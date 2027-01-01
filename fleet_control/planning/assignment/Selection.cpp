@@ -182,9 +182,8 @@ assignment::Review PlanningCoordinator::assign(assignment::Work work, assignment
         return std::chrono::duration_cast<snapshots::Milliseconds>(now() - started) >= policy.time_limit;
     };
     const mission::PlanningOptions options{policy.protection_after_skips, policy.protection_after_wait, expired};
-    const auto deadline = work->source_->inputs.traffic.now + policy.approach_window;
-    const traffic::RoutingWindow window{deadline, traffic::StopContext{}, work->context_.idle_tolerance_m,
-                                        work->context_.start_position_tolerance_m};
+    const auto window = traffic::RoutingWindow::for_route(policy.waiting_allowance, traffic::StopContext{},
+        work->context_.idle_tolerance_m.value_or(0.), work->context_.start_position_tolerance_m);
     review.estimates_ = work->previous_.estimates;
     review.metrics_.reused_estimates = review.estimates_.size();
     SelectionCycle cycle{work->source_, window, options, review.metrics_, review.estimates_};

@@ -32,11 +32,11 @@ struct SippFixture : ReservationFixture {
     }
 
     auto search(const std::string& goal = "D", Milliseconds deadline = Milliseconds{60000},
-                std::optional<std::size_t> limit = {}) {
+                std::optional<std::size_t> limit = {}, std::optional<Milliseconds> allowance = {}) {
         const auto& graph = environment.network();
         const StopContext idle;
         const auto& surroundings = snapshot.executions.empty() ? idle : context();
-        const auto tolerance = snapshot.executions.empty() ? 0. : execution().position_tolerance_m;
+        const auto tolerance = snapshot.executions.empty() ? 0. : execution().stop_margin_m();
         auto space = routing::robot_space(graph, robot(), &environment.profiles().at("fork"), tolerance).value();
         routing::set_goals(space, goal).value();
         const auto pose = Pose{graph.nodes.at(robot().node_id).point.position, *robot().geometry->heading_rad};
@@ -46,7 +46,12 @@ struct SippFixture : ReservationFixture {
         const reservations::Resources resources(graph, snapshot);
         const reservations::Calendar calendar(obstacles, "R1", snapshot.now);
         routing::SearchBudget budget(limit);
-        return routing::sipp({space, resources, calendar, start, goal, deadline}, budget);
+        return routing::sipp({space, resources, calendar, start, goal, deadline, {}, {}, allowance}, budget);
+    }
+
+    auto search_with_wait(Milliseconds allowance, const std::string& goal = "D") {
+        const auto window = RoutingWindow::for_route(allowance);
+        return search(goal, window.latest_arrival, {}, window.waiting_allowance);
     }
 
     auto probe(std::string goal = "D", Milliseconds deadline = Milliseconds{60000},

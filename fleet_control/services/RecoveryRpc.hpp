@@ -4,14 +4,16 @@
 #include "maps/PlanningMaps.hpp"
 #include "missions/MissionStore.hpp"
 
+class MapStore;
+
 namespace fleet_control::planning::dispatch {
 
-[[nodiscard]] RecoveryTransport recovery_transport(Services& services, boost::asio::io_context& control);
+[[nodiscard]] RecoveryTransport recovery_transport(Services& services, boost::asio::io_context& control,
+                                                   MissionStore& missions, const MapStore& maps);
 
 struct RecoverySettings {
     snapshots::Milliseconds state_timeout;
-    snapshots::Milliseconds approach_window;
-    double tolerance_m;
+    snapshots::Milliseconds waiting_allowance;
 };
 
 [[nodiscard]] RecoveryOwner recovery_owner(runtime::PlanningRuntime& runtime, std::string map_id,

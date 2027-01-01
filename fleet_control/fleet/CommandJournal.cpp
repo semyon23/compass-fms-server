@@ -12,6 +12,15 @@
 #include <utility>
 
 namespace fleet_control::planning::dispatch {
+namespace journal {
+
+constexpr auto route_geometry = "route_geometry";
+
+nlohmann::json saved_tolerance(std::optional<double> tolerance) {
+    return tolerance ? nlohmann::json(*tolerance) : nlohmann::json(route_geometry);
+}
+
+} // namespace journal
 namespace {
 
 namespace db = fms::database::v1;
@@ -41,10 +50,10 @@ Json metadata(const Command& command) {
     for (const auto& [visit, id] : path.station_visits) stations.push_back({visit, id});
     Json result{{"schema", schema}, {"environment_revision", path.id.environment.revision},
             {"assignment", binding.source.sequence}, {"target", pair.target_id}, {"arrival", pair.arrival_node_id},
-            {"window_ms", binding.approach_window.count()}, {"order", path.id.order_id},
+            {"window_ms", binding.waiting_allowance.count()}, {"order", path.id.order_id},
             {"update", command.order_update}, {"step_index", binding.step.index}, {"step_attempt", binding.step.attempt},
             {"confirmed_visit", command.previous ? command.previous->confirmed_visit : 0},
-            {"tolerance_m", path.position_tolerance_m}, {"stations", std::move(stations)}};
+            {"tolerance_m", journal::saved_tolerance(path.position_tolerance_m)}, {"stations", std::move(stations)}};
     if (path.start_position_tolerance_m) result["start_position_tolerance_m"] = *path.start_position_tolerance_m;
     return result;
 }
@@ -68,16 +77,16 @@ bool read_metadata(const Entry& entry, const traffic::PlanningEnvironment& envir
         !number(json.at("assignment"), UINT64_MAX) || json.at("assignment") == 0 ||
         !number(json.at("window_ms"), snapshots::Milliseconds::max().count()) || json.at("window_ms") == 0 ||
         !number(json.at("update"), UINT32_MAX) || !number(json.at("confirmed_visit"), UINT32_MAX) ||
-        !json.at("stations").is_array() || !json.at("tolerance_m").is_number()) return false;
+        !json.at("stations").is_array()) return false;
     const auto& job = binding.mission;
     auto& pair = binding.assignment.candidate;
     const auto sequence = json.at("assignment").get<std::uint64_t>();
     const auto window = snapshots::Milliseconds{json.at("window_ms").get<std::int64_t>()};
     if (row.kind() == db::CONTROL_COMMAND_KIND_ADD_MISSION) {
         binding.source = {environment.id, sequence};
-        binding.approach_window = window;
+        binding.waiting_allowance = window;
         pair = {job.mission_id, row.robot_id(), json.at("target").get<std::string>(), json.at("arrival").get<std::string>()};
-    } else if (sequence != binding.source.sequence || window != binding.approach_window) return false;
+    } else if (sequence != binding.source.sequence || window != binding.waiting_allowance) return false;
     const auto target = binding.destination();
     if (!target || json.at("target") != target->target_id || json.at("arrival") != target->arrival_node_id ||
         !std::ranges::contains(environment.network().destinations(target->target_id), target->arrival_node_id)) return false;
@@ -86,8 +95,11 @@ bool read_metadata(const Entry& entry, const traffic::PlanningEnvironment& envir
     path.id = {environment.id, row.robot_id(), json.at("order").get<std::string>(), current.id(), row.revision()};
     if (path.id.order_id != current.order(job.mission_id)) return false;
     grant.step_index = current.index;
-    path.position_tolerance_m = json.at("tolerance_m").get<double>();
-    if (!std::isfinite(path.position_tolerance_m) || path.position_tolerance_m < 0.) return false;
+    const auto& tolerance = json.at("tolerance_m");
+    if (tolerance == journal::route_geometry) path.position_tolerance_m.reset();
+    else if (tolerance.is_number()) path.position_tolerance_m = tolerance.get<double>();
+    else return false;
+    if (!std::isfinite(path.stop_margin_m()) || path.stop_margin_m() < 0.) return false;
     if (const auto it = json.find("start_position_tolerance_m"); it != json.end()) {
         if (!it->is_number()) return false;
         const auto radius = it->get<double>();

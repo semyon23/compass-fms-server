@@ -74,10 +74,10 @@ struct AutomaticPlanning {
 // Параметры прошли проверку при чтении конфигурации. Часы и номер снимка задаёт владелец.
 [[nodiscard]] Search search_options(const compass_config::Traffic& traffic);
 [[nodiscard]] assignment::Policy assignment_policy(const compass_config::Missions& settings,
-                                                    snapshots::Milliseconds approach_window);
+                                                    snapshots::Milliseconds waiting_allowance);
 [[nodiscard]] traffic_planning_core::BaseHorizon base_horizon(const compass_config::Traffic& traffic);
 [[nodiscard]] AutomaticPlanning movement_cycle(const compass_config::Control& control,
-                                                std::string dispatch_instance, double idle_tolerance_m,
+                                                std::string dispatch_instance,
                                                 std::function<void(MapResult<>)> assessed);
 
 // Обработчик видит результат каждого State до чтения следующего сообщения карты.

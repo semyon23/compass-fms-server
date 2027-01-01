@@ -22,7 +22,7 @@ class PlanningCoordinator;
 namespace assignment {
 
 struct Policy {
-    snapshots::Milliseconds approach_window{}; // Горизонт движения задаёт вызывающая сторона.
+    snapshots::Milliseconds waiting_allowance{}; // Запас на все ожидания до одной цели.
     snapshots::Milliseconds time_limit{50};
     std::size_t protection_after_skips{2};
     snapshots::Milliseconds protection_after_wait{std::chrono::seconds{60}};
@@ -94,7 +94,7 @@ struct Binding {
     traffic_planning_core::SnapshotId source;
     mission_planning_core::MissionRequest mission;
     mission_planning_core::Assignment assignment;
-    snapshots::Milliseconds approach_window{};
+    snapshots::Milliseconds waiting_allowance{};
     Step step{};
 
     [[nodiscard]] std::optional<mission_planning_core::Candidate> destination() const;

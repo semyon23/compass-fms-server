@@ -36,6 +36,7 @@ struct RobotFrame {
     std::vector<traffic_planning_core::LoadFootprint> pending_loads{};
     std::optional<double> pending_speed_limit_mps{};
     bool pending_command{};
+    std::optional<std::string> arrival_edge{};
 };
 
 struct SnapshotContext {
@@ -43,7 +44,7 @@ struct SnapshotContext {
     std::uint64_t sequence{};
     ClockSample clock;
     Milliseconds state_timeout{};
-    double idle_tolerance_m{};
+    std::optional<double> idle_tolerance_m{};
     double minimum_robot_gap_m{};
     std::optional<double> start_position_tolerance_m{};
 };
@@ -58,6 +59,10 @@ struct PlanningSnapshots {
     mission_planning_core::AssignmentSnapshot assignments;
     traffic_planning_core::PlanningSnapshot traffic;
 };
+
+[[nodiscard]] bool at_reported_node(const traffic_planning_core::PlanningEnvironment& environment,
+                                    const LiveState& state, const traffic_planning_core::ExecutionState& route,
+                                    std::size_t visit);
 
 [[nodiscard]] bool confirms_boundary(const traffic_planning_core::PlanningEnvironment& environment,
                                       const LiveState& state, const ConfirmedMove& move);

@@ -53,6 +53,7 @@ struct MotionObservation {
     bool connected{};
     bool localized{};
     bool extension_requested{}; // Запрос из этого наблюдения текущего исполнения.
+    std::optional<double> heading_rad{}; // Курс именно этого наблюдения при повторной проверке пути.
     bool operator==(const MotionObservation&) const = default;
 };
 
@@ -96,7 +97,7 @@ struct ExecutionState {
     std::size_t base_end{}; // Индекс последнего выданного узла. После него идёт изменяемый путь.
     std::optional<MotionObservation> observation{};
     Milliseconds max_observation_age{};
-    double position_tolerance_m{};
+    std::optional<double> position_tolerance_m{}; // Явный допуск ранее выданного пути, если он задан.
     std::optional<StopContext> surroundings{};
     std::vector<Operation> operations{}; // Только незавершённые операции.
     bool command_pending{};
@@ -107,7 +108,9 @@ struct ExecutionState {
     std::map<std::size_t, std::string> station_visits{};
     ExtensionAccess extension_access{ExtensionAccess::Allowed};
     std::optional<double> start_position_tolerance_m{}; // Для старых заказов действует допуск исполнения.
-    [[nodiscard]] bool at_node(std::size_t visit, const Node& node, Point position) const;
+    [[nodiscard]] double stop_margin_m() const { return position_tolerance_m.value_or(0.); }
+    [[nodiscard]] bool at_node(std::size_t visit, const Node& node, Point position,
+                               const GeometryProfile* profile = nullptr, std::optional<double> heading = {}) const;
     bool operator==(const ExecutionState&) const = default;
 };
 
@@ -136,8 +139,9 @@ struct BaseReview {
     double next_state_distance_m{}; // Верхняя оценка пути до следующего подтверждения.
     bool threshold_reached{};
     bool requested{};
+    bool threshold_ahead{}; // При следующем гарантированном наблюдении остаток уже достигнет порога.
     bool last_chance() const { return remaining_m <= next_state_distance_m; }
-    bool due() const { return threshold_reached || requested || last_chance(); }
+    bool due() const { return threshold_reached || requested || last_chance() || threshold_ahead; }
     bool operator==(const BaseReview&) const = default;
 };
 

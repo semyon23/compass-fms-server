@@ -34,8 +34,7 @@ MapResult<> MapPlanningContext::synchronize_step(const assignment::Binding& bind
 
     auto next = *robot.binding;
     next.step = binding.step;
-    const auto& node = environment_->network().nodes.at(move.confirmed_node).point;
-    if (!move.issued.at_node(move.confirmed_visit, node, facts.position) ||
+    if (!snapshots::at_reported_node(*environment_, seen.state, move.issued, move.confirmed_visit) ||
         seen.sequence <= robot.move_sequence || facts.operating || facts.driving ||
         facts.speed_mps.value_or(0.) != 0. || facts.angular_speed.value_or(0.) != 0. ||
         !next.follows(*robot.binding, before, move) || !may_move(next)) return invalid;
@@ -44,6 +43,8 @@ MapResult<> MapPlanningContext::synchronize_step(const assignment::Binding& bind
 
     // Перед следующим продлением ядро должно принять новую защиту и снять старую в одном расчёте.
     robot.retired = before.issued.id;
+    if (next.step.index != robot.binding->step.index)
+        robot.remember_arrival(before.issued, before.issued.base_end);
     robot.wait.interrupt(observations_.waits());
     robot.settled.reset();
     robot.diagnostics = {};
