@@ -21,7 +21,7 @@ public:
     wire::AddMissionResponse accept(const wire::AddMissionRequest& request);
     wire::ExtendMissionResponse accept(const wire::ExtendMissionRequest& request);
     void accept(const wire::CancelMissionRequest& request);
-    void arrive_at_boundary();
+    void arrive_at_b();
     void confirm_extension();
     void finish();
     void reconnect();

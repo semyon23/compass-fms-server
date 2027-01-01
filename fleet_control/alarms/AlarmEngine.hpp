@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "alarms/AlarmRules.hpp"
-#include "traffic/TrafficWarnings.hpp"
+#include "alarms/MovementWarnings.hpp"
 #include "services/Services.hpp"
 
 // Тревоги (M-5, контракт 8): что требует человека. Правила — AlarmRules; здесь — их жизнь:
@@ -36,7 +36,9 @@ public:
     void keep_only(const std::set<std::string>& robot_ids);   // остальных роботов в fms уже нет
     void set_dispatch_connected(bool connected);
 
-    using TrafficWarning = traffic::TrafficWarning;
+    using TrafficWarning = fleet_control::alarms::TrafficWarning;
+    void on_movement(const fleet_control::planning::movement::Status& status);
+    void remove_map(const std::string& map);
     // Снимок только из завершённого прохода штатного планирования.
     void set_traffic_warnings(std::span<const TrafficWarning> warnings);
 
@@ -44,6 +46,7 @@ public:
     std::optional<fms::database::v1::AlarmRecord> ack(const std::string& alarm_id, const std::string& by);
 
 private:
+    fleet_control::alarms::MovementWarnings movement_warnings_;
     struct Waiting {             // условие есть, задержка ещё не прошла
         AlarmCondition condition;
         std::string robot_id;    // "" — системная

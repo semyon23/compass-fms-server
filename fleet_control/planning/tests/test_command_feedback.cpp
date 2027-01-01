@@ -49,6 +49,99 @@ void receive(MapPlanningContext& map, snapshots::LiveState state, snapshots::Mil
 const RobotReply accepted{RobotReply::Result::Accepted, 0, "A"};
 const RobotReply rejected{RobotReply::Result::Rejected, 0, "A"};
 
+TEST_CASE("Progress on an accepted order needs matching State and Dispatch before extending at B") {
+    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    auto& map = add(registry);
+    park(map);
+    map.set_queue({{request("M", "C")}, {}});
+    const auto ticket = reserve_one(map);
+    REQUIRE(ticket->command->next.base_end == 1);
+    map.take_command(ticket, 2s).value();
+    REQUIRE(map.report_command(ticket, accepted, 2s).value() == Handling::AwaitingState);
+    receive(map, started(map, ticket), 2010ms);
+    const auto installed = map.state();
+
+    auto at_b = map.observation("R6")->state;
+    at_b.facts.node_id = "B";
+    at_b.facts.node_sequence = 2;
+    at_b.facts.position.x = 4.;
+    at_b.facts.next_edge.reset();
+    at_b.facts.extension_requested = true;
+    const RobotReply stop{RobotReply::Result::Accepted, 1, "B", true};
+    auto settings = fixture::context;
+    settings.clock = {fixture::arrival.wall + 20ms, 2020ms};
+    const auto check_hold = [&] {
+        const auto work = map.begin(settings, dispatch::Mode::Prepare).value();
+        CHECK(work->holds.at("R6") == movement::Hold::AwaitingProgress);
+        REQUIRE(work->inputs.traffic.executions.size() == 1);
+        CHECK(work->inputs.traffic.executions.front().extension_access == traffic::ExtensionAccess::ProtectOnly);
+        CHECK(work->inputs.traffic.movements.empty());
+        REQUIRE(map.abandon(work->id()));
+        CHECK_FALSE(map.command_offers());
+    };
+    SECTION("State arrives first") {
+        receive(map, at_b, 2020ms);
+        check_hold();
+        CHECK(map.report_command(ticket, stop, 2030ms).value() == Handling::Progress);
+    }
+    SECTION("Dispatch arrives first") {
+        CHECK(map.report_command(ticket, stop, 2020ms).value() == Handling::AwaitingState);
+        check_hold();
+        receive(map, at_b, 2030ms);
+    }
+    CHECK(map.report_command(ticket, stop, 2030ms).value() == Handling::Duplicate);
+    fails_with(map.report_command(ticket, accepted, 2030ms), MapFailure::InvalidCommand);
+    CHECK(map.state() == installed);
+
+    settings.clock = {fixture::arrival.wall + 30ms, 2030ms};
+    const auto work = map.begin(settings, dispatch::Mode::Prepare).value();
+    map.finish(work->assess({256}), 2030ms).value();
+    const auto offers = map.command_offers();
+    REQUIRE(offers);
+    const auto& next = *offers->commands.at("R6");
+    CHECK(next.decision == traffic::Decision::Extend);
+    CHECK(next.previous_end() == 1);
+    CHECK(next.next.base_end == 2);
+    const auto status = map.movement_status();
+    REQUIRE(status.routes.size() == 1);
+    CHECK(status.routes.front().progress_source == "mission_stream");
+    CHECK(status.routes.front().nodes == std::vector<std::string>{"B"});
+    CHECK(status.routes.front().edges.empty());
+    CHECK(status.routes.front().planned_edges == std::vector<std::string>{"bc"});
+}
+
+TEST_CASE("An intermediate visit advances the view once and cannot expand the accepted base") {
+    PlanningRegistry registry{horizon};
+    auto& map = add(registry);
+    park(map);
+    map.set_queue({{request("M", "C")}, {}});
+    const auto ticket = reserve_one(map);
+    REQUIRE(ticket->command->next.base_end == 2);
+    map.take_command(ticket, 2s).value();
+    receive(map, started(map, ticket), 2010ms);
+    REQUIRE(map.report_command(ticket, accepted, 2010ms).value() == Handling::Accepted);
+    const auto before = map.state();
+    const auto invalid = [&](RobotReply reply) {
+        fails_with(map.report_command(ticket, reply, 2010ms), MapFailure::InvalidCommand);
+    };
+    invalid({RobotReply::Result::Accepted, 1, "C"});
+    invalid({RobotReply::Result::Accepted, 1, "B", true});
+    invalid({RobotReply::Result::Accepted, 1, "B", false, 1});
+    invalid({RobotReply::Result::Accepted, 3, "D"});
+    auto state = map.observation("R6")->state;
+    state.facts.node_id = "B";
+    state.facts.node_sequence = 2;
+    state.facts.position.x = 4.;
+    state.facts.next_edge = snapshots::ReleasedEdge{"bc", 3};
+    receive(map, std::move(state), 2020ms);
+    const RobotReply visit{RobotReply::Result::Accepted, 1, "B"};
+    CHECK(map.report_command(ticket, visit, 2600ms).value() == Handling::AwaitingState);
+    CHECK(map.movement_status().routes.at(0).edges.size() == 2);
+    receive(map, map.observation("R6")->state, 2610ms);
+    CHECK(map.movement_status().routes.at(0).edges == std::vector<std::string>{"bc"});
+    CHECK(map.state() == before);
+}
+
 TEST_CASE("One robot accepts and the other loses its response before refusing the start") {
     PlanningRegistry registry{horizon};
     auto& map = parallel(registry);

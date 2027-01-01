@@ -59,7 +59,7 @@ private:
     [[nodiscard]] MapResult<Handling> confirm_delivery(MapPlanningContext& map, const Ticket& ticket,
         std::optional<StartTimes> started, snapshots::Milliseconds now);
     [[nodiscard]] MapResult<Handling> report(MapPlanningContext& map, const Ticket& ticket,
-        const fms::v1::MissionStatus& status, snapshots::Milliseconds now) const;
+        const fms::v1::MissionStatus& status, snapshots::Milliseconds now, RobotReply::Source source) const;
 
     std::shared_ptr<const traffic_planning_core::PlanningEnvironment> environment_;
     Draft draft_;

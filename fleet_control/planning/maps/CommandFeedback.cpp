@@ -60,8 +60,10 @@ MapResult<Handling> MapPlanningContext::report_command(const dispatch::Ticket& t
     auto& robot = it->second;
     if (recovering(id) && report != dispatch::Report{Delivery::CancelledBeforeSend})
         return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired, id});
-    if (robot.settled && robot.settled->ticket == ticket && robot.settled->report == report)
-        return Handling::Duplicate;
+    if (robot.settled && robot.settled->ticket == ticket) {
+        if (robot.settled->report == report) return Handling::Duplicate;
+        return report_progress(robot, report, now);
+    }
     if (!robot.pending || robot.pending->ticket != ticket) return invalid;
     auto& pending = *robot.pending;
     if (now < pending.handed_at.value_or(pending.installed_at))
@@ -97,6 +99,54 @@ MapResult<Handling> MapPlanningContext::report_command(const dispatch::Ticket& t
     }
     pending.reply = reply;
     return reconcile_command(robot, now);
+}
+
+// За одну ревизию робот может пройти несколько узлов. Повторно применять квитанцию нельзя.
+MapResult<Handling> MapPlanningContext::report_progress(Robot& robot, const dispatch::Report& report,
+                                                        Milliseconds now) {
+    auto& settled = *robot.settled;
+    const auto& command = *settled.ticket->command;
+    const auto* previous = std::get_if<RobotReply>(&settled.report);
+    const auto* next = std::get_if<RobotReply>(&report);
+    const auto invalid = std::unexpected(PlanningFailure{MapFailure::InvalidCommand, command.next.id.robot_id});
+    if (robot.pending || !robot.move || !previous || !next ||
+        previous->result != RobotReply::Result::Accepted || next->result != RobotReply::Result::Accepted ||
+        next->add_attempt != previous->add_attempt || robot.move->issued.id != command.next.id ||
+        next->visit < previous->visit || next->visit < robot.move->confirmed_visit ||
+        !matches_visit(environment_->network(), command, *next)) return invalid;
+    // Одинаковое подтверждение может прийти и из потока, и из адресного чтения.
+    if (previous->visit == next->visit && previous->waiting_for_release == next->waiting_for_release)
+        return Handling::Duplicate;
+    if (previous->waiting_for_release && !next->waiting_for_release) return invalid;
+    if (now < robot.history.latest()->observed_at) return invalid;
+
+    settled.report = report;
+    settled.awaiting_progress = true;
+    ++robot.revision;
+    traffic_changed();
+    return reconcile_progress(robot, now);
+}
+
+Handling MapPlanningContext::reconcile_progress(Robot& robot, Milliseconds now) {
+    auto& settled = *robot.settled;
+    const auto& seen = *robot.history.latest();
+    if (!robot.move || !robot.verified || robot.expired || seen.observed_at > now ||
+        now - seen.observed_at > settled.state_timeout) return Handling::AwaitingState;
+
+    const auto& reply = std::get<RobotReply>(settled.report);
+    const auto& command = *settled.ticket->command;
+    if (robot.move->issued.id != command.next.id || robot.move->order_update != command.order_update ||
+        robot.move->confirmed_visit > reply.visit) return Handling::AwaitingState;
+    auto next = *robot.move;
+    next.confirmed_visit = reply.visit;
+    next.confirmed_node = reply.node;
+    next.waiting_for_release = reply.waiting_for_release;
+    if (!snapshots::confirms_boundary(*environment_, seen.state, next)) return Handling::AwaitingState;
+
+    robot.move = std::move(next);
+    settled.awaiting_progress = false;
+    robot.observe_wait(*environment_, observations_.waits(), *robot.move);
+    return Handling::Progress;
 }
 
 MapResult<Handling> MapPlanningContext::reconcile_command(Robot& robot, Milliseconds now) {
@@ -140,7 +190,7 @@ MapResult<Handling> MapPlanningContext::apply_outcome(Robot& robot, Handling out
     } else {
         dispatch::Report final = Delivery::CancelledBeforeSend;
         if (pending.reply) final = std::move(*pending.reply);
-        robot.settled = SettledCommand{pending.ticket, std::move(final)};
+        robot.settled = SettledCommand{pending.ticket, std::move(final), pending.state_timeout};
         if (outcome == Handling::Accepted && !move) {
             // До подтверждения стоянки в новом расчёте все выданные права сохраняются.
             robot.wait.interrupt(observations_.waits());

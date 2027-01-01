@@ -20,6 +20,7 @@
 #include "api/AlarmApi.hpp"
 #include "assignment/MissionAssigner.hpp"
 #include "assignment/PlanningAssignments.hpp"
+#include "planning/runtime/PlanningRuntime.hpp"
 #include "service_startup.hpp"
 #include "fleet/FleetSync.hpp"
 #include "fleet/FetchProfile.hpp"
@@ -80,8 +81,7 @@ int main(int argc, char** argv) {
         const auto report = [](const std::string& id, const std::string& issue) {
             spdlog::warn("[planning_inputs] {}: {}", id, issue);
         };
-        planning::PlanningRegistry registry{traffic_planning_core::BaseHorizon{
-            config.service.traffic.base_length_m, config.service.traffic.base_extension_threshold_m}};
+        planning::PlanningRegistry registry{planning::runtime::base_horizon(config.service.traffic)};
         planning::PlanningMaps environments{registry, report};
         planning::PlanningFleet fleet{environments, config.service.monitoring.state_timeout, sample_clocks,
             [&](planning::ProfileRequest request) {
@@ -152,7 +152,13 @@ int main(int argc, char** argv) {
         MissionApi mission_api{services, missions,
             [&maps](const auto& map, auto stops) { return maps.check_mission(map, stops); },
             [&runner](const std::string& id) { return runner.cancel(id); }, router};
-        RouteApi route_api{runner, router};
+        RouteApi route_api{
+            [&runner](const auto& map) { return runner.routes(map); },
+            [&runner](const auto& mission, const auto& robot) {
+                const auto assessment = runner.assess_route(mission, robot);
+                return RouteApi::Assessment{assessment.route.granted, assessment.route.reason,
+                                            assessment.instance, assessment.revision};
+            }, router};
         HttpServer http_server{{asio::ip::make_address(http.listen), http.client.port}, io_context, router};
 
         http_server.start();

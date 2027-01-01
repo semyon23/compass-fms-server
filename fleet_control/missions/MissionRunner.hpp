@@ -22,6 +22,7 @@
 #include "missions/MissionStore.hpp"
 #include "missions/WorkPoint.hpp"
 #include "missions/RouteParts.hpp"
+#include "planning/movement/Status.hpp"
 #include "missions/RecoveryAssessment.hpp"
 #include "missions/ExecutionRecovery.hpp"
 #include "missions/RecoveryInventoryCache.hpp"
@@ -131,24 +132,7 @@ public:
                                           ForecastScope scope = ForecastScope::Missions) const;
 
     // c2. Маршруты роботов для UI (GET /routes): что осталось проехать по текущему шагу и цели шагов
-    struct RobotRoute {
-        std::string progress_source = "last_known";
-        std::string robot_id;
-        std::string map_id;
-        std::string mission_id;
-        int step_index = 0;
-
-        // Оставшаяся разрешённая часть пути.
-        std::vector<std::string> nodes;
-        std::vector<std::string> edges;
-
-        // Ещё не разрешённая часть пути.
-        std::vector<std::string> planned_nodes;
-        std::vector<std::string> planned_edges;
-
-        std::vector<std::string> goals;
-        std::string next_mission_id;
-    };
+    using RobotRoute = fleet_control::planning::movement::Route;
     std::vector<RobotRoute> routes(const std::string& map_id);   // map_id "" — все карты
 
 private:

@@ -67,16 +67,18 @@ using Tickets = std::vector<Ticket>;
 // Ответ RPC не удостоверяет приём заказа роботом.
 enum class Delivery { CancelledBeforeSend, Acknowledged, Unknown };
 enum class Handling {
-    CancelledBeforeSend, AwaitingDispatch, AwaitingRobot, Unknown, AwaitingState, Accepted, Rejected, Duplicate
+    CancelledBeforeSend, AwaitingDispatch, AwaitingRobot, Unknown, AwaitingState, Accepted, Rejected, Duplicate, Progress
 };
 
 struct RobotReply {
     enum class Result { Accepted, Rejected, Completed };
+    enum class Source { MissionStream, ScopedRead };
     Result result;
     std::size_t visit;
     std::string node;
     bool waiting_for_release{};
     std::uint32_t add_attempt{};
+    Source source{Source::MissionStream};
     bool operator==(const RobotReply&) const = default;
 };
 

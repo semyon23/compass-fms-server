@@ -313,6 +313,12 @@ TEST_CASE("The detour starts after B, keeps the issued A-B and reaches the origi
     CHECK(ticket->command->next.edges == std::vector<std::string>{"ab", "bd", "dc"});
     CHECK(ticket->command->next.issued_speed_limits_mps.front() == .75);
     CHECK_FALSE(ticket->command->next.surroundings->first_blocked_edge);
+    // Пока нет подтверждения новой ревизии, на карте остаётся прежний хвост B-C.
+    const auto routes = map.movement_status().routes;
+    REQUIRE(routes.size() == 1);
+    CHECK(routes.front().nodes == std::vector<std::string>{"B"});
+    CHECK(routes.front().edges.empty());
+    CHECK(routes.front().planned_edges == std::vector<std::string>{"bc"});
     CHECK(map.state().reservations.robots.at("R6").route->base_end == 1);
 }
 
@@ -509,6 +515,11 @@ TEST_CASE("A lost RPC requires a scoped read of the exact route before accepting
         CHECK(route.base_end == 2);
         CHECK(route.execution.revision == 8);
         CHECK_FALSE(route.pending);
+        auto settings = fixture::context;
+        settings.clock = {fixture::arrival.wall + 10ms, 2010ms};
+        const auto work = map.begin(settings).value();
+        map.finish(work->assess({256}), 2010ms).value();
+        CHECK(map.movement_status().routes.at(0).progress_source == "scoped_read");
         return;
     }
     SECTION("wrong dispatch") { current.set_instance_id("dispatch-2"); }

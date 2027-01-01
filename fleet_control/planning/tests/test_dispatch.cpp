@@ -229,6 +229,8 @@ TEST_CASE("An automatic map reviews installed rights without repeating the comma
     };
     auto runtime = control.start(1, std::move(operations), 60s);
     AutomaticPlanning options{fixture::context, {256}, [&](auto result) { reviews.push_back(std::move(result)); }};
+    std::vector<movement::Status> published;
+    options.published = [&](const auto& status) { published.push_back(status); };
     options.missions = MissionSelection{assignment_test::policy, assignment_test::proposed,
                                        [](auto result) { (void)result.value(); }};
     options.commands = CommandSelection{
@@ -241,6 +243,13 @@ TEST_CASE("An automatic map reviews installed rights without repeating the comma
     REQUIRE(control.until([&] { return reviews.size() >= 3; }));
     REQUIRE(batches.size() == 1);
     REQUIRE(batches.front().value().size() == 1);
+    REQUIRE_FALSE(published.empty());
+    const auto& status = published.back();
+    REQUIRE(status.source);
+    CHECK(status.source->environment == original);
+    REQUIRE(status.routes.size() == 1);
+    CHECK(status.routes.front().edges.empty());
+    CHECK(status.routes.front().planned_edges == std::vector<std::string>{"ab"});
     CHECK(reviews.back().has_value());
     const auto ticket = batches.front().value().front();
     const auto count = reviews.size();

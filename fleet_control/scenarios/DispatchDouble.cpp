@@ -61,11 +61,11 @@ wire::AddMissionResponse DispatchDouble::accept(const wire::AddMissionRequest& r
     return reply;
 }
 
-void DispatchDouble::arrive_at_boundary() {
+void DispatchDouble::arrive_at_b() {
     auto& move = progress();
     move.set_last_node_index(1);
     move.set_last_node_id("B");
-    move.set_waiting_for_release(true);
+    move.set_waiting_for_release(move.released_nodes() == 2);
 }
 
 wire::ExtendMissionResponse DispatchDouble::accept(const wire::ExtendMissionRequest& request) {

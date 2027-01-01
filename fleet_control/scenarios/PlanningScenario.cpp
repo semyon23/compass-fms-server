@@ -19,13 +19,20 @@ namespace {
 using namespace std::chrono_literals;
 namespace fixture = maps_test::fixture;
 
-compass_config::Traffic settings() {
-    compass_config::Traffic result;
+compass_config::Control settings() {
+    compass_config::Control control;
+    control.monitoring.state_timeout = fixture::context.state_timeout;
+    control.missions = {50ms, 2, 60s, 300s};
+    auto& result = control.traffic;
+    result.pbs_max_branches = 256;
+    result.route_switch_margin = 1s;
+    result.max_priority_passes = 2;
+    result.minimum_robot_gap_m = fixture::context.minimum_robot_gap_m;
     result.base_length_m = 3.;
     result.base_extension_threshold_m = 2.;
     result.planning_threads = 1;
     result.planning_review_interval = 60s;
-    return result;
+    return control;
 }
 
 runtime::Calculations calculations() {
@@ -52,18 +59,20 @@ snapshots::LiveState read(const api::RobotStatus& status) {
 
 PlanningScenario::PlanningScenario()
     : peer(maps_test::rt::identity.factsheet_at.time_since_epoch()),
-      runtime_(control_.io, settings(), [this] { return control_.time; },
+      runtime_(control_.io, settings().traffic, [this] { return control_.time; },
                [this](std::string_view id, std::exception_ptr error) { control_.errors.emplace_back(id, error); },
                calculations()) {
     runtime_.add(maps_test::prepare(maps_test::original), automatic()).value();
 }
 
 runtime::AutomaticPlanning PlanningScenario::automatic() {
-    runtime::AutomaticPlanning options{fixture::context, {256}, [this](MapResult<> result) {
-        if (!result) failure_ = result.error();
-        ++completed_;
-    }};
-    options.missions = assignment::selection({50ms, 2, 60s, 300s}, 60s,
+    const auto control = settings();
+    auto options = runtime::movement_cycle(control, fixture::session.dispatch_instance, fixture::context.idle_tolerance_m,
+        [this](MapResult<> result) {
+            if (!result) failure_ = result.error();
+            ++completed_;
+        });
+    options.missions = assignment::selection(control.missions, 60s,
         [this](MapResult<assignment::Applied> result) {
             assignments_ += result.value().bindings.size();
             ++completed_;

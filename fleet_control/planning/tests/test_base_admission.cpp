@@ -86,6 +86,12 @@ TEST_CASE("The configured base target limits the initial proposal without issuin
     CHECK(plan.base_end == 3);
     CHECK(plan.distance_m == 9.);
     CHECK(plan.edges.size() == 4);
+    const auto status = map.movement_status();
+    REQUIRE(status.routes.size() == 1);
+    CHECK(status.source == report->result().source);
+    CHECK(status.routes.front().nodes == std::vector<std::string>{"A"});
+    CHECK(status.routes.front().edges.empty());
+    CHECK(status.routes.front().planned_edges == plan.edges);
     CHECK_FALSE(map.state().reservations.robots.at("R6").route);
     REQUIRE(map.state().last_feedback);
     REQUIRE(map.state().last_feedback->commands);
@@ -195,6 +201,14 @@ TEST_CASE("Renewal waits for a confirmed clearance and needs no new follower Sta
     CHECK(plan_for(*waiting, "R6").required.empty());
     CHECK(map.state().reservations.robots.at("R6").route->base_end == 0);
     CHECK(map.state().requested_base_ends.at("R6") == 0);
+    const auto stopped = map.movement_status();
+    REQUIRE(stopped.routes.size() == 1);
+    CHECK(stopped.routes.front().edges.empty());
+    CHECK(stopped.routes.front().planned_edges == std::vector<std::string>{"ab"});
+    REQUIRE_FALSE(stopped.blocked.empty());
+    CHECK(stopped.blocked.front().robot == "R6");
+    CHECK(stopped.blocked.front().owner == "R7");
+    CHECK_FALSE(stopped.blocked.front().owner_idle);
     const auto sequence = map.observation("R6")->sequence;
     later.clock.elapsed += 4s;
     later.clock.wall += 4s;
@@ -219,12 +233,51 @@ TEST_CASE("Renewal waits for a confirmed clearance and needs no new follower Sta
     CHECK(map.state().reservations.robots.at("R6").route->base_end == 0);
 }
 
+TEST_CASE("A committed oncoming robot keeps the single lane protected") {
+    PlanningRegistry registry{horizon};
+    auto graph = road(4., 8., 12.);
+    graph.edges.push_back({"cb", "C", "B", {}, 1.});
+    auto& map = assigned(registry, std::move(graph), "C");
+    place(map, "R7", "C");
+    const auto oncoming = lead(map, {"cb"});
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    REQUIRE(work->inputs.traffic.executions.size() == 1);
+    CHECK(work->inputs.traffic.executions.front().extension_access == traffic::ExtensionAccess::ProtectOnly);
+    map.finish(work->assess({256}), 2s).value();
+    const auto& protected_route = map.state().reservations.robots.at("R7").route;
+    REQUIRE(protected_route);
+    CHECK(protected_route->execution == oncoming.issued.id);
+    CHECK(protected_route->base_end == 1);
+    CHECK_FALSE(map.command_offers());
+    CHECK_FALSE(map.state().reservations.robots.at("R6").route);
+}
+
+TEST_CASE("An idle robot at the end of a dead end blocks entry and stays unassigned") {
+    PlanningRegistry registry{horizon};
+    auto graph = road();
+    graph.nodes.resize(2);
+    graph.edges.resize(1);
+    auto& map = assigned(registry, std::move(graph), "B");
+    place(map, "R7", "B");
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    REQUIRE(work->inputs.traffic.movements.size() == 1);
+    REQUIRE(work->inputs.traffic.robots.size() == 2);
+    map.finish(work->assess({256}), 2s).value();
+    CHECK_FALSE(map.command_offers());
+    CHECK_FALSE(map.binding("R7"));
+    CHECK(map.state().reservations.robots.at("R7").occupancy->confirmed);
+    CHECK(map.movement_status().routes.empty());
+}
+
 TEST_CASE("A release request at a confirmed stop cannot override an unavailable robot") {
     PlanningRegistry registry{horizon};
     auto& map = assigned(registry);
     follow(map, 0, true);
     auto state = map.observation("R6")->state;
     ++state.stamp.header_id;
+    SECTION("operator excluded the robot") {
+        map.set_access("R6", {mission::Availability::Unavailable, "EXCLUDED", {}}).value();
+    }
     SECTION("interruption") { state.facts.interrupted = true; }
     SECTION("operation in progress") { state.facts.operating = true; }
     SECTION("charging") { state.facts.charging = true; }

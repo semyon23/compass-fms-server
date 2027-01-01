@@ -67,7 +67,14 @@ struct AutomaticPlanning {
     std::optional<MissionSelection> missions{};
     std::function<void(MapResult<std::shared_ptr<const traffic_planning_core::DecisionValidation>>)> validated{};
     std::optional<CommandSelection> commands{};
+    std::function<void(const movement::Status&)> published{};
 };
+
+// Параметры прошли проверку при чтении конфигурации. Часы и номер снимка задаёт владелец.
+[[nodiscard]] traffic_planning_core::BaseHorizon base_horizon(const compass_config::Traffic& traffic);
+[[nodiscard]] AutomaticPlanning movement_cycle(const compass_config::Control& control,
+                                                std::string dispatch_instance, double idle_tolerance_m,
+                                                std::function<void(MapResult<>)> assessed);
 
 // Обработчик видит результат каждого State до чтения следующего сообщения карты.
 // Здесь можно подтвердить переход или действие в том же контексте.
@@ -102,6 +109,8 @@ public:
     [[nodiscard]] bool post_state(snapshots::LiveState state, StateReceived received);
     [[nodiscard]] bool post(std::string_view map_id, Request request);
 
+    // Чтение из цикла Control не ставит задание в очередь карты и не будит планировщик.
+    [[nodiscard]] std::vector<movement::Route> routes(std::string_view map_id = {}) const;
     [[nodiscard]] std::optional<metrics::PlanningMetrics> measurements(std::string_view map_id) const;
 
     // Закрывает вход и отбрасывает невыполненные запросы и поздние ответы.

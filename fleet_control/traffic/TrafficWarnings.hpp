@@ -1,5 +1,7 @@
 #pragma once
 
+#include "alarms/TrafficWarning.hpp"
+
 #include <cstdint>
 #include <format>
 #include <string>
@@ -8,12 +10,7 @@
 
 namespace traffic {
 
-struct TrafficWarning {
-    std::string mission;
-    std::string robot;
-    std::string detail;
-    bool raise;
-};
+using TrafficWarning = fleet_control::alarms::TrafficWarning;
 
 // Снимок для AlarmEngine. Запись с raise=false сохраняет уже открытое предупреждение.
 // Отсутствие записи означает, что причина исчезла.
@@ -33,9 +30,9 @@ public:
 
     void observe(const Wait& wait) {
         if (wait.issued) return;
-        constexpr std::uint64_t warning_after_ms = 10'000;
         const bool parked = wait.blocker_stopped && !wait.blocker_busy;
-        const bool raise = wait.wait_ms >= warning_after_ms && (parked || wait.cyclic);
+        using Milliseconds = std::chrono::duration<std::uint64_t, std::milli>;
+        const bool raise = fleet_control::alarms::warn_after(Milliseconds{wait.wait_ms}, wait.cyclic, parked);
         warnings_.push_back({wait.mission, wait.robot,
             std::format("{} at {}: {}{}", wait.robot, wait.node,
                         wait.cyclic ? "mutual wait; " : "", wait.reason), raise});

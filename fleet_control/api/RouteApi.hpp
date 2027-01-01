@@ -1,20 +1,30 @@
-#ifndef FLEETMANAGERSYSTEM_ROUTEAPI_HPP
-#define FLEETMANAGERSYSTEM_ROUTEAPI_HPP
-
 #pragma once
-#include <boost/asio/awaitable.hpp>
-#include "http_server.hpp"
-#include "missions/MissionRunner.hpp"
 
-// GET /api/fms/routes?mapId= (c2): маршруты роботов для Live Map. Их знает только control (в памяти),
-// поэтому этот GET шлюз отдаёт control, а не базе
+#include "planning/movement/Status.hpp"
+#include "http_server.hpp"
+
+#include <boost/asio/awaitable.hpp>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
 class RouteApi {
 public:
-    RouteApi(MissionRunner& runner, ApiRouter& router);
+    struct Assessment {
+        bool granted;
+        std::string reason;
+        std::string instance;
+        std::uint64_t revision;
+    };
+    using Routes = std::vector<fleet_control::planning::movement::Route>;
+    using Read = std::function<Routes(const std::string& map)>;
+    using Assess = std::function<Assessment(const std::string& mission, const std::string& robot)>;
+
+    RouteApi(Read read, Assess assess, ApiRouter& router);
 
 private:
     asio::awaitable<HttpResponse> list(const HttpRequest& req);
-    MissionRunner& runner_;
+    Read read_;
+    Assess assess_;
 };
-
-#endif //FLEETMANAGERSYSTEM_ROUTEAPI_HPP

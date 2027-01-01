@@ -134,7 +134,7 @@ void MissionCatalog::publish(Mission& mission, std::int64_t now, const std::stri
                              std::uint64_t final_version) {
     const auto id = mission.id;
     auto& previous = active_.at(id).published;
-    if (mission.state == "QUEUED" || previous.state == "QUEUED" || mission.finished() ||
+    if (mission.state != previous.state || mission.state == "QUEUED" || mission.finished() ||
         previous.robot_id != mission.robot_id)
         ++revisions_[mission.map_id];
     mission.updated_at_ms = now;

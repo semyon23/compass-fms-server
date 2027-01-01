@@ -12,7 +12,7 @@ namespace fleet_control::planning::movement {
 // Причина отсутствия заявки. Ошибки самого поиска остаются в GroupProposal.
 enum class Hold {
     EnvironmentChanged, InvalidApproach, InvalidWindow, StaleState, Unavailable,
-    PendingCommand, PendingLoad, Unreconciled, Stopped, AtApproach, CoveredByBase
+    PendingCommand, AwaitingProgress, PendingLoad, Unreconciled, Stopped, AtApproach, CoveredByBase
 };
 
 using Holds = std::map<std::string, Hold, std::less<>>;

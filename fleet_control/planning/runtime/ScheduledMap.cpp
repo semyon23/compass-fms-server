@@ -104,7 +104,11 @@ std::optional<Request> ScheduledMap::next(MapPlanningContext& map) {
         }, Target::Validation, std::move(commands)};
     }
     const auto target = *step == PlanningStep::Replace ? Target::Replacement : Target::Active;
-    return Assess{options_.settings, options_.search, [this, &map](MapResult<> result) {
+    return Assess{options_.settings, options_.search, [this, &map, target](MapResult<> result) {
+        if (result && target == Target::Active && options_.published) {
+            const auto status = map.movement_status();
+            if (status.source) options_.published(status);
+        }
         if (result && (map.needs_review() || (options_.missions && map.needs_assignment()))) schedule_.request();
         options_.assessed(std::move(result));
     }, target, std::move(commands)};

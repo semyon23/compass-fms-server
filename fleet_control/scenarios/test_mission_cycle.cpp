@@ -26,6 +26,11 @@ wire::AddMissionResponse start(PlanningScenario& trip) {
     CHECK(trip.submitted()->robot_id == "R6");
     REQUIRE(trip.assignments() == 1);
     REQUIRE(trip.commands() == 1);
+    const auto routes = trip.routes("floor");
+    REQUIRE(routes.size() == 1);
+    CHECK(routes.front().edges.empty());
+    CHECK(routes.front().planned_edges == std::vector<std::string>{"ab", "bc"});
+    CHECK(trip.routes("other").empty());
     trip.update([&](MapPlanningContext& map) {
         REQUIRE(map.binding("R6"));
         CHECK(map.binding("R6")->mission.mission_id == "M");
@@ -50,7 +55,7 @@ Handling progress(PlanningScenario& trip, MapPlanningContext& map, Exchange& exc
 void reach_boundary(PlanningScenario& trip) {
     const auto ack = start(trip);
     // Первое подтверждение заказа пришло уже из B. Ранний State в A проверяем отдельно.
-    trip.peer.arrive_at_boundary();
+    trip.peer.arrive_at_b();
     trip.update([&](MapPlanningContext& map) {
         auto& first = trip.command(0);
         CHECK(first.request.acknowledge(map, first.ticket, ack, trip.now()).value() == Handling::AwaitingRobot);
@@ -59,6 +64,10 @@ void reach_boundary(PlanningScenario& trip) {
     });
     REQUIRE(trip.publish(trip.sample(travel_time)) == Change::Updated);
     REQUIRE(trip.commands() == 2);
+    const auto routes = trip.routes("floor");
+    REQUIRE(routes.size() == 1);
+    CHECK(routes.front().nodes == std::vector<std::string>{"B"});
+    CHECK(routes.front().planned_edges == std::vector<std::string>{"bc"});
     trip.update([](MapPlanningContext& map) {
         const auto& route = map.state().reservations.robots.at("R6").route.value();
         REQUIRE(route.pending);
@@ -175,6 +184,21 @@ TEST_CASE("An early status and repeated replies cannot issue a second start") {
     CHECK(trip.journal.size() == 1);
     extend(trip);
     CHECK(trip.journal.at(1).command().kind() == db::CONTROL_COMMAND_KIND_EXTEND_MISSION);
+
+    // Заказ уже продлён до C. Проезд B меняет прогресс, но не создаёт ещё одну команду.
+    trip.peer.arrive_at_b();
+    trip.publish(trip.sample(travel_time), [&](MapPlanningContext& map) {
+        auto& current = trip.command(1);
+        CHECK(progress(trip, map, current) == Handling::Progress);
+        CHECK(progress(trip, map, current) == Handling::Duplicate);
+    });
+    const auto routes = trip.routes("floor");
+    REQUIRE(routes.size() == 1);
+    CHECK(routes.front().nodes == std::vector<std::string>{"B", "C"});
+    CHECK(routes.front().edges == std::vector<std::string>{"bc"});
+    CHECK(routes.front().planned_edges.empty());
+    CHECK(trip.commands() == 2);
+    CHECK(trip.journal.size() == 2);
 }
 
 TEST_CASE("Completion before the Extend reply is matched to the stopped State exactly once") {
@@ -205,7 +229,7 @@ TEST_CASE("A lost Add reply preserves A-B until a new connection verifies the sa
     });
     trip.settle();
     const auto loss = trip.interrupt(recovery::Cause::LinkLost);
-    trip.peer.arrive_at_boundary();
+    trip.peer.arrive_at_b();
     const auto stale = trip.restore(loss, trip.sample(travel_time));
     REQUIRE_FALSE(stale);
     CHECK(std::get<snapshots::Issue>(stale.error().reason) == snapshots::Issue::WrongSession);

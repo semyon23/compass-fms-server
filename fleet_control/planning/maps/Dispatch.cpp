@@ -71,7 +71,7 @@ void MapPlanningContext::offer_commands(const Calculation& work, const MapReview
     dispatch::Offers offers{checked->source, checked->checked_on, environment_};
     for (const auto& plan : checked->grants) {
         const auto& robot = robots_.at(plan.robot_id);
-        if (!robot.binding || work->holds.contains(plan.robot_id)) continue;
+        if (!robot.binding || work->holds.contains(plan.robot_id) || !may_move(*robot.binding)) continue;
         auto command = dispatch::prepare(*environment_, plan, *robot.binding, robot.frame(), work->start_tolerance_m);
         if (command) offers.commands.emplace(plan.robot_id, std::make_shared<const dispatch::Command>(std::move(*command)));
         else offers.deferred.emplace(plan.robot_id, command.error());
@@ -98,6 +98,8 @@ MapPlanningContext::install_commands(const dispatch::Offers& offers, std::span<c
         const auto draft = offers.commands.find(robot);
         if (draft == offers.commands.end() || id.empty() || !ids.insert(id).second || robots_.at(robot).pending)
             return std::unexpected(PlanningFailure{MapFailure::InvalidCommand, robot});
+        if (!may_move(draft->second->binding))
+            return std::unexpected(PlanningFailure{MapFailure::OutdatedResult, robot});
         auto& receipt = feedback.commands->at(robot);
         if (receipt.outcome != traffic::CommandOutcome::NotIssued)
             return std::unexpected(PlanningFailure{MapFailure::InvalidCommand, robot});
@@ -135,7 +137,7 @@ MapResult<> MapPlanningContext::take_command(const dispatch::Ticket& ticket, Mil
     auto& pending = *entry->second.pending;
     if (pending.handed_at) return std::unexpected(PlanningFailure{MapFailure::AlreadyHandedOff, robot});
     if (replacement_ || pending.revision != input_revision_ || now < pending.installed_at ||
-        now >= pending.expires_at || !protected_by(*state_, *ticket))
+        now >= pending.expires_at || !protected_by(*state_, *ticket) || !may_move(ticket->command->binding))
         return std::unexpected(PlanningFailure{MapFailure::OutdatedResult, robot});
     if (entry->second.add_attempt && *entry->second.add_attempt != add_attempt)
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution, robot});

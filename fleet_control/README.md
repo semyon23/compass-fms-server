@@ -95,6 +95,15 @@ The owner accepts the core's proposed group without sorting it again.
 3. Read [movement_review()](planning/include/planning/MapPlanningContext.hpp) on the map owner after a successful `finish`. It returns an immutable report for the current snapshot. Check `holds` for bindings without requests and `result().proposals` for schedules, limitations and failures. Recheck the source before using a retained report. An input change can invalidate it.
 4. A stopped order, a target at the end of the issued path or a robot already at its approach requires confirmation from Control before advancing the mission. A changed environment requires a new target check. The report grants no movement rights and sends no commands.
 
+### Reading movement on the Control thread
+
+- Build the automatic cycle with [movement_cycle](planning/runtime/PlanningRuntime.cpp). The runtime takes the base thresholds from the same validated traffic settings. Each map supplies its clock and snapshot sequence. The assignment budget applies only to assignment.
+- The owner checks the catalog binding before planning, when preparing and installing a command, and at handoff. A pause or cancellation prevents new grants. Keep the existing protection until Control confirms the outcome.
+- After acceptance, keep the same Dispatch ticket for progress within that order revision. The [owner](planning/maps/CommandFeedback.cpp) checks the visit and the current State in either arrival order. A newer State can update occupancy within the accepted base. A disagreement prevents extension. A repeated report never installs the route again.
+- Read [movement_status](planning/movement/Status.cpp) on the owner or call `PlanningRuntime::routes` with an optional map ID. A proposed start has an origin and a planned route. A pending extension or detour leaves the previously accepted boundary and tail visible. Reading this view does not trigger a search.
+- The optional `published` callback receives a current review before command selection. [MovementWarnings](alarms/MovementWarnings.cpp) combines waits across maps. A cyclic wait or a confirmed idle blocker can raise an alarm after ten seconds at the same node. Remove a map explicitly when retiring it.
+- The service still connects the route and recovery endpoints to the existing runner. The [isolated scenarios](scenarios/test_mission_cycle.cpp) exercise the new movement cycle with simulated Dispatch.
+
 ### Reviewing base extensions
 
 1. [PlanningRuntime](planning/runtime/PlanningRuntime.cpp) passes `base_length_m` and `base_extension_threshold_m` from the validated traffic settings to each map. A standalone `PlanningRegistry` without a horizon only requests forecasts. Assignment and map replacement never request new rights.

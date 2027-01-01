@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace fleet_control::planning::scenarios {
@@ -40,6 +41,7 @@ public:
     [[nodiscard]] const Mission* submitted() const { return catalog_.latest(job_.mission_id); }
     [[nodiscard]] std::size_t assignments() const { return assignments_; }
     [[nodiscard]] std::size_t commands() const { return commands_.size(); }
+    [[nodiscard]] auto routes(std::string_view map) const { return runtime_.routes(map); }
     Exchange& command(std::size_t index) { return commands_.at(index); }
 
     DispatchDouble peer;

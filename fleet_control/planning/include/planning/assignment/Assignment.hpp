@@ -92,6 +92,7 @@ struct Applied {
 
 // Синхронно у владельца карты после проверки всех пар. Обработчик не попадает в рабочий поток.
 using Confirm = std::function<bool(const Applied&, snapshots::ClockSample)>;
+using MayMove = std::function<bool(const Binding&)>;
 
 } // namespace assignment
 } // namespace fleet_control::planning

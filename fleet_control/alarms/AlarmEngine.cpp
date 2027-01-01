@@ -128,6 +128,14 @@ std::optional<dbv1::AlarmRecord> AlarmEngine::ack(const std::string& alarm_id, c
 
 // ==================================================================== правила → тревоги
 
+void AlarmEngine::on_movement(const fleet_control::planning::movement::Status& status) {
+    set_traffic_warnings(movement_warnings_.update(status));
+}
+
+void AlarmEngine::remove_map(const std::string& map) {
+    set_traffic_warnings(movement_warnings_.remove(map));
+}
+
 void AlarmEngine::set_traffic_warnings(std::span<const TrafficWarning> warnings) {
     if (!loaded_ || !dispatch_connected_) return;
     std::set<std::string> present;

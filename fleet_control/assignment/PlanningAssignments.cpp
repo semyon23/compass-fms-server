@@ -93,6 +93,13 @@ Deferred synchronize(MapPlanningContext& map, const requirements::Stations& stat
             if (group.source.environment != id || !commit || !commit(decisions(group, now, revision))) return false;
             revision = catalog.revision(id.map_id);
             return true;
+        },
+        [&catalog](const Binding& binding) {
+            const auto& pair = binding.assignment.candidate;
+            const auto* job = catalog.latest(pair.mission_id);
+            return job && job->map_id == binding.source.environment.map_id && job->robot_id == pair.robot_id &&
+                   job->created_at_ms == binding.mission.queued_at.time_since_epoch().count() &&
+                   (job->state == "ASSIGNED" || job->state == "RUNNING");
         });
     return std::move(input.deferred);
 }

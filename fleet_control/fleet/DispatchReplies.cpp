@@ -113,7 +113,7 @@ MapResult<Handling> PreparedRequest::observe(MapPlanningContext& map, const Tick
     if (!started_ || !MessageDifferencer::Equals(started_->mission, observed->mission) ||
         !MessageDifferencer::Equals(started_->step, observed->step))
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution});
-    return report(map, ticket, status, now);
+    return report(map, ticket, status, now, RobotReply::Source::MissionStream);
 }
 
 wire::GetMissionRequest PreparedRequest::observation_request() const {
@@ -136,7 +136,7 @@ MapResult<Handling> PreparedRequest::reconcile(MapPlanningContext& map, const Ti
     if (started_ && (!observed || !MessageDifferencer::Equals(started_->mission, observed->mission) ||
                      !MessageDifferencer::Equals(started_->step, observed->step)))
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution});
-    auto result = report(map, ticket, current.status(), now);
+    auto result = report(map, ticket, current.status(), now, RobotReply::Source::ScopedRead);
     if (result) {
         started_ = observed;
         acknowledged_ = true;
@@ -146,7 +146,7 @@ MapResult<Handling> PreparedRequest::reconcile(MapPlanningContext& map, const Ti
 }
 
 MapResult<Handling> PreparedRequest::report(MapPlanningContext& map, const Ticket& ticket,
-    const api::MissionStatus& status, Milliseconds now) const {
+    const api::MissionStatus& status, Milliseconds now, RobotReply::Source source) const {
     const auto invalid = std::unexpected(PlanningFailure{MapFailure::WrongExecution, draft_->next.id.robot_id});
     const auto* step = step_for(*draft_, status);
     if (!step) return invalid;
@@ -185,7 +185,7 @@ MapResult<Handling> PreparedRequest::report(MapPlanningContext& map, const Ticke
         {draft_->next, draft_->binding.mission.mission_id, draft_->order_update, step->attempts()}, status);
     if (!confirmed) return invalid;
     const RobotReply reply{RobotReply::Result::Accepted, confirmed->confirmed_visit, confirmed->confirmed_node,
-                           confirmed->waiting_for_release, add_attempt_};
+                           confirmed->waiting_for_release, add_attempt_, source};
     return map.report_command(ticket, reply, now);
 }
 

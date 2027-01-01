@@ -80,6 +80,7 @@ std::optional<movement::Hold> MapPlanningContext::Robot::movement_hold(const Map
     if (pending) return Hold::PendingCommand;
     if (binding_stopped || retired) return Hold::Stopped;
     if (settled && settled->rejected()) return Hold::Unreconciled;
+    if (state_ahead() || (settled && settled->awaiting_progress)) return Hold::AwaitingProgress;
     if (load) return Hold::PendingLoad;
     if (work.prior->unreconciled.contains(id) || work.prior->connection_losses.contains(id))
         return Hold::Unreconciled;
@@ -91,7 +92,11 @@ std::optional<movement::Hold> MapPlanningContext::Robot::movement_hold(const Map
     if (horizon <= Milliseconds::zero() || now >= Milliseconds::max() - horizon) return Hold::InvalidWindow;
 
     const auto& pair = binding->assignment.candidate;
-    if (move) return check_execution(graph, *move, pair);
+    if (move) {
+        if (access.availability != mission::Availability::Ready &&
+            access.availability != mission::Availability::Busy) return Hold::Unavailable;
+        return check_execution(graph, *move, pair);
+    }
     if (!ready_to_start(seen, access, *binding, work.inputs.assignments.pair_constraints)) return Hold::Unavailable;
     if (facts.node_id == pair.arrival_node_id) return Hold::AtApproach;
     return {};
@@ -105,6 +110,10 @@ void MapPlanningContext::prepare_movements(MapCalculation& work, const snapshots
         if (!robot.binding) continue;
         if (recovering(id) || robot.recovery_hold) {
             work.holds.emplace(id, Hold::Unreconciled);
+            continue;
+        }
+        if (!may_move(*robot.binding)) {
+            work.holds.emplace(id, Hold::Stopped);
             continue;
         }
         if (const auto hold = robot.movement_hold(work, settings.state_timeout)) {

@@ -28,9 +28,23 @@ bool stopped_on_route(const traffic::TransportNetwork& graph, const traffic::Exe
 
 } // namespace
 
+bool MapPlanningContext::Robot::state_ahead() const {
+    if (!move || pending || !settled || !settled->accepted()) return false;
+    const auto& facts = history.latest()->state.facts;
+    return facts.node_sequence / 2 > move->confirmed_visit;
+}
+
 snapshots::RobotFrame MapPlanningContext::Robot::frame() const {
     snapshots::RobotFrame result{*history.latest(), access, move, station_id};
     result.pending_command = pending.has_value();
+    if (state_ahead()) {
+        // Для геометрии берём текущий State. Сборщик снимка проверит заказ, индекс, узел и ребро.
+        // Выдача для этого робота остаётся закрытой до совпадения с прогрессом Dispatch.
+        const auto& facts = result.observation.state.facts;
+        result.move->confirmed_visit = facts.node_sequence / 2;
+        result.move->confirmed_node = facts.node_id;
+        result.move->waiting_for_release = false;
+    }
     if (binding) result.access = {mission_planning_core::Availability::Busy, "ASSIGNED", {}};
     if (!load) return result;
     result.pending_loads = load->previous;
@@ -116,7 +130,8 @@ MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveSta
         return std::unexpected(PlanningFailure{change.error().issue, id});
     }
     if (*change == snapshots::Change::Duplicate || *change == snapshots::Change::OutOfOrder) return *change;
-    if (!robot.verified || *change == snapshots::Change::Updated) {
+    const bool changed = !robot.verified || *change == snapshots::Change::Updated;
+    if (changed) {
         ++robot.revision;
         if (robot.move && robot.verified) traffic_changed();
         else inputs_changed();
@@ -127,6 +142,11 @@ MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveSta
     if (robot.pending && robot.pending->reply) {
         const auto applied = reconcile_command(robot, now.elapsed);
         if (!applied) return std::unexpected(applied.error());
+    } else if (robot.settled && robot.settled->awaiting_progress) {
+        if (reconcile_progress(robot, now.elapsed) == dispatch::Handling::Progress && !changed) {
+            ++robot.revision;
+            traffic_changed();
+        }
     } else if (robot.move && !robot.pending) {
         robot.observe_wait(*environment_, observations_.waits(), *robot.move);
     }
@@ -147,7 +167,9 @@ MapResult<> MapPlanningContext::set_access(const std::string& id, snapshots::Ass
     return {};
 }
 
-void MapPlanningContext::set_queue(snapshots::MissionQueue queue, assignment::Confirm confirm) {
+void MapPlanningContext::set_queue(snapshots::MissionQueue queue, assignment::Confirm confirm,
+                                   assignment::MayMove may_move) {
+    may_move_ = std::move(may_move);
     queue_ = std::move(queue);
     confirm_assignments_ = std::move(confirm);
     inputs_changed();

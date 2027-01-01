@@ -71,8 +71,7 @@ TEST_CASE("A bound station keeps the selected approach and a moving forecast win
     CHECK(map.state().commands.empty());
 }
 
-TEST_CASE("Two independently assigned crossings receive a single compatible schedule without a grant") {
-    PlanningRegistry registry;
+MapPlanningContext& crossing(PlanningRegistry& registry) {
     traffic::NetworkDefinition graph{
         .nodes = {{"W", {-4, 0}}, {"E", {4, 0}}, {"S", {0, -4}}, {"N", {0, 4}}},
         .edges = {{"we", "W", "E", {}, 1.}, {"sn", "S", "N", {}, 1.}}
@@ -85,6 +84,31 @@ TEST_CASE("Two independently assigned crossings receive a single compatible sche
     urgent.priority = mission::MissionPriority::High;
     map.set_queue({{request("first", "E", "R6"), urgent}, {}});
     bind_selected(map, 2);
+    return map;
+}
+
+TEST_CASE("PBS can schedule both crossing paths but Control prepares only the compatible first base") {
+    PlanningRegistry registry{traffic::BaseHorizon{8., 4.}};
+    auto& map = crossing(registry);
+    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+    map.finish(work->assess({256}), 2s).value();
+    const auto offers = map.command_offers();
+    REQUIRE(offers);
+    REQUIRE(offers->commands.size() == 1);
+    CHECK(offers->commands.contains("R7"));
+    const auto status = map.movement_status();
+    REQUIRE(status.routes.size() == 2);
+    for (const auto& route : status.routes) {
+        CHECK(route.edges.empty());
+        CHECK(route.planned_edges.size() == 1);
+    }
+    CHECK(map.command_offers() == offers);
+    CHECK(map.state().commands.empty());
+}
+
+TEST_CASE("Two independently assigned crossings receive a single compatible schedule without a grant") {
+    PlanningRegistry registry;
+    auto& map = crossing(registry);
     const auto work = review(map);
     CHECK(work->inputs.traffic.movements.size() == 2);
     const auto report = map.movement_review();

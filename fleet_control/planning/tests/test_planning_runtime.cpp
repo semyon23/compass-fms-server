@@ -8,6 +8,23 @@
 
 namespace fleet_control::planning::runtime::test {
 
+TEST_CASE("Control keeps the base thresholds independent of review frequency and assignment budget") {
+    compass_config::Control control;
+    control.monitoring.state_timeout = 4s;
+    control.traffic = {11., 3., 256, 1500ms, .35, 4, 200ms, 2};
+    control.missions.assignment_time_limit = 50ms;
+    const auto cycle = movement_cycle(control, "dispatch", .2, [](MapResult<>) {});
+    CHECK(cycle.settings.dispatch_instance == "dispatch");
+    CHECK(cycle.settings.state_timeout == 4s);
+    CHECK(cycle.settings.minimum_robot_gap_m == .35);
+    CHECK(cycle.settings.idle_tolerance_m == .2);
+    CHECK(cycle.search == Search{256, 1500ms, 4});
+    CHECK(base_horizon(control.traffic) == traffic::BaseHorizon{11., 3.});
+    control.traffic.planning_review_interval = 1s;
+    CHECK(base_horizon(control.traffic) == traffic::BaseHorizon{11., 3.});
+    CHECK_FALSE(cycle.commands);
+}
+
 TEST_CASE("Auto reserves one hardware thread when possible and an explicit pool size wins") {
     CHECK(worker_count(std::nullopt, 0) == 1);
     CHECK(worker_count(std::nullopt, 1) == 1);

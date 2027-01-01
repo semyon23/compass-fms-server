@@ -25,6 +25,24 @@
 #include <variant>
 
 namespace fleet_control::planning::runtime {
+
+traffic_planning_core::BaseHorizon base_horizon(const compass_config::Traffic& traffic) {
+    // Контрольный таймер FMS не гарантирует приход State на ребре.
+    return {traffic.base_length_m, traffic.base_extension_threshold_m};
+}
+
+AutomaticPlanning movement_cycle(const compass_config::Control& control, std::string dispatch_instance,
+                                  double idle_tolerance_m, std::function<void(MapResult<>)> assessed) {
+    const auto& traffic = control.traffic;
+    snapshots::SnapshotContext settings{};
+    settings.dispatch_instance = std::move(dispatch_instance);
+    settings.state_timeout = control.monitoring.state_timeout;
+    settings.idle_tolerance_m = idle_tolerance_m;
+    settings.minimum_robot_gap_m = traffic.minimum_robot_gap_m;
+    Search search{traffic.pbs_max_branches, traffic.route_switch_margin, traffic.max_priority_passes};
+    return {std::move(settings), search, std::move(assessed)};
+}
+
 namespace {
 
 namespace asio = boost::asio;
@@ -98,8 +116,7 @@ struct PlanningRuntime::Impl {
     Impl(asio::io_context& io, const compass_config::Traffic& traffic, Clock clock,
          ReportError errors, Calculations operations)
         : control(io), now(std::move(clock)), report(std::move(errors)), calculations(std::move(operations)),
-          // Контрольный таймер FMS не гарантирует приход State на ребре.
-          registry(traffic_planning_core::BaseHorizon{traffic.base_length_m, traffic.base_extension_threshold_m}),
+          registry(base_horizon(traffic)),
           interval(traffic.planning_review_interval),
           pool(worker_count(traffic.planning_threads, std::thread::hardware_concurrency())) {
         if (!now || !report || !calculations.assess || !calculations.assign)
@@ -215,6 +232,19 @@ bool PlanningRuntime::post(std::string_view map_id, Request request) {
     const auto& channel = found->second;
     if (channel.automatic && !std::holds_alternative<Update>(request)) return false;
     return channel.inbox->try_send(boost::system::error_code{}, Message{std::move(request)});
+}
+
+std::vector<movement::Route> PlanningRuntime::routes(std::string_view map_id) const {
+    std::vector<movement::Route> routes;
+    if (impl_->stopped) return routes;
+    for (const auto& [id, channel] : impl_->channels) {
+        if (!map_id.empty() && id != map_id) continue;
+        const auto* map = impl_->registry.find(id);
+        if (!map) continue;
+        auto status = map->movement_status();
+        for (auto& route : status.routes) routes.push_back(std::move(route));
+    }
+    return routes;
 }
 
 std::optional<metrics::PlanningMetrics> PlanningRuntime::measurements(std::string_view map_id) const {

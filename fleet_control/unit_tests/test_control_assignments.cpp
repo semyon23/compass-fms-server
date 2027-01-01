@@ -4,6 +4,7 @@
 #include "planning/tests/AssignmentFixture.hpp"
 #include "unit_tests/MissionFixture.hpp"
 
+#include <array>
 #include <utility>
 
 namespace fleet_control::planning::assignment_test {
@@ -61,6 +62,53 @@ TEST_CASE("Control assigns 20 queued missions to 30 robots without granting move
     }
     CHECK(map.state() == traffic::PlanningState{});
     CHECK_FALSE(map.command_offers());
+}
+
+TEST_CASE("Cancellation after assignment blocks movement at every handoff without releasing a pending route") {
+    MissionCatalog catalog;
+    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    auto& map = add(registry);
+    park(map);
+    REQUIRE(catalog.accept(delivery("M", "C")));
+    connect(map, catalog);
+    bind_selected(map);
+    const auto cancel = [&] {
+        auto& job = *catalog.find("M");
+        REQUIRE(mission_lifecycle::request_cancel(job, 21000) == mission_lifecycle::Cancel::NotifyDispatch);
+        catalog.publish(job, 21000, "operator", 0);
+    };
+    SECTION("before the calculation") {
+        cancel();
+        const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+        CHECK(work->holds.at("R6") == movement::Hold::Stopped);
+        CHECK(work->inputs.traffic.movements.empty());
+        CHECK(work->inputs.traffic.robots.size() == 1);
+        REQUIRE(map.abandon(work->id()));
+    }
+    const auto prepare_start = [&] {
+        const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+        map.finish(work->assess({256}), 2s).value();
+        const auto offers = map.command_offers();
+        REQUIRE(offers);
+        return offers;
+    };
+    const std::array selected{dispatch::Selection{"R6", "command"}};
+    SECTION("after calculation") {
+        const auto offers = prepare_start();
+        cancel();
+        fails_with(map.install_commands(*offers, selected, 2s), MapFailure::OutdatedResult);
+        CHECK(map.state().commands.empty());
+    }
+    SECTION("after installation") {
+        const auto offers = prepare_start();
+        const auto ticket = map.install_commands(*offers, selected, 2s).value().front();
+        cancel();
+        fails_with(map.take_command(ticket, 2s), MapFailure::OutdatedResult);
+        CHECK(map.state().reservations.robots.at("R6").route->pending);
+        CHECK(map.report_command(ticket, dispatch::Delivery::CancelledBeforeSend, 2s).value() ==
+              dispatch::Handling::CancelledBeforeSend);
+        CHECK_FALSE(map.state().reservations.robots.at("R6").route);
+    }
 }
 
 TEST_CASE("Group cost beats assigning the closest robot to the first queued job") {

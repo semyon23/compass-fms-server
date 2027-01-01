@@ -4,6 +4,7 @@
 #include "planning/dispatch/Commands.hpp"
 #include "planning/metrics/PlanningMetrics.hpp"
 #include "planning/movement/Review.hpp"
+#include "planning/movement/Status.hpp"
 #include "planning/recovery/Recovery.hpp"
 #include "planning/snapshots/BuildSnapshots.hpp"
 
@@ -128,6 +129,7 @@ public:
     [[nodiscard]] bool has_paused_assignment() const { return static_cast<bool>(paused_); }
     [[nodiscard]] bool current(const traffic_planning_core::SnapshotId& source) const;
 
+    [[nodiscard]] movement::Status movement_status() const;
     [[nodiscard]] std::shared_ptr<const movement::Review> movement_review() const {
         return movements_ && current(movements_->result().source) ? movements_ : nullptr;
     }
@@ -166,7 +168,8 @@ public:
                                                         snapshots::Milliseconds timeout);
     [[nodiscard]] MapResult<> set_access(const std::string& robot_id, snapshots::AssignmentAccess access,
                                          std::optional<std::string> station_id = {});
-    void set_queue(snapshots::MissionQueue queue, assignment::Confirm confirm = {});
+    void set_queue(snapshots::MissionQueue queue, assignment::Confirm confirm = {},
+                   assignment::MayMove may_move = {});
     [[nodiscard]] MapResult<> record_move(snapshots::ConfirmedMove move);
     [[nodiscard]] MapResult<> confirm_stop(const traffic_planning_core::ExecutionId& execution);
     [[nodiscard]] MapResult<> begin_load_change(const std::string& robot_id, LoadChange change);
@@ -219,6 +222,13 @@ private:
     struct SettledCommand {
         dispatch::Ticket ticket;
         dispatch::Report report;
+        snapshots::Milliseconds state_timeout{};
+        bool awaiting_progress{};
+
+        [[nodiscard]] bool accepted() const {
+            const auto* reply = std::get_if<dispatch::RobotReply>(&report);
+            return reply && reply->result == dispatch::RobotReply::Result::Accepted;
+        }
 
         [[nodiscard]] bool rejected() const {
             const auto* reply = std::get_if<dispatch::RobotReply>(&report);
@@ -249,11 +259,16 @@ private:
         void observe_wait(const traffic_planning_core::PlanningEnvironment& environment, metrics::WaitMetrics& totals,
                           const snapshots::ConfirmedMove& confirmed);
 
+        [[nodiscard]] bool state_ahead() const;
         [[nodiscard]] snapshots::RobotFrame frame() const;
         [[nodiscard]] std::optional<movement::Hold> movement_hold(const MapCalculation& work,
                                                                   snapshots::Milliseconds timeout) const;
         [[nodiscard]] bool awaiting_load_state(const traffic_planning_core::PlanningState& state) const;
     };
+
+    [[nodiscard]] MapResult<dispatch::Handling> report_progress(Robot& robot, const dispatch::Report& report,
+                                                                 snapshots::Milliseconds now);
+    dispatch::Handling reconcile_progress(Robot& robot, snapshots::Milliseconds now);
 
     struct RestoredRobot {
         Robot robot;
@@ -288,6 +303,7 @@ private:
     metrics::ObservationTracker observations_;
     snapshots::MissionQueue queue_;
     assignment::Confirm confirm_assignments_;
+    assignment::MayMove may_move_;
     std::uint64_t sequence_{};
     std::optional<snapshots::Milliseconds> review_at_;
     std::optional<snapshots::Milliseconds> motion_at_;
@@ -333,6 +349,10 @@ private:
     enum class Purpose { Traffic, Assignment, Replacement, Validation };
     [[nodiscard]] MapResult<Calculation> start(Purpose purpose, snapshots::SnapshotContext settings,
                                                dispatch::Mode mode = dispatch::Mode::Observe);
+    [[nodiscard]] bool may_move(const assignment::Binding& binding) const {
+        return !may_move_ || may_move_(binding);
+    }
+    void collect_waits(const movement::Review& review, movement::Status& status) const;
     void offer_commands(const Calculation& work, const MapReview& review, snapshots::Milliseconds now);
     void prepare_movements(MapCalculation& work, const snapshots::SnapshotContext& settings) const;
     [[nodiscard]] MapResult<snapshots::Change> accept_state(snapshots::LiveState state, snapshots::ClockSample now,
