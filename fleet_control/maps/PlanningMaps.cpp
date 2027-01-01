@@ -8,6 +8,34 @@ namespace fleet_control::planning {
 PlanningMaps::PlanningMaps(PlanningRegistry& registry, Report report)
     : registry_(registry), report_(std::move(report)) {}
 
+MapApplication PlanningMaps::application(const std::string& id) const {
+    MapApplication result;
+    const auto found = floors_.find(id);
+    if (found == floors_.end()) return result;
+    const auto& floor = found->second;
+    result.saved_version = floor.version;
+    result.validated = floor.prepared;
+    result.issues = floor.issues;
+    const auto* context = registry_.find(id);
+    if (context && !floor.retired) {
+        result.active = context->active_snapshot();
+        result.inputs_available = context->inputs_available();
+    }
+    if (!floor.prepared) {
+        result.state = floor.draft ? ApplicationState::Draft : ApplicationState::Failed;
+    } else if (result.active && result.active->id.revision == floor.revision) {
+        result.state = ApplicationState::Active;
+    } else if (context && context->has_replacement() && context->replacement_failure()) {
+        const auto& failure = *context->replacement_failure();
+        const auto* reason = std::get_if<MapFailure>(&failure.reason);
+        const auto code = reason && *reason == MapFailure::IncompatibleRoute
+                        ? "INCOMPATIBLE_ROUTE" : "REPLACEMENT_FAILED";
+        result.state = ApplicationState::Failed;
+        result.activation_error = MapProblem{"MAP", id, "version", code, failure.robot_id};
+    }
+    return result;
+}
+
 const traffic_planning_core::TransportNetwork* PlanningMaps::network(const std::string& id,
                                                                       std::uint32_t version) const {
     const auto found = floors_.find(id);
@@ -58,6 +86,8 @@ void PlanningMaps::suspend(const std::string& id) {
     auto& floor = floors_[id];
     floor.prepared = false;
     floor.document = nullptr;
+    floor.draft = false;
+    floor.issues.clear();
     refresh(id, floor);
 }
 
@@ -88,8 +118,9 @@ const requirements::Stations* PlanningMaps::stations(const traffic_planning_core
 
 void PlanningMaps::save(const std::string& id, std::uint32_t version, nlohmann::json document) {
     auto& floor = floors_[id];
-    if (floor.retired || version < floor.version) {
+    if (floor.retired || floor.version > version) {
         suspend(id);
+        floor.issues.push_back({"MAP", id, "mapInstanceId", "RECONCILIATION_REQUIRED"});
         report_(id, "map incarnation requires reconciliation");
         return;
     }
@@ -117,21 +148,24 @@ void PlanningMaps::prepare(const std::string& id, Floor& floor) {
     std::vector<traffic_planning_core::GeometryProfile> profiles;
     profiles.reserve(floor.profiles.size());
     for (const auto& [robot, geometry] : floor.profiles) profiles.push_back(geometry);
-    auto prepared = environment::prepare_map({id, floor.version, ++revision_}, floor.document, std::move(profiles));
-    if (!prepared) {
-        const auto& issues = prepared.error();
-        report_(id, issues.empty() ? "invalid map" : "invalid map field " + issues.front().field);
+    auto inspection = inspect_map({id, floor.version, ++revision_}, floor.document, std::move(profiles));
+    floor.issues = std::move(inspection.check.issues);
+    floor.draft = !inspection.candidate && inspection.check.errors.empty();
+    if (!inspection.candidate) {
+        report_(id, floor.issues.empty() ? "invalid map" : "invalid map field " + floor.issues.front().field);
         return;
     }
     auto* active = registry_.find(id);
-    const auto accepted = active ? active->publish_environment(std::move(*prepared))
-                                 : registry_.add(std::move(*prepared));
+    auto& candidate = *inspection.candidate;
+    const auto accepted = active ? active->publish_environment(std::move(candidate))
+                                 : registry_.add(std::move(candidate));
     if (!accepted) {
+        floor.issues.push_back({"MAP", id, "version", "ENVIRONMENT_REJECTED"});
         report_(id, "environment revision rejected");
         return;
     }
     floor.profiles_changed = false;
-    floor.stations = requirements::read_stations(floor.document);
+    floor.stations = std::move(inspection.stations);
     floor.revision = revision_;
     floor.prepared = true;
     refresh(id, floor);

@@ -52,6 +52,7 @@ struct NetworkEdge {
     std::optional<std::string> next_in_transit{};
     // Предварительное ограничение всей ломаной по зонам карты. Ноль означает запрет.
     std::optional<double> zone_speed_limit{};
+    std::vector<std::string> limiting_zone_ids{};
 };
 
 // Индексы проездов и участков действуют только внутри подготовленной версии.

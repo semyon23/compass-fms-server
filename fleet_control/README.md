@@ -6,6 +6,48 @@
 
 Assigns missions to available robots and reserves the nodes and lanes they need. A robot waits when another robot holds the next section of its route. Operators use this service to create or cancel missions and see how far each robot is allowed to travel.
 
+## Mission assignment diagnostics
+
+POST `/api/fms/missions` accepts an optional `source` (`UI`, `MES` or `UNKNOWN`), a string
+`externalOrderId` and an RFC 3339 `dueAt`. Keep leading zeroes in the external ID. Control sets
+`SYSTEM` for service missions. The source is client metadata and grants no permissions.
+`createdAt` stays fixed. A return to the queue starts a new `queuedAt` and clears the current
+`assignmentAttemptId`. Each confirmed assignment has a new attempt ID.
+
+Use GET `/api/fms/missions/{id}/assignment` for the latest saved selection. Check `missionRevision`
+against the mission card. A null candidate list means no report is available. One robot can have
+multiple arrival nodes. Only `WITH_TRAFFIC` rows contain a travel estimate (`arrivalMs` in milliseconds)
+and empty travel distance (`emptyDistanceM`). A lower bound is provisional. A read never schedules work.
+A group decision can select a slower approach for one mission to improve the whole allocation.
+
+Use GET `/api/fms/events?missionId={id}` for assignment, wait and order events. Deduplicate pages by
+numeric event ID. The older mission history endpoint keeps STATE, STEP and ACTION events.
+An order with an unknown outcome requires reconciliation. Never resend it from the UI.
+Connect traffic waits by `waitId` and routes by `assignmentAttemptId`. Check the registration and map instance.
+
+## Operator commands
+
+Get `/api/fms/robots/{id}/recovery-assessment` before opening a confirmation dialog. Check the action's
+`allowed` and `reasonCode`. Pass `expectedRegistrationId` and `expectedAssessmentId` from that response
+in the POST query or body. Control checks the current state again before handing the command to Dispatch.
+A change of connection invalidates the previous assessment. The separate route assessment applies to
+a running mission with a confirmed route. A queued mission cannot receive a grant from that endpoint.
+
+Use POST `/api/fms/robots/{id}/pause`, `/resume` or `/position`. Send a new `Idempotency-Key` for each
+operator decision (1–64 letters, digits, hyphens or underscores). The query or JSON field `requestId`
+accepts the same key. Position requires `mapId` and `nodeId`. Include `expectedMapInstanceId` and
+`expectedMapVersion` from the assessment. Supply `theta` in radians when needed.
+Without a key each POST creates an independent request for compatibility with older clients.
+
+- Keep the key until the result is known. After a lost response use GET `/api/fms/commands?requestId={key}`
+  or GET `/api/fms/commands/{commandId}`. Never retry automatically. A repeated POST with the same registration,
+  action and parameters reads the existing record. A conflicting request returns 409.
+- HTTP 202 acknowledges the request. Only an unambiguous instant action result with the matching action ID
+  can set `SUCCEEDED` or `FAILED`. `REJECTED` means the request was declined before handoff.
+  `UNKNOWN` can still receive a late result. A changed pose or pause flag alone cannot complete a command.
+- Apply database migration 017 and update Dispatch before enabling the new Control. The existing journal
+  event types `PAUSED`, `RESUMED` and `POSITION` record handoff. The `COMMAND_*` events track execution.
+
 ## Mission lifecycle
 
 [MissionCatalog](missions/MissionCatalog.hpp) owns the active queue and unconfirmed writes. The [lifecycle rules](missions/MissionLifecycle.hpp) apply priorities, requested robot IDs and cancellation. The `fleet_control_missions` target has no routing, RPC or database dependency.

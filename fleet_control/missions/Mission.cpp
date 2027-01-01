@@ -1,4 +1,5 @@
 #include "Mission.hpp"
+#include "missions/Visits.hpp"
 
 #include <array>
 #include <chrono>
@@ -54,6 +55,8 @@ std::string string_from(const json& value) {
     return value.is_null() ? std::string{} : value.get<std::string>();
 }
 
+} // namespace
+
 const char* service_name(ServiceKind kind) {
     switch (kind) {
     case ServiceKind::ClearPath: return "CLEAR_PATH";
@@ -62,6 +65,8 @@ const char* service_name(ServiceKind kind) {
     }
     throw std::invalid_argument("invalid service kind");
 }
+
+namespace {
 
 ServiceOrder read_service(const json& value) {
     const auto& type = value.at("type");
@@ -101,14 +106,26 @@ bool valid_equipment(const std::vector<std::string>& codes) {
 }
 
 bool same_request(const Mission& a, const Mission& b) {
-    if (a.service != b.service || a.name != b.name || a.map_id != b.map_id || a.priority != b.priority ||
+    if (visits::has_exchange(a) || visits::has_exchange(b))
+        return same_request(visits::display(a), visits::display(b));
+    if (a.trace.external_order != b.trace.external_order || a.trace.due_at != b.trace.due_at ||
+        (!a.service && a.yield_from.empty() && !a.transit_yield && a.trace.source != b.trace.source) ||
+        a.service != b.service || a.name != b.name || a.map_id != b.map_id || a.priority != b.priority ||
         a.required_equipment != b.required_equipment ||
         a.requested_robot_id != b.requested_robot_id || a.yield_from != b.yield_from ||
         a.transit_yield != b.transit_yield || a.steps.size() != b.steps.size()) {
         return false;
     }
     for (size_t i = 0; i < a.steps.size(); ++i) {
-        if (a.steps[i].node_id != b.steps[i].node_id || a.steps[i].actions != b.steps[i].actions ||
+        if (a.steps[i].actions.size() != b.steps[i].actions.size()) return false;
+        for (std::size_t j = 0; j < a.steps[i].actions.size(); ++j) {
+            auto left = a.steps[i].actions[j];
+            auto right = b.steps[i].actions[j];
+            left.erase("actionId");
+            right.erase("actionId");
+            if (left != right) return false;
+        }
+        if (a.steps[i].node_id != b.steps[i].node_id ||
             a.steps[i].after_drop_mission_id != b.steps[i].after_drop_mission_id) {
             return false;
         }
@@ -116,10 +133,73 @@ bool same_request(const Mission& a, const Mission& b) {
     return true;
 }
 
-json mission_json(const Mission& mission) {
+namespace {
+
+void write_trace(json& document, const Mission& job) {
+    const auto& trace = job.trace;
+    const auto legacy_service = !job.yield_from.empty() || job.transit_yield.has_value();
+    document["kind"] = job.service ? service_name(job.service->kind) : legacy_service ? "CLEAR_PATH" : "PRODUCTION";
+    document["source"] = job.service || legacy_service ? "SYSTEM" : trace.source;
+    document["externalOrderId"] = string_or_null(trace.external_order);
+    document["dueAt"] = string_or_null(trace.due_at);
+    if (job.service) {
+        switch (job.service->kind) {
+        case ServiceKind::ClearPath: document["serviceReasonCode"] = "BLOCKING_ROUTE"; break;
+        case ServiceKind::Parking: document["serviceReasonCode"] = "IDLE"; break;
+        case ServiceKind::Charging: document["serviceReasonCode"] = "LOW_BATTERY"; break;
+        }
+    }
+    document["relatedMissionId"] = job.service ? string_or_null(job.service->waiting_for)
+        : job.transit_yield ? string_or_null(job.transit_yield->waiting_mission) : json(nullptr);
+    document["queuedAt"] = iso(job.queued_at());
+    document["assignmentMode"] = job.requested_robot_id.empty() ? "AUTOMATIC" : "REQUESTED";
+    document["assignmentAttemptId"] = string_or_null(trace.attempt_id);
+    document["assignmentAttempts"] = trace.attempts;
+    document["registrationId"] = string_or_null(trace.registration);
+    document["robotRegistrationId"] = document["registrationId"];
+    document["mapInstanceId"] = string_or_null(trace.map_instance);
+    document["mapVersion"] = trace.map_version ? json(trace.map_version) : json(nullptr);
+    document["assignment"] = trace.assignment;
+    document["lastCommand"] = trace.command;
+    document["missionRevision"] = trace.revision;
+    document["wait"] = nullptr;
+    if (const auto& wait = trace.wait)
+        document["wait"] = {{"since", iso(wait->since)}, {"reasonSince", iso(wait->reason_since)},
+                            {"reasonCode", wait->reason}, {"waitId", string_or_null(wait->id)}};
+}
+
+MissionTrace read_trace(const json& doc) {
+    MissionTrace result;
+    result.source = doc.value("source", "UNKNOWN");
+    result.external_order = string_from(doc.value("externalOrderId", json(nullptr)));
+    result.due_at = string_from(doc.value("dueAt", json(nullptr)));
+    result.queued_at = time_from(doc.value("queuedAt", json(nullptr)));
+    result.attempts = doc.value("assignmentAttempts", std::uint64_t{});
+    result.attempt_id = string_from(doc.value("assignmentAttemptId", json(nullptr)));
+    result.registration = string_from(doc.value("registrationId", json(nullptr)));
+    result.map_instance = string_from(doc.value("mapInstanceId", json(nullptr)));
+    if (doc.contains("mapVersion") && !doc.at("mapVersion").is_null())
+        result.map_version = doc.at("mapVersion").get<std::uint64_t>();
+    result.assignment = doc.value("assignment", json(nullptr));
+    result.command = doc.value("lastCommand", json(nullptr));
+    result.revision = doc.value("missionRevision", std::uint64_t{});
+    if (const auto it = doc.find("_assignmentCandidates"); it != doc.end() && it->is_array())
+        result.candidates = std::make_shared<const json>(*it);
+    if (const auto it = doc.find("wait"); it != doc.end() && it->is_object())
+        result.wait = MissionWait{it->at("reasonCode").get<std::string>(),
+                                  parse_iso(it->at("since").get<std::string>()),
+                                  parse_iso(it->at("reasonSince").get<std::string>()),
+                                  string_from(it->at("waitId"))};
+    return result;
+}
+
+} // namespace
+
+json execution_json(const Mission& mission) {
     json steps = json::array();
     for (const auto& step : mission.steps) {
         steps.push_back({{"nodeId", step.node_id}, {"actions", step.actions}});
+        if (step.exchange_pick) steps.back()["exchangePick"] = true;
         if (!step.after_drop_mission_id.empty()) steps.back()["afterDropMissionId"] = step.after_drop_mission_id;
         if (!step.inferred_drop_mission_id.empty()) steps.back()["inferredDropMissionId"] = step.inferred_drop_mission_id;
     }
@@ -152,6 +232,7 @@ json mission_json(const Mission& mission) {
         {"updatedAt", iso(mission.updated_at_ms)},
         {"createdBy", nullptr},   // авторизации пока нет
     };
+    write_trace(document, mission);
     if (const auto& trip = mission.service)
         document["service"] = {{"type", service_name(trip->kind)}, {"approach", trip->approach},
                                {"waitingFor", trip->waiting_for}, {"mapVersion", trip->map_version}};
@@ -165,7 +246,12 @@ json mission_json(const Mission& mission) {
     return document;
 }
 
+json mission_json(const Mission& mission) {
+    return visits::has_exchange(mission) ? execution_json(visits::display(mission)) : execution_json(mission);
+}
+
 Mission mission_from_json(const json& doc) {
+    const auto& execution = doc.contains("_execution") ? doc.at("_execution") : doc;
     Mission mission;
     mission.id = doc.at("id").get<std::string>();
     mission.name = doc.at("name").get<std::string>();
@@ -174,7 +260,7 @@ Mission mission_from_json(const json& doc) {
     const auto priority = priority_from_name(doc.at("priority").get<std::string>());
     if (!priority) throw std::invalid_argument("invalid mission priority");
     mission.priority = *priority;
-    if (!doc.at("steps").is_array() || !doc.at("stepStates").is_array())
+    if (!execution.at("steps").is_array() || !execution.at("stepStates").is_array())
         throw std::invalid_argument("invalid mission steps");
     mission.requested_robot_id = string_from(doc.at("requestedRobotId"));
     mission.required_equipment = doc.value("requiredEquipment", std::vector<std::string>{});
@@ -192,19 +278,31 @@ Mission mission_from_json(const json& doc) {
             yield->at("base").get<std::string>(), yield->at("revision").get<std::uint32_t>(),
             yield->at("untilMs").get<std::int64_t>()};
     }
-    for (const auto& step : doc.at("steps")) {
+    for (const auto& step : execution.at("steps")) {
         mission.steps.push_back({step.at("nodeId").get<std::string>(), step.at("actions"),
                                  step.value("afterDropMissionId", std::string{}),
-                                 step.value("inferredDropMissionId", std::string{})});
+                                 step.value("inferredDropMissionId", std::string{}), step.value("exchangePick", false)});
+        const auto& pick = mission.steps.back();
+        if (pick.exchange_pick) {
+            if (mission.steps.size() < 2) throw std::invalid_argument("orphaned exchange pick");
+            const auto& drop = mission.steps[mission.steps.size() - 2];
+            if (drop.exchange_pick || drop.node_id != pick.node_id || drop.actions.size() != 1 ||
+                pick.actions.size() != 1 || drop.actions.at(0).at("actionType") != "drop" ||
+                pick.actions.at(0).at("actionType") != "pick")
+                throw std::invalid_argument("invalid exchange steps");
+            auto combined = drop;
+            combined.actions.push_back(pick.actions.front());
+            if (!visits::exchange_error(combined).empty()) throw std::invalid_argument("invalid exchange actions");
+        }
     }
     mission.state = doc.at("state").get<std::string>();
-    if (!doc.at("currentStep").is_null()) {
-        const auto& index = doc.at("currentStep");
+    if (!execution.at("currentStep").is_null()) {
+        const auto& index = execution.at("currentStep");
         if (!index.is_number_integer() || index < 0 || index > std::numeric_limits<int>::max())
             throw std::invalid_argument("invalid current step");
         mission.current_step = index.get<int>();
     }
-    for (const auto& step : doc.at("stepStates")) {
+    for (const auto& step : execution.at("stepStates")) {
         StepState state;
         state.state = step.at("state").get<std::string>();
         state.started_at_ms = time_from(step.at("startedAt"));
@@ -221,6 +319,7 @@ Mission mission_from_json(const json& doc) {
     if (const json& error = doc.at("error"); !error.is_null()) {
         mission.error = MissionError{error.at("code").get<std::string>(), error.at("message").get<std::string>()};
     }
+    mission.trace = read_trace(doc);
     mission.created_at_ms = parse_iso(doc.at("createdAt").get<std::string>());
     mission.assigned_at_ms = time_from(doc.at("assignedAt"));
     mission.started_at_ms = time_from(doc.at("startedAt"));
@@ -230,6 +329,10 @@ Mission mission_from_json(const json& doc) {
 }
 
 std::vector<MissionEvent> mission_events(const Mission* before, const Mission& after, const std::string& why) {
+    if (visits::has_exchange(after)) {
+        const auto prior = before ? std::optional{visits::display(*before)} : std::nullopt;
+        return mission_events(prior ? &*prior : nullptr, visits::display(after), why);
+    }
     // Робот события — назначенный; сняли (вернулась в очередь) — тот, от которого она ушла
     const std::string robot = after.robot_id.empty() && before ? before->robot_id : after.robot_id;
 

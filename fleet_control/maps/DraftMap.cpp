@@ -44,12 +44,14 @@ MapCheck validate_map(const json& body) {
 
     for (const char* key : {"waypoints", "edges", "stations", "zones", "assignedRobots"}) {
         const json* value = field(body, key);
-        if (value && !value->is_array()) {
+        if (body.contains(key) && (!value || !value->is_array())) {
+            check.issues.push_back({"MAP", {}, key, "INVALID_VALUE"});
             errors.push_back(std::format("{} must be an array", key));
         }
     }
     for (const char* key : {"width", "height"}) {
         if (!positive(field(body, key))) {
+            check.issues.push_back({"MAP", {}, key, "INVALID_VALUE"});
             errors.push_back(std::format("{} must be a positive number", key));
         }
     }
@@ -105,6 +107,8 @@ MapCheck validate_map(const json& body) {
         for (const char* end : {"from", "to"}) {
             const json* node = field(edge, end);
             if (!node || !node->is_string() || !node_ids.contains(node->get<std::string>())) {
+                check.issues.push_back({"EDGE", *id, end, "UNKNOWN_ENDPOINT",
+                                        node && node->is_string() ? node->get<std::string>() : std::string{}});
                 errors.push_back(std::format("edge {}: {}-node not found", *id, end));
             } else {
                 connected.insert(node->get<std::string>());
@@ -116,9 +120,11 @@ MapCheck validate_map(const json& body) {
             warnings.push_back(std::format("edge {}: self-loop, ignored for routes", *id));
         }
         if (const json* speed = field(edge, "maxSpeed"); speed && (!speed->is_number() || speed->get<double>() <= 0)) {
+            check.issues.push_back({"EDGE", *id, "maxSpeed", "INVALID_VALUE"});
             errors.push_back(std::format("edge {}: maxSpeed must be a number > 0", *id));
         }
         if (const json* cost = field(edge, "cost"); cost && !cost->is_number()) {
+            check.issues.push_back({"EDGE", *id, "cost", "INVALID_VALUE"});
             errors.push_back(std::format("edge {}: cost must be a number", *id));
         } else if (cost && cost->get<double>() < 0) {
             warnings.push_back(std::format("edge {}: cost < 0, used as 0", *id));
@@ -136,7 +142,7 @@ MapCheck validate_map(const json& body) {
             continue;
         }
         const json& nodes = list(station, "interactionNodeIds");
-        if (nodes.empty()) {
+        if (nodes.empty() && !connected.contains(*id)) {
             warnings.push_back(std::format("station {}: no interactionNodeIds, robots cannot reach it", *id));
         }
         for (const auto& node : nodes) {

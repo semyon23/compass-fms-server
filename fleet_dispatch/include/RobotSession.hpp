@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include "DatabaseWriter.hpp"
 #include "RobotMessages.hpp"
 #include "RobotStatusHub.hpp"
@@ -30,7 +31,8 @@ struct SessionTiming {
 class RobotSession : public std::enable_shared_from_this<RobotSession> {
 public:
     RobotSession(asio::io_context& io_context, Outbox& outbox, RobotStatusHub& status_hub, MissionStatusHub& mission_hub,
-                 DatabaseWriter& database, SessionTiming timing, std::string robot_id, std::string manufacturer, std::string serial_number);
+                 DatabaseWriter& database, SessionTiming timing, std::string robot_id, std::string manufacturer, std::string serial_number,
+                 const std::string& registration);
 
     std::optional<std::uint32_t> unpublished_revision() const;
     const fms::database::v1::MoveTailRevision* unpublished_tail_revision() const;
@@ -56,10 +58,12 @@ public:
 
     void stop();
 
-    bool pause();
-    bool resume();
+    std::string pause(const std::string& id = {});
+    std::string resume(const std::string& id = {});
+    bool operator_observation_current(std::uint64_t epoch) const;
     bool stop_charging(const std::string& mission_id);
-    bool initialize_position(const fms::v1::Pose& pose, const std::string& last_node_id);
+    std::string initialize_position(const fms::v1::Pose& pose, const std::string& last_node_id,
+                                    const std::string& id = {});
     bool post(VdaMessage message);
     asio::awaitable<bool> start_mission(const fms::v1::Mission& mission,fms::v1::MissionStatus& initial_status, MotionGuard guard = {});
 
@@ -87,6 +91,7 @@ public:
 
 private:
     std::uint64_t observation_epoch_ = 0;
+    std::optional<std::uint64_t> exchange_epoch_;
     std::string last_charging_stop_;
     Observer observer_;
     std::optional<std::chrono::steady_clock::time_point> probe_state_at_;
@@ -107,7 +112,7 @@ private:
     void count_invalid_message(const std::string& topic, const std::string& error);
     void log_status() const;
     void publish_status();                 // DB-4: в стрим всегда, в базу — важное сразу, остальное раз в 5 с
-    void save_factsheet(std::string json); // DB-4: сначала база, потом factsheet_received_at в стрим
+    void save_factsheet(std::string json, const vda5050::Factsheet& sheet); // DB-4: сначала база, потом factsheet_received_at в стрим
 
     bool send(const std::string& kind, std::string payload);
     bool request(MqttAction action, const std::string& topic, std::string payload = {});
@@ -150,13 +155,19 @@ private:
     fms::v1::RobotStatus status_;
     fms::v1::RobotStatus saved_status_;                   // DB-4: последний отданный в базу
     std::chrono::steady_clock::time_point saved_at_{};    // DB-4: когда; {} — ещё не отдавали
-    std::optional<vda5050::Factsheet> factsheet_;
+    std::int64_t factsheet_attempt_{};
 
     asio::steady_timer watchdog_timer_;
     std::chrono::steady_clock::time_point last_state_time_;
     std::uint32_t instant_actions_header_id_;
     std::uint32_t order_header_id_;
-    std::unordered_map<std::string, std::string> pending_actions_;
+    struct PendingAction {
+        std::string type;
+        std::string operation;
+        bool acknowledged{};
+    };
+    void abandon_operator_actions();
+    std::unordered_map<std::string, PendingAction> pending_actions_;
     std::unique_ptr<ActiveMission> mission_;
     std::optional<fms::database::v1::SaveMissionExecutionRequest> unpublished_update_;
     bool saving_order_ = false;

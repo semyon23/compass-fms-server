@@ -66,12 +66,13 @@ std::optional<wire::MotionScope> scope(const Operation& op) {
     scope.set_add_attempt(op.admission.add_attempt);
     scope.set_revision(op.admission.recovery->revision);
     scope.set_robot_epoch(op.admission.recovery->robot_epoch);
+    scope.set_registration_id(op.admission.registration);
     return scope;
 }
 
 bool same_session(const Operation& op, const std::optional<Admission>& current) {
     return current && current->instance == op.admission.instance &&
-           current->add_attempt == op.admission.add_attempt;
+           current->registration == op.admission.registration && current->add_attempt == op.admission.add_attempt;
 }
 
 bool valid(const Admission& permit) {
@@ -125,7 +126,8 @@ struct CommandChannel::State : std::enable_shared_from_this<State> {
     State(ChannelOwner hooks, Transport rpc) : owner(std::move(hooks)), transport(std::move(rpc)) {}
 
     void notify(const Flight& op, std::variant<Handling, Attention> result) const {
-        owner.report({op->target, op->ticket ? op->ticket->command_id : op->record.command_id(), result});
+        owner.report({op->target, op->ticket ? op->ticket->command_id : op->record.command_id(), result,
+                      op->ticket, op->admission.registration, op->transmitted});
     }
 
     bool current(const Flight& op) const {
@@ -281,6 +283,7 @@ void CommandChannel::State::saved(MapPlanningContext& map, const Flight& op, Sto
     }
     op->phase = Phase::Sending;
     op->transmitted = true;
+    notify(op, Handling::AwaitingDispatch);
     transport.send(std::move(*request), std::move(envelope), next<MotionResponse>(op, &State::delivered));
 }
 
@@ -466,8 +469,10 @@ void CommandChannel::suspend(const std::string& robot) {
     if (auto op = find_flight(state_->motions, robot)) {
         if (!op->transmitted) op->withdraw = true;
         else {
+            const bool unresolved = op->phase != Phase::Settled && op->phase != Phase::Held;
             ++op->sequence;
             op->phase = Phase::Held;
+            if (unresolved) state_->notify(op, Handling::Unknown);
         }
     }
     const auto stop = find_flight(state_->stops, robot);

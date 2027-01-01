@@ -40,7 +40,7 @@ core::MissionRequest mission_request(const Mission& job, const traffic_planning_
     result.mission_id = job.id;
     result.priority = static_cast<core::MissionPriority>(job.priority);
     if (!job.requested_robot_id.empty()) result.requested_robot_id = job.requested_robot_id;
-    result.queued_at = core::QueueTime{Milliseconds{job.created_at_ms}};
+    result.queued_at = core::QueueTime{Milliseconds{job.queued_at()}};
     result.confirmed_skips = job.confirmed_skips;
     result.requirements = requirements::read_steps(job, *arrivals, stations);
     if (const auto& service = job.service) {
@@ -64,7 +64,8 @@ MissionCatalog::Decisions decisions(const Applied& group, snapshots::ClockSample
     MissionCatalog::Decisions result{group.source.environment.map_id, revision, now.wall.time_since_epoch().count(), {}, {}};
     for (const auto& binding : group.bindings) {
         const auto& pair = binding.assignment.candidate;
-        result.assignments.push_back({pair.mission_id, binding.mission.queued_at.time_since_epoch().count(), pair.robot_id});
+        result.assignments.push_back({pair.mission_id, binding.mission.queued_at.time_since_epoch().count(),
+                                      pair.robot_id, {}, group.source.environment.map_version});
     }
     for (const auto& skip : group.queue.skips)
         result.skips.push_back({skip.mission_id, skip.queued_at.time_since_epoch().count(), skip.confirmed_skips});
@@ -122,7 +123,7 @@ Deferred synchronize(MapPlanningContext& map, const requirements::Stations& stat
             const auto& pair = binding.assignment.candidate;
             const auto* job = catalog.latest(pair.mission_id);
             if (!job || job->map_id != binding.source.environment.map_id || job->robot_id != pair.robot_id ||
-                job->created_at_ms != binding.mission.queued_at.time_since_epoch().count()) return false;
+                job->queued_at() != binding.mission.queued_at.time_since_epoch().count()) return false;
             if (kind == MoveKind::Start)
                 return job->state == "ASSIGNED" && !job->current_step && !binding.step.index &&
                        binding.step.attempt == 1 && (!job->service || (service_gate && service_gate(*job)));
@@ -136,9 +137,7 @@ Deferred synchronize(MapPlanningContext& map, const requirements::Stations& stat
 
 runtime::MissionSelection selection(const compass_config::Missions& settings, Milliseconds approach_window,
                                     std::function<void(MapResult<Applied>)> complete) {
-    Policy policy{approach_window, settings.assignment_time_limit,
-                  settings.protection_after_skips, settings.protection_after_wait};
-    return {policy, selected, std::move(complete)};
+    return {runtime::assignment_policy(settings, approach_window), selected, std::move(complete)};
 }
 
 } // namespace fleet_control::planning::assignment

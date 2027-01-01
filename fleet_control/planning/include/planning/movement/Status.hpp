@@ -38,6 +38,9 @@ struct Route {
     std::vector<std::string> planned_edges;
     std::vector<std::string> goals;
     std::string next_mission_id;
+    std::uint64_t map_version{};
+    std::string map_instance_id{};
+    std::string registration_id{};
 };
 
 struct Blockage {

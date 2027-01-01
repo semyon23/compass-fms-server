@@ -19,7 +19,7 @@ public:
     void stop();
 
     asio::awaitable<void> add_to_dispatch(const fms::database::v1::RobotSpec& spec);
-    asio::awaitable<void> finish_delete(const std::string& robot_id);
+    asio::awaitable<void> finish_delete(const std::string& robot_id, const std::string& registration);
 
 private:
     using StatusStreamRPC = agrpc::ClientRPC<&fms::dispatch::v1::FleetDispatch::Stub::PrepareAsyncStreamRobotStatus>;

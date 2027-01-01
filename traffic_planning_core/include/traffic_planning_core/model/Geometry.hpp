@@ -97,7 +97,6 @@ public:
     void append(OccupiedArea other);
     bool operator==(const OccupiedArea&) const = default;
 
-private:
     struct Part {
         Polygon polygon;
         Point center;
@@ -105,6 +104,10 @@ private:
         double padding;
         bool operator==(const Part&) const = default;
     };
+    [[nodiscard]] const std::vector<Part>& parts() const & { return parts_; }
+    const std::vector<Part>& parts() const && = delete;
+
+private:
     std::vector<Part> parts_;
     double clearance_{}; // Гарантированный зазор, уже включённый в каждую часть контура.
     friend std::expected<OccupiedArea, GeometryError> sweep(const Footprint&, Motion);

@@ -46,6 +46,7 @@ MapResult<> MapPlanningContext::synchronize_step(const assignment::Binding& bind
     robot.retired = before.issued.id;
     robot.wait.interrupt(observations_.waits());
     robot.settled.reset();
+    robot.diagnostics = {};
     robot.binding = std::move(next);
     robot.move = std::move(move);
     robot.move_sequence = seen.sequence;

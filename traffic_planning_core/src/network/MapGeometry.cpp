@@ -33,8 +33,11 @@ void apply_static_zones(TransportNetwork& graph) {
     for (const auto& [id, zone] : graph.zones) {
         const double limit = zone.max_speed.value_or(0);
         for (auto& [edge_id, record] : graph.edges) {
-            if (record.zone_speed_limit && *record.zone_speed_limit <= limit) continue;
-            if (touches_zone(graph, record.edge, zone)) record.zone_speed_limit = limit;
+            if (record.zone_speed_limit && *record.zone_speed_limit < limit) continue;
+            if (!touches_zone(graph, record.edge, zone)) continue;
+            if (record.zone_speed_limit != limit) record.limiting_zone_ids.clear();
+            record.zone_speed_limit = limit;
+            record.limiting_zone_ids.push_back(id);
         }
     }
 }

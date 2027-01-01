@@ -143,7 +143,7 @@ asio::awaitable<void> FleetSync::sync() {
         const auto& spec = record.spec();
         if (spec.lifecycle() == dbv1::ROBOT_LIFECYCLE_PENDING_DELETE) {
             spdlog::info("[fleet_sync] finishing delete of robot {}", spec.robot_id());
-            co_await finish_delete(spec.robot_id());
+            co_await finish_delete(spec.robot_id(), spec.registration_id());
         } else if (!in_dispatch_.contains(spec.robot_id())) {
             spdlog::info("[fleet_sync] robot {} is not in dispatch, adding it", spec.robot_id());
             co_await add_to_dispatch(spec);
@@ -161,6 +161,7 @@ asio::awaitable<void> FleetSync::add_to_dispatch(const dbv1::RobotSpec& spec) {
     request.set_robot_id(spec.robot_id());
     request.set_manufacturer(spec.manufacturer());
     request.set_serial_number(spec.serial_number());
+    request.set_registration_id(spec.registration_id());
     dpv1::AddRobotResponse response;
     grpc::Status status = co_await services_.call<&Dispatch::PrepareAsyncAddRobot>(*services_.dispatch, request, response);
     if (!status.ok()) {
@@ -170,9 +171,10 @@ asio::awaitable<void> FleetSync::add_to_dispatch(const dbv1::RobotSpec& spec) {
 
 // dispatch завершает миссию (ROBOT_REMOVED) и отписывается от робота, потом запись удаляется из базы.
 // Не вышло — робот остаётся PENDING_DELETE: повторный DELETE или следующая сверка доведут удаление.
-asio::awaitable<void> FleetSync::finish_delete(const std::string& robot_id) {
+asio::awaitable<void> FleetSync::finish_delete(const std::string& robot_id, const std::string& registration) {
     dpv1::RemoveRobotRequest remove;
     remove.set_robot_id(robot_id);
+    remove.set_registration_id(registration);
     dpv1::RemoveRobotResponse removed;
     grpc::Status status = co_await services_.call<&Dispatch::PrepareAsyncRemoveRobot>(*services_.dispatch, remove, removed);
     if (!status.ok() && status.error_code() != grpc::StatusCode::NOT_FOUND) {   // NOT_FOUND: dispatch его не знал
@@ -183,6 +185,7 @@ asio::awaitable<void> FleetSync::finish_delete(const std::string& robot_id) {
 
     dbv1::DeleteRobotRequest erase;
     erase.set_robot_id(robot_id);
+    erase.set_registration_id(registration);
     dbv1::DeleteRobotResponse erased;
     status = co_await services_.call<&Registry::PrepareAsyncDeleteRobot>(*services_.registry, erase, erased);
     if (!status.ok() && status.error_code() != grpc::StatusCode::NOT_FOUND) {   // NOT_FOUND: уже удалён

@@ -15,6 +15,8 @@ struct Rejection {
     ExclusionReason reason;
     std::optional<std::size_t> step_index{};
     std::string detail{};
+    std::optional<std::size_t> operation_index{};
+    std::optional<std::string> position{};
 };
 
 // Проверяем, есть ли продолжение с выбранного первого подъезда через все грузовые операции.

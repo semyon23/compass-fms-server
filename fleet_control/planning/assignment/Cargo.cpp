@@ -28,8 +28,16 @@ bool confirmed(const LoadOperation& operation, const std::vector<Load>& loads) {
 
 } // namespace
 
+std::size_t Binding::visit_index() const {
+    const auto& steps = mission.requirements.steps;
+    if (step.index >= steps.size()) return step.index;
+    return step.index - std::count_if(steps.begin(), steps.begin() + step.index + 1,
+                                      [](const auto& part) { return part.continues_visit; });
+}
+
 bool Binding::expects_pick() const {
     const auto& steps = mission.requirements.steps;
+    if (step.index + 1 < steps.size() && steps[step.index + 1].continues_visit) return true;
     return step.index < steps.size() &&
            std::ranges::contains(steps[step.index].load_operations, LoadAction::Pick, &LoadOperation::action);
 }

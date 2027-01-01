@@ -23,7 +23,7 @@ struct Startup {
 [[nodiscard]] std::string gateway_probe(const Gateway& gateway);
 
 // Credentials are read only by their consumer. Never print the returned values.
-enum class Credential { Postgres, Dispatch, Simulator };
+enum class Credential { Postgres, Dispatch, Simulator, ConfigWriter };
 [[nodiscard]] std::string password(const std::filesystem::path& config, Credential credential);
 [[nodiscard]] std::string postgres_connection(const Postgres& db, const std::filesystem::path& config);
 

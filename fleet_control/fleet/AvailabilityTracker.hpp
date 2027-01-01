@@ -31,6 +31,7 @@ public:
 
     void on_status(const fms::v1::RobotStatus& status);              // стрим dispatch: свежий статус
     void on_robot(const fms::database::v1::RobotRecord& record);     // робот из базы: регистрация, сверка
+    void assignment_uncertain(const std::string& id);
     void set_deleting(const std::string& robot_id);                  // DELETE принят
     void set_dispatch_connected(bool connected);                     // нет dispatch — все роботы OFFLINE
     void recompute(const std::string& id) { if (robots_.contains(id)) update(id); }
@@ -47,6 +48,12 @@ public:
     void set_traffic_instance(const std::string& instance);
     bool traffic_inventory_ready() const;
     bool assessment_fleet_ready() const;
+    [[nodiscard]] const fms::database::v1::RobotSpec* operator_spec(const std::string& id) const;
+    [[nodiscard]] bool online(const std::string& id) const;
+    [[nodiscard]] std::string registration(const std::string& id) const;
+    [[nodiscard]] bool may_reassign(const fms::database::v1::RobotSpec& spec) const;
+    [[nodiscard]] bool permits_motion(const std::string& id, const std::string& map) const;
+    [[nodiscard]] const fms::database::v1::RobotAvailability* current(const std::string& id) const;
     const fms::v1::RobotStatus* live_status(const std::string& robot_id) const;
     const fms::v1::RobotStatus* live_status(const std::string& robot_id, const std::string& instance) const;
 
@@ -60,8 +67,10 @@ public:
     std::function<void(bool connected)> on_dispatch;
 private:
     struct Robot {
+        std::optional<fms::database::v1::RobotSpec> spec;
         std::uint64_t traffic_epoch = 0;
         bool deleting = false;
+        bool assignment_uncertain{};
         std::optional<fms::v1::RobotStatus> status;   // последний известный
         bool status_from_stream = false;              // из стрима свежее, чем из базы, — базой не перезаписываем
     };
@@ -83,7 +92,7 @@ private:
     bool dispatch_connected_ = false;
     std::map<std::string, Robot> robots_;
     std::map<std::string, fms::database::v1::RobotAvailability> current_;   // последнее посчитанное
-    std::map<std::string, fms::database::v1::RobotAvailability> pending_;   // ещё не записано в базу
+    std::map<std::string, fms::database::v1::SaveRobotAvailabilityRequest> pending_;   // ещё не записано в базу
     Signal wakeup_;                     // «в pending_ есть что писать»
     asio::steady_timer retry_timer_;    // пауза, если база недоступна
     bool stopped_ = false;

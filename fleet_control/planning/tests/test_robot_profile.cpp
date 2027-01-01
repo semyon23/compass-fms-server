@@ -117,6 +117,14 @@ TEST_CASE("A passport must identify the registered robot and protocol version") 
     CHECK(result.error().robot_id == "R6");
 }
 
+TEST_CASE("Charging time in the robot passport is measured in whole seconds") {
+    auto sheet = passport();
+    sheet.mobile_robot_configuration->battery_charging->minimum_charging_time = 300;
+    const auto result = parse(sheet);
+    REQUIRE(result.has_value());
+    CHECK(result->charging.minimum_time == 300s);
+}
+
 TEST_CASE("Invalid charging time cannot be truncated or converted into a very long delay") {
     auto document = vda::json(passport());
     auto& time = document["mobileRobotConfiguration"]["batteryCharging"]["minimumChargingTime"];

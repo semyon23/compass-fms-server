@@ -13,8 +13,12 @@ RouteApi::RouteApi(Read read, Assess assess, ApiRouter& router)
                                          "missionId and robotId are required");
             const auto answer = assess_(mission, robot);
             nlohmann::json body = {{"granted", answer.granted}, {"reason", answer.reason},
+                                   {"reasonCode", answer.reason_code.empty() ? nlohmann::json(nullptr)
+                                                                               : nlohmann::json(answer.reason_code)},
                                    {"instanceId", answer.instance}, {"revision", answer.revision}};
-            co_return json_response(req, http::status::ok, body.dump());
+            auto response = json_response(req, http::status::ok, body.dump());
+            response.set(http::field::cache_control, "no-store");
+            co_return response;
         });
     router.add_route(http::verb::get, "/api/fms/routes",
         [this](const HttpRequest& req, const PathParams&) { return list(req); });
@@ -28,6 +32,9 @@ asio::awaitable<HttpResponse> RouteApi::list(const HttpRequest& req) {
         items.push_back({
             {"robotId", route.robot_id},
             {"mapId", route.map_id},
+            {"mapVersion", route.map_version},
+            {"mapInstanceId", route.map_instance_id.empty() ? nlohmann::json(nullptr) : nlohmann::json(route.map_instance_id)},
+            {"registrationId", route.registration_id.empty() ? nlohmann::json(nullptr) : nlohmann::json(route.registration_id)},
             {"missionId", route.mission_id},
             {"stepIndex", route.step_index},
             {"progressSource", route.progress_source},

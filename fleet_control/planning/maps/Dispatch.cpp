@@ -113,6 +113,8 @@ MapPlanningContext::install_commands(const dispatch::Offers& offers, std::span<c
     // Пересобираем состояние из входа этого прохода, без повторного применения к состоянию NotIssued.
     auto next = traffic::TrafficPlanner{}.apply_feedback(*window_->work->prior, *window_->result, feedback);
     if (!next) return std::unexpected(PlanningFailure{next.error()});
+    const auto source = offers.source;
+    const auto published = window_->result;
     const auto expiry = window_->expires_at;
     const auto timeout = window_->work->state_timeout;
     state_ = std::make_shared<const traffic::PlanningState>(std::move(*next));
@@ -121,6 +123,13 @@ MapPlanningContext::install_commands(const dispatch::Offers& offers, std::span<c
     for (const auto& ticket : tickets) {
         auto& robot = robots_.at(ticket->command->next.id.robot_id);
         robot.pending = PendingCommand{ticket, input_revision_, now, expiry, timeout};
+        if (const auto& previous = ticket->command->previous) {
+            for (const auto& assessment : published->motion) {
+                if (assessment.execution == previous->issued.id)
+                    robot.pending->before_m = movement::remaining_base(assessment, previous->issued);
+            }
+        } else robot.pending->before_m = 0.;
+        timeline_.installed(source, *ticket, robot.history.latest()->state.stamp, robot.pending->before_m);
         robot.settled.reset();
         ++robot.revision;
     }
@@ -163,6 +172,12 @@ MapResult<> MapPlanningContext::take_command(const dispatch::Ticket& ticket, Mil
     auto& pending = *entry->second.pending;
     entry->second.add_attempt = add_attempt;
     pending.handed_at = now;
+    timeline_.handed(*ticket);
+    entry->second.diagnostics.issue = movement::IssueRecord{
+        ticket->command_id, ticket->command->next.id.order_id, ticket->command->order_update, now, {}, pending.before_m};
+    auto& issue = *entry->second.diagnostics.issue;
+    if (ticket->command->previous) issue.before_end = ticket->command->previous_end();
+    issue.requested_end = ticket->command->next.base_end;
     pending.after_sequence = entry->second.history.latest()->sequence;
     pending.add_attempt = add_attempt;
     return {};

@@ -30,12 +30,22 @@ std::optional<service::Result> calculate(service::Search& search, assignment::Po
 }
 } // namespace
 
+service::Board MapSession::service_status(snapshots::ClockSample now) const {
+    if (instance_.empty() || !inputs_.missions.loaded()) return {};
+    return schedule_->status(context(), inputs_.missions.catalog(), now);
+}
+
 void MapSession::stop_charging(const service::StopCharging& stop) {
     const auto* seen = context().observation(stop.robot);
     if (!seen || seen->state.stamp.session != stop.session || seen->sequence != stop.observation ||
-        !inputs_.availability.live_status(stop.robot, instance_)) return;
+        !inputs_.availability.live_status(stop.robot, instance_) ||
+        !inputs_.availability.permits_motion(stop.robot, id_)) {
+        schedule_->stop_result(stop, service::StopOutcome::Rejected);
+        return;
+    }
     wire::StopChargingRequest request;
     request.set_robot_id(stop.robot);
+    request.set_registration_id(inputs_.availability.live_status(stop.robot, instance_)->registration_id());
     request.set_mission_id(stop.mission);
     request.set_map_id(id_);
     request.set_node_id(seen->state.facts.node_id);
@@ -43,15 +53,21 @@ void MapSession::stop_charging(const service::StopCharging& stop) {
     request.set_observation_epoch(stop.session.observation_epoch);
     request.set_header_id(seen->state.stamp.header_id);
     asio::co_spawn(inputs_.io, send_stop(inputs_.services, std::move(request)),
-        [robot = stop.robot](std::exception_ptr error, grpc::Status status) {
-            if (error || !status.ok()) spdlog::warn("[charging] stop unconfirmed for {}", robot);
+        [owner = std::weak_ptr{schedule_}, stop](std::exception_ptr error, grpc::Status status) {
+            using enum service::StopOutcome;
+            auto outcome = Unknown;
+            if (!error && status.ok()) outcome = Sent;
+            else if (!error && status.error_code() == grpc::StatusCode::FAILED_PRECONDITION) outcome = Rejected;
+            if (const auto schedule = owner.lock()) schedule->stop_result(stop, outcome);
+            if (outcome != Sent) spdlog::warn("[charging] stop unconfirmed for {}", stop.robot);
         });
 }
 
 void MapSession::automation() {
     const auto& config = inputs_.config.service.automation;
     const bool enabled = config.auto_parking || config.clear_path || config.auto_charging;
-    if (!enabled && inputs_.missions.catalog().services_on(id_).empty()) return;
+    if (!inputs_.missions.loaded()) return;
+    if (!enabled && !schedule_->has_claims() && inputs_.missions.catalog().services_on(id_).empty()) return;
     auto& map = context();
     if (searching_ || !map.inventory_ready() || !map.inputs_available() || map.running() ||
         map.needs_review() || map.has_replacement() || inputs_.documents.editing(id_)) return;
@@ -65,7 +81,12 @@ void MapSession::automation() {
     for (const auto& stop : schedule_->reconcile(map, catalog, settings_.clock)) stop_charging(stop);
     if (!enabled) return;
     auto search = schedule_->prepare(map, settings_, *rules, catalog);
-    if (!search || search->input().needs.empty()) return;
+    if (!search) return;
+    if (search->input().needs.empty()) {
+        const auto& input = search->input();
+        selected(*search, service::Result{input.frame.source, {}, input.waiting});
+        return;
+    }
     searching_ = true;
     asio::post(inputs_.runtime.executor(),
         [weak = weak_from_this(), executor = inputs_.io.get_executor(), generation = generation_,
@@ -81,7 +102,7 @@ void MapSession::automation() {
 }
 
 void MapSession::selected(const service::Search& search, const service::Result& result) {
-    if (instance_.empty() || inputs_.documents.editing(id_) || result.proposals.empty()) return;
+    if (instance_.empty() || inputs_.documents.editing(id_)) return;
     auto jobs = schedule_->reserve(context(), inputs_.missions.catalog(), search, result, inputs_.clock());
     if (!jobs || jobs->empty()) return;
     asio::co_spawn(inputs_.io, service::persist(schedule_, inputs_.missions, std::move(*jobs)),

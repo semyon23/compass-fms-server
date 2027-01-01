@@ -61,6 +61,17 @@ std::expected<SnapshotIndex, PlanningError> index_snapshot(const AssignmentSnaps
         const auto& steps = mission.requirements.steps;
         if (steps.empty() || !std::ranges::all_of(steps, valid_target))
             return std::unexpected(PlanningError::InvalidTarget);
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            const auto& pick = steps[i];
+            if (!pick.continues_visit) continue;
+            if (!i) return std::unexpected(PlanningError::InvalidTarget);
+            const auto& drop = steps[i - 1];
+            if (drop.continues_visit || drop.target_id != pick.target_id || drop.arrivals != pick.arrivals ||
+                drop.load_operations.size() != 1 || pick.load_operations.size() != 1 ||
+                drop.load_operations.front().action != LoadAction::Drop ||
+                pick.load_operations.front().action != LoadAction::Pick)
+                return std::unexpected(PlanningError::InvalidTarget);
+        }
         if (!index.first_targets.emplace(mission.mission_id, &steps.front()).second)
             return std::unexpected(PlanningError::DuplicateMissionId);
     }

@@ -109,6 +109,7 @@ message AddRobotRequest {
   string robot_id = 1;        // id в fms
   string manufacturer = 2;    // VDA manufacturer  -> топик amr/v3/{manufacturer}/{serial_number}/...
   string serial_number = 3;   // VDA serialNumber
+  string registration_id = 4;
 }
 message AddRobotResponse {
   fms.v1.RobotStatus status = 1;   // что dispatch уже знает о роботе (retained connection/factsheet)
@@ -116,6 +117,7 @@ message AddRobotResponse {
 
 message RemoveRobotRequest {
   string robot_id = 1;
+  string registration_id = 2;
 }
 message RemoveRobotResponse {}
 
@@ -128,6 +130,7 @@ message MotionScope {
   string robot_id = 3;
   optional uint32 add_attempt = 4;
   uint64 robot_epoch = 5; // Last complete robot status update applied by control.
+  string registration_id = 6;
 }
 message RecoveryAddRequest {
   MotionScope scope = 1;
@@ -192,15 +195,27 @@ message ExtendMissionResponse {
 
 // =================================================================== пауза
 
+message OperatorContext {
+  string command_id = 1;
+  string dispatch_instance = 2;
+  uint64 observation_epoch = 3;
+  optional uint32 header_id = 4;
+  string mission_id = 5;
+}
+
 message PauseRobotRequest {
   string robot_id = 1;
+  string registration_id = 2;
+  OperatorContext operator_context = 3;
 }
-message PauseRobotResponse {}
+message PauseRobotResponse { string command_id = 1; }
 
 message ResumeRobotRequest {
   string robot_id = 1;
+  string registration_id = 2;
+  OperatorContext operator_context = 3;
 }
-message ResumeRobotResponse {}
+message ResumeRobotResponse { string command_id = 1; }
 
 message StopChargingRequest {
   string robot_id = 1;
@@ -210,6 +225,7 @@ message StopChargingRequest {
   string node_id = 5;
   uint64 observation_epoch = 6;
   optional uint32 header_id = 7;
+  string registration_id = 8;
 }
 message StopChargingResponse {}
 
@@ -217,9 +233,12 @@ message InitializePositionRequest {
   string robot_id = 1;
   fms.v1.Pose pose = 2;          // x, y, theta, map_id
   string last_node_id = 3;       // узел графа, на котором стоит робот (VDA lastNodeId)
+  string registration_id = 4;
+  OperatorContext operator_context = 5;
 }
 message InitializePositionResponse {
-  fms.v1.RobotStatus status = 1;   // статус после применения
+  fms.v1.RobotStatus status = 1;
+  string command_id = 2; // actionId в instantActions. Результат подтверждает робот.
 }
 
 // =================================================================== стрим роботов
@@ -307,4 +326,3 @@ message GetMissionResponse {
   optional uint32 add_attempt = 4; // Present only on a verified scoped read.
   optional uint32 unpublished_revision = 5; // This session retains the exact update and has never enqueued it; verify durability via the checkpoint.
 }
-

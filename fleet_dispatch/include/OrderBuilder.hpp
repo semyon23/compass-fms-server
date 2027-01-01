@@ -11,6 +11,8 @@
 
 // Проверить шаг до построения order'а. Пустая строка — всё в порядке, иначе текст ошибки
 // (уйдёт в INVALID_ARGUMENT).
+std::string validate_exchanges(const fms::v1::Mission& mission);
+std::string_view action_load_id(const fms::v1::Action& action);
 std::string validate_move_step(const fms::v1::MoveStep& step);
 std::string validate_action_step(const fms::v1::ActionStep& step);
 

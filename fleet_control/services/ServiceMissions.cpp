@@ -5,7 +5,8 @@ namespace fleet_control::planning::service {
 boost::asio::awaitable<std::vector<grpc::Status>>
 persist(std::shared_ptr<ServiceSchedule> schedule, MissionStore& missions, std::vector<Mission> jobs) {
     std::vector<grpc::Status> results;
-    for (const auto& job : jobs) {
+    for (auto& job : jobs) {
+        missions.identify_map(job);
         auto status = co_await missions.create(job, [owner = std::weak_ptr{schedule}](const Mission& missing) {
             if (const auto active = owner.lock()) active->creation_failed(missing);
         });

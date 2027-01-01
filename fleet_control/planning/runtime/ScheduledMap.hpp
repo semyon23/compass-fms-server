@@ -24,6 +24,7 @@ public:
                                      StateReceived received) const;
     void update(MapPlanningContext& map, Update apply);
     void check(MapPlanningContext& map, Time now);
+    void reconfigure(const compass_config::Control& config);
     void request() { schedule_.request(); }
     void wake();
     void enqueue(MapPlanningContext& map);
@@ -36,6 +37,7 @@ private:
     Notify notify_;
     boost::asio::steady_timer timer_;
     std::optional<Time> armed_;
+    std::optional<traffic_planning_core::BaseHorizon> next_horizon_;
 
     void arm(Time now, std::optional<Time> deadline);
 };

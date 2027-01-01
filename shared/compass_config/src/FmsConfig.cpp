@@ -279,7 +279,10 @@ DispatchSettings load_dispatch(const std::filesystem::path& path) {
 }
 
 ControlSettings load_control(const std::filesystem::path& path) {
-    const auto config = load_fms(path);
+    return control_settings(load_fms(path));
+}
+
+ControlSettings control_settings(const FmsConfig& config) {
     return {config.revision, config.control, config.database.grpc.client, config.dispatch.grpc.client,
             config.gateway, config.logging};
 }

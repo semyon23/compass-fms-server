@@ -102,6 +102,7 @@ struct BatteryConfig {
     double critical_low_level = 10.0;     // [%]
     double minimum_desired_level = 30.0;  // [%]
     double maximum_desired_level = 90.0;  // [%]
+    std::optional<std::uint32_t> minimum_charging_time_sec;
 };
 
 struct RobotConfig {

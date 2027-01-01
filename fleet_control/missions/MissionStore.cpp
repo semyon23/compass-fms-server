@@ -6,6 +6,7 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <stdexcept>
 
 namespace dbv1 = fms::database::v1;
@@ -47,8 +48,11 @@ void MissionStore::stop() {
     retry_timer_.cancel();
 }
 
-asio::awaitable<grpc::Status> MissionStore::save_new(const Mission& mission) {
-    const auto request = mission_records::create(mission);
+asio::awaitable<grpc::Status> MissionStore::save_new(const Mission& mission, const Expected& expected) {
+    auto request = mission_records::create(mission, control_instance);
+    request.set_expected_registration_id(expected.registration);
+    request.set_expected_map_instance_id(expected.map_instance);
+    request.set_expected_map_version(expected.map_version);
     asio::steady_timer retry(io_context_);
     while (!stopped_) {
         dbv1::SaveMissionResponse response;
@@ -61,7 +65,7 @@ asio::awaitable<grpc::Status> MissionStore::save_new(const Mission& mission) {
     co_return grpc::Status{grpc::StatusCode::CANCELLED, "control stopping"};
 }
 
-asio::awaitable<grpc::Status> MissionStore::create(Mission mission, MissingAfterReconciliation missing) {
+asio::awaitable<grpc::Status> MissionStore::create(Mission mission, MissingAfterReconciliation missing, Expected expected) {
     const auto id = mission.id;
     const auto map = mission.map_id;
     if (!loaded_ || stopped_) co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "missions unavailable"};
@@ -72,7 +76,7 @@ asio::awaitable<grpc::Status> MissionStore::create(Mission mission, MissingAfter
         co_return grpc::Status{grpc::StatusCode::ALREADY_EXISTS, "mission " + id + " already exists"};
     grpc::Status status;
     try {
-        status = co_await save_new(mission);
+        status = co_await save_new(mission, expected);
         if (uncertain(status) && !stopped_) {
             // HTTP получит ошибку. Не создаём отложенное задание без нового запроса оператора.
             reconciling_.insert(id);
@@ -153,15 +157,33 @@ asio::awaitable<std::pair<grpc::Status, std::optional<Mission>>> MissionStore::g
 }
 
 std::optional<MapAccess::Lease> MissionStore::operator_access(const std::string& robot) {
-    if (!loaded_ || stopped_ || catalog_.busy_robots().contains(robot)) return {};
+    if (!operator_available(robot)) return {};
     return robot_access_.edit(robot);
+}
+
+void MissionStore::identify_map(Mission& job) const {
+    if (!map_identity) return;
+    const auto map = map_identity(job.map_id);
+    job.trace.map_instance = map.instance;
+    if (!job.trace.map_version) job.trace.map_version = map.version;
 }
 
 bool MissionStore::bind(const MissionCatalog::Decisions& decisions) {
     if (!loaded_ || stopped_ || (map_writable && !map_writable(decisions.map))) return false;
     for (const auto& pair : decisions.assignments)
-        if (robot_access_.editing(pair.robot)) return false;
-    if (!catalog_.bind(decisions)) return false;
+        if (robot_access_.editing(pair.robot) || (can_assign && !can_assign(pair.robot, decisions.map))) return false;
+    auto eligible = decisions;
+    const auto map = map_identity ? map_identity(eligible.map) : MapIdentity{};
+    for (auto& pair : eligible.assignments) {
+        if (registration) pair.registration = registration(pair.robot);
+        pair.map_instance = map.instance;
+    }
+    std::erase_if(eligible.skips, [&](const auto& skip) {
+        const auto* job = catalog_.find(skip.mission);
+        return job && !job->requested_robot_id.empty() && can_assign &&
+               !can_assign(job->requested_robot_id, decisions.map);
+    });
+    if (!catalog_.bind(eligible)) return false;
     wakeup_.try_send(boost::system::error_code{});
     // Назначенный доставщик мог разблокировать Pick. Дождаться установки всех привязок карты.
     if (on_assignment_change) {
@@ -170,6 +192,11 @@ bool MissionStore::bind(const MissionCatalog::Decisions& decisions) {
         });
     }
     return true;
+}
+
+void MissionStore::record_trace(Mission& job) {
+    catalog_.record_trace(job, now_ms());
+    wakeup_.try_send(boost::system::error_code{});
 }
 
 nlohmann::json MissionStore::changed(Mission& mission, const std::string& why,
@@ -242,7 +269,7 @@ asio::awaitable<bool> MissionStore::write(const MissionCatalog::Write& change) {
         }
     }
 
-    const auto request = mission_records::save(change);
+    const auto request = mission_records::save(change, control_instance);
     dbv1::SaveMissionResponse response;
     const auto status = co_await services_.call<&Control::PrepareAsyncSaveMission>(*services_.control, request, response);
     if (status.ok()) co_return true;

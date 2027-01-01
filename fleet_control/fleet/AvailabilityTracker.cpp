@@ -8,6 +8,7 @@
 #include <google/protobuf/util/time_util.h>
 
 #include "fleet/Availability.hpp"
+#include "fleet/RobotMapPolicy.hpp"
 #include "fleet/PlanningFleet.hpp"
 #include "fleet/PlanningObservations.hpp"
 
@@ -62,6 +63,7 @@ void AvailabilityTracker::stop() {
 
 void AvailabilityTracker::on_status(const fms::v1::RobotStatus& status) {
     Robot& robot = robots_[status.robot_id()];
+    if (robot.spec && robot.spec->registration_id() != status.registration_id()) return;
     if (robot.status_from_stream && robot.traffic_epoch == traffic_epoch_ && robot.status &&
         fleet_control::planning::snapshots::older_reading(status, *robot.status)) return;
     const std::optional<fms::v1::RobotStatus> before = robot.status;
@@ -81,14 +83,34 @@ void AvailabilityTracker::on_status(const fms::v1::RobotStatus& status) {
 
 void AvailabilityTracker::on_robot(const dbv1::RobotRecord& record) {
     const std::string& robot_id = record.spec().robot_id();
-    ++roster_revision_;
-    planning_.registered(record.spec());
     Robot& robot = robots_[robot_id];
+    const auto& spec = record.spec();
+    if (robot.spec && robot.spec->registration_id() == spec.registration_id() &&
+        robot.spec->config_revision() > spec.config_revision()) return;
+    if ((robot.spec && robot.spec->registration_id() != spec.registration_id()) ||
+        (robot.status && robot.status->registration_id() != spec.registration_id())) robot = {};
+    if (!robot.spec || robot.spec->config_revision() != spec.config_revision()) {
+        current_.erase(robot_id);
+        pending_.erase(robot_id);
+    }
+    robot.spec = spec;
+    robot.assignment_uncertain = false;
+    ++roster_revision_;
+    planning_.registered(spec);
     robot.deleting = record.spec().lifecycle() == dbv1::ROBOT_LIFECYCLE_PENDING_DELETE;
-    if (!robot.status_from_stream && record.has_status()) {
+    if (!robot.status_from_stream && record.has_status() && record.status().registration_id() == spec.registration_id()) {
         robot.status = record.status();
     }
     update(robot_id);
+}
+
+void AvailabilityTracker::assignment_uncertain(const std::string& id) {
+    // Отбрасываем и сверку, которая началась до завершения RPC.
+    ++roster_revision_;
+    auto it = robots_.find(id);
+    if (it == robots_.end()) return;
+    it->second.assignment_uncertain = true;
+    update(id);
 }
 
 void AvailabilityTracker::set_deleting(const std::string& robot_id) {
@@ -157,14 +179,22 @@ void AvailabilityTracker::remove(const std::string& robot_id) {
 
 void AvailabilityTracker::update(const std::string& robot_id) {
     const Robot& robot = robots_[robot_id];
+    if (!robot.spec) return;
+    const auto issue = robot.assignment_uncertain ? std::string{"REGISTRY_SYNC_PENDING"} :
+        robot_map::restriction(*robot.spec, robot.status ? &*robot.status : nullptr);
     dbv1::RobotAvailability availability;
     if (robot.deleting) {
         availability.set_state(dbv1::AVAILABILITY_STATE_DELETING);
-    } else if (!dispatch_connected_) {
+    } else if (!issue.empty()) {
+        availability.set_state(dbv1::AVAILABILITY_STATE_NOT_READY);
+        auto* reason = availability.add_reasons();
+        reason->set_code(issue);
+        reason->set_message("Working map requires a matching State for this registration");
+    } else if (!dispatch_connected_ || !robot.status_from_stream || robot.traffic_epoch != traffic_epoch_) {
         availability.set_state(dbv1::AVAILABILITY_STATE_OFFLINE);
         auto* reason = availability.add_reasons();
-        reason->set_code("DISPATCH_UNAVAILABLE");
-        reason->set_message("fms has no connection to fleet_dispatch");
+        reason->set_code(dispatch_connected_ ? "WAITING_FOR_STATE" : "DISPATCH_UNAVAILABLE");
+        reason->set_message("No current Dispatch reading");
     } else {
         const auto* status = robot.status ? &*robot.status : nullptr;
         const MapLocation position = status && status->has_pose()
@@ -185,7 +215,11 @@ void AvailabilityTracker::update(const std::string& robot_id) {
 
     spdlog::info("[availability] {}: {}", robot_id, describe(availability));
     current_[robot_id] = availability;
-    pending_[robot_id] = availability;
+    auto& request = pending_[robot_id];
+    request.set_robot_id(robot_id);
+    request.set_registration_id(robot.spec->registration_id());
+    request.set_config_revision(robot.spec->config_revision());
+    *request.mutable_availability() = availability;
     wakeup_.try_send(boost::system::error_code{});   // false — сигнал уже лежит
 }
 
@@ -202,17 +236,14 @@ asio::awaitable<void> AvailabilityTracker::write_loop() {
         auto batch = std::move(pending_);
         pending_.clear();
         bool retry = false;
-        for (auto& [robot_id, availability] : batch) {
-            dbv1::SaveRobotAvailabilityRequest request;
-            request.set_robot_id(robot_id);
-            *request.mutable_availability() = availability;
+        for (auto& [robot_id, request] : batch) {
             dbv1::SaveRobotAvailabilityResponse response;
             grpc::Status status =
                 co_await services_.call<&Registry::PrepareAsyncSaveRobotAvailability>(*services_.registry, request, response);
 
             if (status.error_code() == grpc::StatusCode::UNAVAILABLE ||
                 status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED) {
-                pending_.try_emplace(robot_id, std::move(availability));   // за это время могла прийти новее — она важнее
+                pending_.try_emplace(robot_id, std::move(request));   // за это время могла прийти новее — она важнее
                 retry = true;
             } else if (!status.ok() && status.error_code() != grpc::StatusCode::NOT_FOUND) {   // NOT_FOUND: робот удалён
                 spdlog::warn("[availability] {} not saved: {}", robot_id, status.error_message());
@@ -244,6 +275,49 @@ const fms::v1::RobotStatus* AvailabilityTracker::live_status(const std::string& 
     if (instance.empty() || instance != traffic_instance_ || it == robots_.end() ||
         it->second.traffic_epoch != traffic_epoch_) return nullptr;
     return live_status(id);
+}
+
+const dbv1::RobotAvailability* AvailabilityTracker::current(const std::string& id) const {
+    const auto it = current_.find(id);
+    return it == current_.end() ? nullptr : &it->second;
+}
+
+const dbv1::RobotSpec* AvailabilityTracker::operator_spec(const std::string& id) const {
+    const auto it = robots_.find(id);
+    if (it == robots_.end() || it->second.deleting || !it->second.spec || it->second.assignment_uncertain)
+        return nullptr;
+    return &*it->second.spec;
+}
+
+bool AvailabilityTracker::online(const std::string& id) const {
+    const auto it = robots_.find(id);
+    return dispatch_connected_ && it != robots_.end() && it->second.status_from_stream &&
+           it->second.status && it->second.status->connection() == fms::v1::CONNECTION_STATE_ONLINE;
+}
+
+std::string AvailabilityTracker::registration(const std::string& id) const {
+    const auto it = robots_.find(id);
+    if (it == robots_.end() || it->second.deleting || !it->second.spec) return {};
+    return it->second.spec->registration_id();
+}
+
+bool AvailabilityTracker::may_reassign(const dbv1::RobotSpec& spec) const {
+    const auto it = robots_.find(spec.robot_id());
+    if (!traffic_registry_ready_ || it == robots_.end() || it->second.deleting || !it->second.spec) return false;
+    const auto& robot = it->second;
+    return !robot.assignment_uncertain && robot.spec->registration_id() == spec.registration_id() &&
+           robot.spec->config_revision() == spec.config_revision() &&
+           (!robot.status || !robot_map::busy(*robot.status)) && planning_.may_reassign(spec.robot_id());
+}
+
+bool AvailabilityTracker::permits_motion(const std::string& id, const std::string& map) const {
+    const auto it = robots_.find(id);
+    const auto* status = live_status(id, traffic_instance_);
+    if (!traffic_registry_ready_ || !status || !status->localized() || status->pose().map_id() != map ||
+        it == robots_.end() || it->second.assignment_uncertain || !it->second.spec) return false;
+    const auto& spec = *it->second.spec;
+    return planning_.confirmed_on(id, map) && robot_map::conflict(spec, map).empty() &&
+           robot_map::after_assignment(spec, *status);
 }
 
 bool AvailabilityTracker::assessment_fleet_ready() const {

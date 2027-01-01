@@ -71,20 +71,22 @@ core::StationRequirements apply_rules(const json& rules, core::StationRequiremen
         else if (key == "transferDepthM") result.transfer_depth_m = measurement(value, key);
         else if (key == "transferMethod") result.transfer_method = code(value, key);
         else if (key == "transferSide") result.transfer_side = code(value, key);
-        else throw std::invalid_argument(key);
+        // Неизвестные ключи v1 остаются в документе редактора.
     }
     return result;
 }
 
-StationRules read_station(const json& station) {
+StationRules read_station(const json& station, std::string& approach) {
     const auto& data = station.at("compassRequirements");
-    require(data.is_object() && data.contains("version") && data.at("version") == 1, "compassRequirements.version");
+    require(data.is_object() && data.contains("version") && data.at("version").is_number_integer() &&
+            data.at("version") == 1, "compassRequirements.version");
     StationRules result;
     if (data.contains("station")) result.station = apply_rules(data.at("station"));
     if (data.contains("approaches")) {
         const auto& approaches = data.at("approaches");
         require(approaches.is_object(), "approaches");
         for (const auto& [id, rules] : approaches.items()) {
+            approach = id;
             require(station.contains("interactionNodeIds") &&
                     std::ranges::any_of(station.at("interactionNodeIds"),
                         [&](const auto& node) { return node == id; }), "interactionNodeIds");
@@ -109,13 +111,13 @@ void read_load(const json& rules, core::Load& load) {
         if (key == "massKg") load.mass_kg = measurement(value, key);
         else if (key == "position") {
             const auto position = code(value, key);
-            require(!load.position || *load.position == position, key);
+            require(position != "Automatic" && (!load.position || *load.position == position), key);
             load.position = position;
         } else if (key == "dimensions") {
             require(value.is_object() && value.contains("lengthM") && value.contains("widthM"), key);
-            core::Dimensions size{measurement(value.at("lengthM"), "lengthM", true),
-                                  measurement(value.at("widthM"), "widthM", true), {}};
-            if (value.contains("heightM")) size.height_m = measurement(value.at("heightM"), "heightM", true);
+            core::Dimensions size{measurement(value.at("lengthM"), "dimensions.lengthM", true),
+                                  measurement(value.at("widthM"), "dimensions.widthM", true), {}};
+            if (value.contains("heightM")) size.height_m = measurement(value.at("heightM"), "dimensions.heightM", true);
             require(value.size() == (size.height_m ? 3u : 2u), key);
             load.dimensions = size;
         } else throw std::invalid_argument(key);
@@ -128,20 +130,27 @@ void append_action(core::MissionStep& step, const json& action) {
     const bool transfer = signature.type == "pick" || signature.type == "drop";
     core::Load load;
     if (action.contains("actionParameters")) {
+        std::size_t index = 0;
         for (const auto& parameter : action.at("actionParameters")) {
-            const auto key = code(parameter.at("key"), "actionParameters.key");
-            require(!std::ranges::contains(signature.parameter_keys, key), "duplicate action parameter");
+            const auto path = "actionParameters[" + std::to_string(index++) + "]";
+            const auto key = code(parameter.at("key"), path + ".key");
+            require(!std::ranges::contains(signature.parameter_keys, key), path + ".key");
             signature.parameter_keys.push_back(key);
             if (!transfer) continue;
             const auto& value = parameter.at("value");
-            if (key == "loadId") load.load_id = code(value, key);
-            if (key == "loadType") load.load_type = code(value, key);
-            if (key == "lhd") load.position = code(value, key);
+            if (key == "loadId") load.load_id = code(value, path + ".value");
+            if (key == "loadType") load.load_type = code(value, path + ".value");
+            if (key == "lhd") load.position = code(value, path + ".value");
         }
     }
     if (action.contains("loadRequirements")) {
         require(transfer, "loadRequirements");
-        read_load(action.at("loadRequirements"), load);
+        try {
+            read_load(action.at("loadRequirements"), load);
+        } catch (const std::invalid_argument& issue) {
+            if (std::string_view{issue.what()} == "loadRequirements") throw;
+            throw std::invalid_argument(std::string{"loadRequirements."} + issue.what());
+        }
     }
     if (transfer) {
         const auto operation = signature.type == "pick" ? core::LoadAction::Pick : core::LoadAction::Drop;
@@ -151,16 +160,20 @@ void append_action(core::MissionStep& step, const json& action) {
 
 } // namespace
 
-bool valid_requirements(const nlohmann::json& action) {
+std::string invalid_field(const nlohmann::json& action) {
     try {
         core::MissionStep step;
         append_action(step, action);
-        return true;
-    } catch (const std::invalid_argument&) {
-        return false;
+        return {};
+    } catch (const std::invalid_argument& issue) {
+        return issue.what();
     } catch (const json::exception&) {
-        return false;
+        return "actionParameters";
     }
+}
+
+bool valid_requirements(const nlohmann::json& action) {
+    return invalid_field(action).empty();
 }
 
 Stations read_stations(const json& document) {
@@ -169,10 +182,12 @@ Stations read_stations(const json& document) {
     for (const auto& station : document.at("stations")) {
         if (!station.contains("compassRequirements")) continue;
         auto& rules = result[station.at("id").get<std::string>()];
+        std::string approach;
         try {
-            rules = read_station(station);
+            rules = read_station(station, approach);
         } catch (const std::invalid_argument& issue) {
             rules.error = issue.what();
+            rules.error_approach = std::move(approach);
         }
     }
     return result;
@@ -186,6 +201,7 @@ core::MissionRequirements read_steps(const Mission& job, std::span<const Codes> 
         const auto& source = job.steps[i];
         auto& step = result.steps.emplace_back();
         step.target_id = source.node_id;
+        step.continues_visit = source.exchange_pick;
         for (const auto& node : arrivals[i]) step.arrivals.push_back({node, rules_for(stations, source.node_id, node)});
         for (const auto& action : source.actions) append_action(step, action);
     }

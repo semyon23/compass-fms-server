@@ -60,7 +60,8 @@ public:
     // Order текущего шага у робота; nullptr — ещё не отправлен (или шаг без order'а)
     const OrderTracker* tracker() const { return tracker_ ? &*tracker_ : nullptr; }
     // true — статус миссии изменился (залогировать, отдать подписчикам, отправить order следующего шага)
-    bool on_state(const vda5050::State& state);
+    bool on_state(const vda5050::State& state, bool verified = true);
+    bool awaiting_drop_confirmation() const;
     bool on_tick(Clock::time_point now);
 
     void cancel(const std::string& cancel_action_id, Clock::time_point now);
@@ -68,6 +69,7 @@ public:
 
     bool done() const;
     bool canceling() const { return !cancel_action_id_.empty() && !done(); }
+    std::optional<std::uint32_t> exchange_confirmation() const { return exchange_confirmation_; }
     int current_index() const { return std::min(current_, mission_.nodes_size() - 1); }
     const std::string& mission_id() const { return mission_.mission_id(); }
     const fms::v1::MissionStatus& status() const { return status_; }
@@ -82,7 +84,8 @@ private:
     std::optional<vda5050::Order> recovered_order_;
     RecoveryHold recovery_hold_ = RecoveryHold::None;
     void start_step(Clock::time_point now);
-    void check_step(Clock::time_point now);   // шаг закончился? таймауты?
+    std::optional<std::uint32_t> exchange_confirmation_;
+    void check_step(Clock::time_point now, const vda5050::State* state = nullptr);   // шаг закончился? таймауты?
     void step_succeeded(Clock::time_point now);
     void step_failed(fms::v1::MissionErrorCode code, const std::string& message, Clock::time_point now);
     void update_progress();                   // прогресс шага по tracker'у

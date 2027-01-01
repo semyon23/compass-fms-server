@@ -128,6 +128,8 @@ RestApi::RestApi(Database& database, ApiRouter& router) : database_(database) {
     router.add_route(http::verb::get, "/api/fms/missions/{id}",
         [this](const HttpRequest& req, const PathParams& params) { return get_mission(req, params.at("id")); });
 
+    router.add_route(http::verb::get, "/api/fms/missions/{id}/assignment",
+            [this](const HttpRequest& req, const PathParams& params) { return get_assignment(req, params.at("id")); });
     router.add_route(http::verb::get, "/api/fms/missions/{id}/events",
             [this](const HttpRequest& req, const PathParams& params) { return list_mission_events(req, params.at("id")); });
 
@@ -176,7 +178,11 @@ asio::awaitable<HttpResponse> RestApi::get_factsheet(const HttpRequest& req, std
     if (!factsheet) {
         co_return error_response(req, http::status::not_found, "NOT_FOUND", "no factsheet for robot " + robot_id);
     }
-    co_return json_response(req, http::status::ok, factsheet->factsheet_json());   // как прислал робот
+    auto response = json_response(req, http::status::ok, factsheet->factsheet_json());
+    response.set("X-Registration-Id", factsheet->registration_id());
+    response.set("X-Factsheet-Revision", std::to_string(factsheet->revision()));
+    response.set(http::field::cache_control, "no-store");
+    co_return response;
 }
 
 // M-1. Список — только метаданные (контракт, раздел 6.2): граф и картинку UI берёт из GET /maps/{id}
@@ -287,10 +293,31 @@ asio::awaitable<HttpResponse> RestApi::list_missions(const HttpRequest& req) {
     co_return json_response(req, http::status::ok, body);
 }
 
-asio::awaitable<HttpResponse> RestApi::get_mission(const HttpRequest& req, std::string mission_id) {
+asio::awaitable<HttpResponse> RestApi::get_assignment(const HttpRequest& req, std::string mission_id) {
     std::optional<dbv1::MissionRecord> mission;
     try {
         co_await database_.run([&](pqxx::work& tx) { mission = select_mission(tx, mission_id); });
+    } catch (const std::exception& e) {
+        co_return database_error(req, e);
+    }
+    if (!mission)
+        co_return error_response(req, http::status::not_found, "NOT_FOUND", "Mission not found");
+    using nlohmann::json;
+    const auto document = json::parse(mission->body_json());
+    json response{{"missionId", mission_id}, {"candidates", document.value("_assignmentCandidates", json(nullptr))}};
+    for (const auto* key : {"mapId", "mapInstanceId", "mapVersion", "robotId", "registrationId",
+                            "requestedRobotId", "queuedAt", "assignmentMode", "assignmentAttemptId",
+                            "assignment", "wait", "missionRevision"})
+        response[key] = document.value(key, json(nullptr));
+    auto result = json_response(req, http::status::ok, response.dump());
+    result.set(http::field::cache_control, "no-store");
+    co_return result;
+}
+
+asio::awaitable<HttpResponse> RestApi::get_mission(const HttpRequest& req, std::string mission_id) {
+    std::optional<dbv1::MissionRecord> mission;
+    try {
+        co_await database_.run([&](pqxx::work& tx) { mission = select_display_mission(tx, mission_id); });
     } catch (const std::exception& e) {
         co_return database_error(req, e);
     }

@@ -27,7 +27,7 @@ public:
     FleetRegistry(asio::io_context& io_context, Outbox& outbox, RobotStatusHub& status_hub, MissionStatusHub& mission_hub,
                   DatabaseWriter& database, SessionTiming timing);
 
-    AddResult add(const std::string& robot_id, const std::string& manufacturer, const std::string& serial_number);
+    AddResult add(const std::string& robot_id, const std::string& manufacturer, const std::string& serial_number, const std::string& registration);
     asio::awaitable<void> restore(StartupInventory inventory);
     asio::awaitable<grpc::Status> recovery_inventory(fms::dispatch::v1::GetRecoveryInventoryResponse& out);
     void reject_startup() { recovery_.reject_startup(); }

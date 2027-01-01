@@ -1,8 +1,11 @@
 #include "control/MapSession.hpp"
 
 #include "alarms/AlarmEngine.hpp"
+#include "assignment/AssignmentReports.hpp"
+#include "missions/MissionTrace.hpp"
 #include "fleet/AvailabilityTracker.hpp"
 #include "fleet/PlanningFleet.hpp"
+#include "fleet/RobotMapPolicy.hpp"
 #include "fleet/PlanningObservations.hpp"
 #include "maps/MapStore.hpp"
 
@@ -20,7 +23,8 @@ constexpr double idle_tolerance_m = 0.1;
 }
 
 MapSession::MapSession(ControlInputs inputs, std::string id)
-    : inputs_(inputs), id_(std::move(id)), schedule_(std::make_shared<service::ServiceSchedule>()),
+    : inputs_(inputs), id_(std::move(id)), schedule_(std::make_shared<service::ServiceSchedule>(
+          [&availability = inputs.availability](const auto& robot) { return availability.registration(robot); })),
       commands_(dispatch::map_channel(inputs.runtime, id_, inputs.clock,
           [this](const auto& target) { return admission(target); },
           [this](const auto& event) { delivery(event); },
@@ -39,6 +43,13 @@ MapPlanningContext& MapSession::context() const {
     return *inputs_.maps.context(id_);
 }
 
+void MapSession::reconfigure() {
+    const auto& config = inputs_.config;
+    search_ = runtime::search_options(config.service.traffic);
+    policy_ = runtime::assignment_policy(config.service.missions, approach_window);
+    schedule_->configure(config.service.automation, config.revision);
+}
+
 void MapSession::attach() {
     context().require_inventory(true);
     const auto& config = inputs_.config.service;
@@ -49,6 +60,25 @@ void MapSession::attach() {
     cycle.missions = assignment::selection(config.missions, approach_window,
         [this](MapResult<assignment::Applied> result) {
             if (!result) return;
+            auto reports = assignment::reports(*result, [this](const std::string& robot) {
+                return inputs_.availability.registration(robot);
+            });
+            const auto now = now_ms();
+            for (auto& [id, report] : reports) {
+                auto* job = inputs_.missions.find(id);
+                if (!job || job->map_id != id_) continue;
+                if (report.robot.empty() && !job->requested_robot_id.empty()) {
+                    if (const auto* robot = inputs_.availability.operator_spec(job->requested_robot_id)) {
+                        auto conflict = robot_map::conflict(*robot, id_);
+                        if (!conflict.empty()) report.reason = std::move(conflict);
+                    }
+                }
+                if (assignment::apply_report(*job, std::move(report), result->evaluated_at_ms, now)) {
+                    job->trace.map_instance = inputs_.documents.instance(id_);
+                    job->trace.map_version = result->source.environment.map_version;
+                    inputs_.missions.record_trace(*job);
+                }
+            }
             for (const auto& binding : result->bindings) {
                 const auto& pair = binding.assignment.candidate;
                 if (inputs_.tracing(pair.mission_id))
@@ -127,8 +157,19 @@ void MapSession::synchronize() {
     const auto* rules = inputs_.maps.stations(map.assignment_environment().id);
     if (!rules) return;
     auto deferred = service::synchronize(*schedule_, map, *rules, inputs_.missions, inputs_.clock);
-    for (const auto& [job, reason] : deferred)
-        if (inputs_.tracing(job)) spdlog::info("[assignment] {} deferred: {}", job, reason);
+    for (const auto& [id, reason] : deferred) {
+        if (inputs_.tracing(id)) spdlog::info("[assignment] {} deferred: {}", id, reason);
+        auto* job = inputs_.missions.find(id);
+        if (!job || job->state != "QUEUED") continue;
+        const auto old = job->trace.wait;
+        mission_trace::wait(*job, reason.starts_with("waiting for drop source") ? "DROP_SOURCE_PENDING"
+                                                                             : "INVALID_REQUIREMENTS", now_ms());
+        if (old != job->trace.wait) {
+            job->trace.assignment = nullptr;
+            job->trace.candidates.reset();
+            inputs_.missions.record_trace(*job);
+        }
+    }
     notify();
 }
 
@@ -159,15 +200,54 @@ void MapSession::recheck(const std::string& robot, recovery::Cause cause) {
     notify();
 }
 
+void MapSession::departed(const std::string& robot) {
+    recovery_.departed(robot);
+    ++generation_;
+    notify();
+}
+
 void MapSession::lost(const std::string& robot) {
     if (context().tracks_robot(robot)) recheck(robot, recovery::Cause::LinkLost);
 }
 
+void MapSession::record_wait(const MapPlanningContext& map, const std::string& robot) {
+    const auto* binding = map.binding(robot);
+    if (!binding || map.recovering(robot)) return;
+    auto* job = inputs_.missions.find(binding->mission.mission_id);
+    if (!job || job->map_id != id_ || job->robot_id != robot || job->trace.registration.empty() ||
+        job->trace.registration != inputs_.availability.registration(robot) ||
+        (job->state != "ASSIGNED" && job->state != "RUNNING")) return;
+    auto& current = job->trace.wait;
+    const auto* wait = map.traffic_wait(robot);
+    if (!wait) {
+        if (!current || current->id.empty()) return;
+        current.reset();
+        mission_trace::refresh_wait(*job, now_ms());
+    } else {
+        const auto id = movement::wait_id(job->trace.registration, job->id, binding->visit_index(), *wait);
+        const auto reason = movement::wait_code(*wait);
+        const bool same = current && current->id == id;
+        if (same && current->reason == reason) return;
+        const auto clock = inputs_.clock();
+        const auto wall = [&](auto time) { return (clock.wall + (time - clock.elapsed)).time_since_epoch().count(); };
+        current = MissionWait{reason, same ? current->since : wall(wait->since), wall(wait->reason_since), id};
+    }
+    inputs_.missions.record_trace(*job);
+}
+
 void MapSession::reviewed() {
+    if (inputs_.config.logging.planning_diagnostics && !context().timeline().cycles().empty()) {
+        const auto& cycle = context().timeline().cycles().back();
+        spdlog::info("[planning] map={} cycle={} groups={} participants={}",
+                     id_, cycle.id.sequence, cycle.groups.size(), cycle.robots.size());
+    }
     if (instance_.empty()) return;
     auto& map = context();
     recovery_.reviewed(map);
-    for (const auto& id : inputs_.fleet.roster(id_)) inputs_.fleet.restore_access(map, id);
+    for (const auto& id : inputs_.fleet.roster(id_)) {
+        inputs_.fleet.restore_access(map, id);
+        record_wait(map, id);
+    }
     notify();
 }
 

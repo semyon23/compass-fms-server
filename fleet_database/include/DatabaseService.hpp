@@ -41,6 +41,9 @@ private:
 
     asio::awaitable<grpc::Status> save_robot_availability(const dbv1::SaveRobotAvailabilityRequest& request,dbv1::SaveRobotAvailabilityResponse& response);
 
+    asio::awaitable<grpc::Status> operator_command(const dbv1::OperatorCommandRequest& request,
+                                                    dbv1::OperatorCommandReply& response);
+
     // ControlStorage (M-1)
     asio::awaitable<grpc::Status> create_map(const dbv1::CreateMapRequest& request, dbv1::CreateMapResponse& response);
     asio::awaitable<grpc::Status> update_map(const dbv1::UpdateMapRequest& request, dbv1::UpdateMapResponse& response);

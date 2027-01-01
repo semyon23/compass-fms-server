@@ -161,7 +161,7 @@ std::expected<Manifest, Reason> initial_manifest(const Devices& devices, std::sp
 }
 
 Transition at_station(const Alternatives& before, const MissionStep& step,
-                      const Devices& devices, const StationRequirements& station) {
+                      const Devices& devices, const StationRequirements& station, std::size_t& operation) {
     Alternatives states = before;
     for (const auto& op : step.load_operations) {
         Alternatives next;
@@ -180,6 +180,7 @@ Transition at_station(const Alternatives& before, const MissionStep& step,
         }
         if (next.empty()) return std::unexpected(*failure);
         states = std::move(next);
+        ++operation;
     }
     return states;
 }
@@ -206,9 +207,11 @@ std::optional<Rejection> check_cargo(const RobotSnapshot& robot, const MissionRe
         for (const auto* arrival : approaches[i]) {
             budget.check();
             if (i == 0 && arrival != &first) continue;
-            auto options = at_station(states, steps[i], devices, arrival->station);
+            std::size_t operation = 0;
+            auto options = at_station(states, steps[i], devices, arrival->station, operation);
             if (!options) {
-                if (!failure) failure = Rejection{options.error(), i, arrival->node_id};
+                if (!failure) failure = Rejection{options.error(), i, arrival->node_id, operation,
+                                                   steps[i].load_operations.at(operation).load.position};
                 continue;
             }
             for (auto& option : *options) add_unique(next, std::move(option));

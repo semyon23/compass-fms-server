@@ -9,20 +9,21 @@
 #include <utility>
 
 namespace fleet_control::planning::snapshots {
-namespace {
 
-using google::protobuf::util::TimeUtil;
-
-bool interrupted(const fms::v1::RobotStatus& status) {
+bool motion_blocked_except_pause(const fms::v1::RobotStatus& status) {
     namespace api = fms::v1;
     const bool automatic = status.operating_mode() == api::OPERATING_MODE_AUTOMATIC ||
                            status.operating_mode() == api::OPERATING_MODE_SEMIAUTOMATIC;
-    return !automatic || status.paused() || status.safety().field_violation() ||
+    return !automatic || status.safety().field_violation() ||
            status.safety().emergency_stop() != api::EMERGENCY_STOP_NONE ||
            std::ranges::any_of(status.errors(), [](const auto& error) {
                return error.level() == api::ERROR_LEVEL_CRITICAL || error.level() == api::ERROR_LEVEL_FATAL;
            });
 }
+
+namespace {
+
+using google::protobuf::util::TimeUtil;
 
 std::optional<WallTime> received_at(const google::protobuf::Timestamp& stamp) {
     if (stamp.seconds() < 0 || stamp.seconds() > TimeUtil::kTimestampMaxSeconds ||
@@ -34,6 +35,7 @@ bool same_passport(const fms::v1::RobotStatus& status, const fms::v1::StateEvide
     const auto& original = sample.factsheet_received_at();
     const auto& current = status.factsheet_received_at();
     return sample.has_factsheet_received_at() && status.has_factsheet_received_at() &&
+           sample.factsheet_revision() == status.factsheet_revision() &&
            original.seconds() == current.seconds() && original.nanos() == current.nanos();
 }
 
@@ -51,7 +53,7 @@ std::expected<MotionFacts, Issue> motion_facts(const fms::v1::RobotStatus& statu
     facts.route_pending = sample.route_pending();
     facts.idle = order.idle();
     facts.operating = sample.action_active();
-    facts.interrupted = interrupted(status);
+    facts.interrupted = status.paused() || motion_blocked_except_pause(status);
     facts.charging = status.power().charging();
     facts.extension_requested = sample.new_base_request();
     if (!sample.next_edge_id().empty()) {
@@ -81,6 +83,24 @@ const fms::v1::StepStatus* running_step(const fms::v1::MissionStatus& status) {
 }
 
 } // namespace
+
+std::optional<metrics::Order> order_timing(const std::string& instance, const fms::v1::RobotStatus& status) {
+    if (!status.has_order_timing() || !status.observed_order().has_sample()) return {};
+    const auto& timing = status.order_timing();
+    const auto& sample = status.observed_order().sample();
+    if (timing.observation_epoch() != sample.observation_epoch() || !timing.has_queued_at() ||
+        timing.order_id().empty() || timing.mission_id().empty() || status.registration_id().empty()) return {};
+    const auto queued = received_at(timing.queued_at());
+    if (!queued) return {};
+    metrics::Order event{timing.mission_id(), timing.order_id(), timing.update_id(),
+                         {instance, timing.observation_epoch()}, status.registration_id(), *queued, timing.queued_tick_us()};
+    if (timing.has_acknowledged_tick_us() && timing.has_acknowledged_at() && timing.header_id() <= sample.header_id()) {
+        event.ack_at = received_at(timing.acknowledged_at());
+        event.ack_us = timing.acknowledged_tick_us();
+        event.header = timing.header_id();
+    }
+    return event;
+}
 
 bool older_reading(const fms::v1::RobotStatus& next, const fms::v1::RobotStatus& previous) {
     // Потеря связи и локализации действуют сразу, в том числе со старой копией State.
@@ -120,6 +140,9 @@ read_live_state(std::string dispatch_instance, const robot::RobotProfile& profil
     if (!inputs) return std::unexpected(ReadFailure{inputs.error()});
 
     StateStamp stamp{{std::move(dispatch_instance), sample.observation_epoch()}, sample.header_id(), *time};
+    stamp.registration = status.registration_id();
+    if (sample.has_received_tick_us() && sample.received_tick_us() >= 0)
+        stamp.dispatch_tick_us = sample.received_tick_us();
     return LiveState{std::move(stamp), std::move(*facts), std::move(*inputs)};
 }
 

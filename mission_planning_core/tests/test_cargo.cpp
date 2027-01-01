@@ -72,6 +72,39 @@ TEST_CASE("One slot can be reused after a drop but cannot hold two loads", "[car
     CHECK(operations[1].load.load_id == "a");
 }
 
+TEST_CASE("A split exchange has one approach for both orders", "[cargo]") {
+    Carrier fleet;
+    fleet.robot().current_loads = {pallet("a", 100)};
+    fleet.first().load_operations = {drop("a")};
+    fleet.station().allowed_actions = {"drop"};
+    auto other = fleet.first().arrivals.front();
+    other.node_id = "B";
+    other.station.allowed_actions = {"pick"};
+    fleet.first().arrivals.push_back(other);
+    auto next = fleet.first();
+    next.load_operations = {pick("b")};
+    next.continues_visit = true;
+    auto& steps = fleet.mission().requirements.steps;
+    steps.push_back(next);
+    const auto denied = fleet.candidates();
+    REQUIRE(denied.candidates.empty());
+    REQUIRE(denied.exclusions.size() == 1);
+    CHECK(denied.exclusions.front().step_index == 0);
+    CHECK(denied.exclusions.front().reason == Reason::StationAction);
+    for (auto& step : steps) step.arrivals.front().station.allowed_actions.push_back("pick");
+    const auto allowed = fleet.candidates();
+    REQUIRE(allowed.candidates.size() == 1);
+    CHECK(allowed.candidates.front().arrival_node_id == "A");
+    fleet.profile().max_mass_kg = 200;
+    steps.back().load_operations.front().load.mass_kg = 250;
+    const auto overload = fleet.candidates();
+    REQUIRE(overload.exclusions.size() == 1);
+    CHECK(overload.exclusions.front().step_index == 0);
+    CHECK(overload.exclusions.front().operation_index == 1);
+    steps.back().target_id = "other";
+    CHECK_FALSE(MissionPlanner{}.prepare_candidates(fleet.snapshot).has_value());
+}
+
 TEST_CASE("A drop needs a matching onboard load on the correct device", "[cargo]") {
     Carrier fleet;
     fleet.robot().current_loads = {pallet("a", 100)};

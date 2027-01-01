@@ -1,4 +1,5 @@
 #include "../include/ActiveMission.hpp"
+#include "../include/RobotStatusBuilder.hpp"
 #include "../include/OrderBuilder.hpp"
 #include <algorithm>
 #include <google/protobuf/util/message_differencer.h>
@@ -9,19 +10,6 @@ using google::protobuf::util::TimeUtil;
 namespace {
 
 constexpr auto kCancelTimeout = std::chrono::seconds(10);
-
-fms::v1::ActionStatus to_proto(vda5050::ActionStatus status) {
-    switch (status) {
-        case vda5050::ActionStatus::Waiting:      return fms::v1::ACTION_STATUS_WAITING;
-        case vda5050::ActionStatus::Initializing: return fms::v1::ACTION_STATUS_INITIALIZING;
-        case vda5050::ActionStatus::Running:      return fms::v1::ACTION_STATUS_RUNNING;
-        case vda5050::ActionStatus::Paused:       return fms::v1::ACTION_STATUS_PAUSED;
-        case vda5050::ActionStatus::Retriable:    return fms::v1::ACTION_STATUS_RETRIABLE;
-        case vda5050::ActionStatus::Finished:     return fms::v1::ACTION_STATUS_FINISHED;
-        case vda5050::ActionStatus::Failed:       return fms::v1::ACTION_STATUS_FAILED;
-    }
-    return fms::v1::ACTION_STATUS_UNSPECIFIED;
-}
 
 void add_action(fms::v1::StepStatus& step, const vda5050::Action& action, const std::string& where) {
     auto* progress = step.add_actions();
@@ -268,7 +256,13 @@ void ActiveMission::update_sent(const vda5050::Order& update) {
 
 // ------------------------------------------------------------------ события
 
-bool ActiveMission::on_state(const vda5050::State& state) {
+bool ActiveMission::awaiting_drop_confirmation() const {
+    return !done() && !canceling() && !recovering_move_ && tracker_ &&
+           tracker_->phase() == OrderTracker::Phase::Finished && current_ + 1 < mission_.nodes_size() &&
+           !mission_.nodes(current_ + 1).after_drop_load_id().empty();
+}
+
+bool ActiveMission::on_state(const vda5050::State& state, bool verified) {
     if (done() || recovery_hold_ != RecoveryHold::None) return false;
 
     const auto before = status_;
@@ -283,8 +277,19 @@ bool ActiveMission::on_state(const vda5050::State& state) {
             return true;
             }
 
+        if (awaiting_drop_confirmation() && state.order_id == tracker_->order_id() &&
+            state.order_update_id == tracker_->sent_update_id()) {
+            for (const auto& action : state.action_states) {
+                if (action.action_status != vda5050::ActionStatus::Failed ||
+                    !tracker_->actions().contains(action.action_id)) continue;
+                for (auto& progress : *step_status().mutable_actions())
+                    if (progress.action_id() == action.action_id) progress.set_status(fms::v1::ACTION_STATUS_FAILED);
+                fail(fms::v1::MISSION_ERROR_CODE_ACTION_FAILED, "drop failed before inventory confirmation");
+                return true;
+            }
+        }
         tracker_->on_state(state);
-        check_step(Clock::now());
+        check_step(Clock::now(), verified ? &state : nullptr);
     }
 
     return changed_since(before) || previous_hold != recovery_hold_;
@@ -319,7 +324,33 @@ void ActiveMission::start_step(Clock::time_point now) {
     tracker_.reset();
 }
 
-void ActiveMission::check_step(Clock::time_point now) {
+namespace {
+
+bool confirms_drop(const vda5050::State& state, const OrderTracker& tracker,
+                   const fms::v1::MoveStep& move, const fms::v1::MissionNode& pick) {
+    const auto& goal = move.nodes(move.nodes_size() - 1);
+    if (state.order_id != tracker.order_id() || state.order_update_id != tracker.sent_update_id() ||
+        state.last_node_id != goal.node_id() || state.last_node_sequence_id != 2u * (move.nodes_size() - 1) ||
+        state.driving || state.paused.value_or(false) || !state.node_states.empty() || !state.edge_states.empty() ||
+        !state.loads || goal.actions_size() != 1) return false;
+
+    bool finished = false;
+    for (const auto& action : state.action_states) {
+        if (action.action_id != goal.actions(0).action_id()) continue;
+        if (finished || action.action_status != vda5050::ActionStatus::Finished ||
+            (action.action_type && *action.action_type != "drop")) return false;
+        finished = true;
+    }
+    const auto incoming = action_load_id(pick.move().nodes(0).actions(0));
+    return finished && std::ranges::none_of(*state.loads, [&](const auto& load) {
+        return !load.load_id || load.load_id->empty() || *load.load_id == pick.after_drop_load_id() ||
+               *load.load_id == incoming;
+    });
+}
+
+} // namespace
+
+void ActiveMission::check_step(Clock::time_point now, const vda5050::State* state) {
     const auto& node = current_step();
 
     if (recovering_move_) {
@@ -383,6 +414,11 @@ void ActiveMission::check_step(Clock::time_point now) {
     }
     switch (tracker_->phase()) {
         case OrderTracker::Phase::Finished:
+            if (awaiting_drop_confirmation()) {
+                const auto& next = mission_.nodes(current_ + 1);
+                if (!state || !confirms_drop(*state, *tracker_, node.move(), next)) return;
+                exchange_confirmation_ = state->header.header_id;
+            }
             step_succeeded(now);
             break;
         case OrderTracker::Phase::Rejected:

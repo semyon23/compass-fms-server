@@ -5,6 +5,51 @@
 #include <cmath>
 #include <vector>
 
+void record_order_ack(fms::v1::RobotStatus& status) {
+    if (!status.has_order_timing() || !status.has_last_state_at()) return;
+    const auto& order = status.observed_order();
+    const auto& sample = order.sample();
+    const auto& timing = status.order_timing();
+    if (timing.has_acknowledged_tick_us() || !sample.has_received_tick_us() ||
+        !timing.has_queued_at() || sample.received_tick_us() < timing.queued_tick_us() ||
+        sample.observation_epoch() != timing.observation_epoch() ||
+        timing.order_id().empty() || order.order_id() != timing.order_id() ||
+        order.update_id() != timing.update_id()) return;
+    auto* accepted = status.mutable_order_timing();
+    *accepted->mutable_acknowledged_at() = status.last_state_at();
+    accepted->set_acknowledged_tick_us(sample.received_tick_us());
+    accepted->set_header_id(sample.header_id());
+}
+
+fms::v1::ActionStatus to_proto(vda5050::ActionStatus status) {
+    switch (status) {
+        case vda5050::ActionStatus::Waiting:      return fms::v1::ACTION_STATUS_WAITING;
+        case vda5050::ActionStatus::Initializing: return fms::v1::ACTION_STATUS_INITIALIZING;
+        case vda5050::ActionStatus::Running:      return fms::v1::ACTION_STATUS_RUNNING;
+        case vda5050::ActionStatus::Paused:       return fms::v1::ACTION_STATUS_PAUSED;
+        case vda5050::ActionStatus::Retriable:    return fms::v1::ACTION_STATUS_RETRIABLE;
+        case vda5050::ActionStatus::Finished:     return fms::v1::ACTION_STATUS_FINISHED;
+        case vda5050::ActionStatus::Failed:       return fms::v1::ACTION_STATUS_FAILED;
+    }
+    return fms::v1::ACTION_STATUS_UNSPECIFIED;
+}
+
+bool record_charging_stop(const vda5050::ActionState& action, std::uint32_t header, fms::v1::RobotStatus& status) {
+    if (!status.has_charging_stop() || !status.observed_order().has_sample() || !status.has_last_state_at())
+        return false;
+    const auto& stop = status.charging_stop();
+    const auto& sample = status.observed_order().sample();
+    if (sample.header_id() != header || sample.observation_epoch() != stop.observation_epoch() ||
+        action.action_id.empty() || action.action_id != stop.action_id() ||
+        (action.action_type && *action.action_type != "stopCharging") ||
+        stop.result() == fms::v1::ACTION_STATUS_FINISHED || stop.result() == fms::v1::ACTION_STATUS_FAILED)
+        return false;
+    auto* command = status.mutable_charging_stop();
+    command->set_result(to_proto(action.action_status));
+    *command->mutable_observed_at() = status.last_state_at();
+    return true;
+}
+
 namespace {
 
 double box_radius(double length, double width) {
@@ -142,6 +187,7 @@ void fill_observed_order(const vda5050::State& state, std::uint64_t observation_
     sample->set_action_active(std::ranges::any_of(state.action_states, active) ||
                               std::ranges::any_of(state.instant_action_states, active) ||
                               (state.zone_action_states && std::ranges::any_of(*state.zone_action_states, active)));
+    sample->set_factsheet_revision(status.factsheet_revision());
     if (status.has_factsheet_received_at())
         *sample->mutable_factsheet_received_at() = status.factsheet_received_at();
     if (const auto& velocity = state.velocity) {

@@ -27,6 +27,19 @@ struct RegistryData {
     }
 };
 
+TEST_CASE("Two passports saved at the same millisecond still require matching revisions") {
+    RegistryData data;
+    data.record.set_revision(2);
+    const auto profile = profile_from_record(data.spec, data.record);
+    REQUIRE(profile.has_value());
+    data.status.set_factsheet_revision(1);
+    const auto old = inputs_from_status(*profile, data.status);
+    REQUIRE_FALSE(old.has_value());
+    CHECK(old.error().code == RobotError::StaleFactsheet);
+    data.status.set_factsheet_revision(2);
+    CHECK(inputs_from_status(*profile, data.status).has_value());
+}
+
 TEST_CASE("A registry document and serialized Dispatch observation supply the same robot to both planners") {
     RegistryData data;
     const auto profile = profile_from_record(data.spec, data.record);

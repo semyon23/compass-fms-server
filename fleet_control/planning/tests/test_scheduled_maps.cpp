@@ -34,6 +34,37 @@ void accept(MapPlanningContext&, const std::string&, const MapResult<snapshots::
 
 } // namespace
 
+TEST_CASE("Changing planning settings leaves the running calculation intact and refreshes the same map") {
+    Gate gate;
+    Control control;
+    Replies replies;
+    std::vector<std::pair<std::size_t, double>> observed;
+    Calculations operations;
+    operations.assess = [&](Calculation work, const Search& search) {
+        if (observed.empty()) gate.block();
+        observed.emplace_back(search.max_branches, work->admission.value().horizon.value().base_length_m);
+        return work->assess(search);
+    };
+    auto runtime = control.start(1, std::move(operations));
+    REQUIRE(runtime.add(prepare(original), automatic(replies)).has_value());
+    REQUIRE(runtime.post("floor", Update{park}));
+    control.io.poll();
+    REQUIRE(gate.started());
+    compass_config::Control updated;
+    updated.traffic.base_length_m = 4;
+    updated.traffic.base_extension_threshold_m = 2;
+    updated.traffic.pbs_max_branches = 128;
+    updated.traffic.max_priority_passes = 3;
+    updated.traffic.planning_review_interval = 500ms;
+    runtime.reconfigure(updated);
+    gate.release();
+    REQUIRE(control.until([&] { return replies.size() >= 2; }));
+    CHECK(control.errors.empty());
+    CHECK(replies.front().has_value());
+    CHECK(replies.back().has_value());
+    CHECK(observed == std::vector<std::pair<std::size_t, double>>{{256, 7.5}, {128, 4}});
+}
+
 TEST_CASE("Four updates during a calculation keep both R2 transitions and start one follow-up") {
     Gate gate;
     Control control;

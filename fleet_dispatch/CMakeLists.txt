@@ -45,6 +45,7 @@ if(FMS_BUILD_TESTS)
 
     add_executable(fleet_dispatch_unit
             unit_tests/test_base_request.cpp
+            unit_tests/test_exchange.cpp
             unit_tests/test_move_recovery.cpp
             unit_tests/test_startup_inventory.cpp
             unit_tests/test_probe_queue.cpp

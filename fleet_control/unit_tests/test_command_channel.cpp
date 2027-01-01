@@ -212,7 +212,11 @@ TEST_CASE("Disconnect after transmission fences delayed callbacks") {
     io.channel.suspend("R6");
     io.sends.at(0).finish(admitted());
     io.channel.status("dispatch-1", admitted().status());
-    CHECK(io.events.empty());
+    REQUIRE(io.events.size() == 2);
+    CHECK(io.events.front().sent);
+    REQUIRE(io.events.front().ticket);
+    CHECK(io.events.front().command_id == io.events.front().ticket->command_id);
+    CHECK(io.last(Handling::Unknown));
     CHECK(io.map.state().reservations.robots.at("R6").route->pending);
     CHECK(io.discards.empty());
     CHECK(io.channel.journal_ready("R6"));
@@ -229,7 +233,11 @@ TEST_CASE("A matching early mission status and fresh State settle a command exac
     progress->set_released_nodes(2);
     progress->set_total_nodes(3);
     io.channel.status("other", status);
-    CHECK(io.events.empty());
+    REQUIRE(io.events.size() == 1);
+    CHECK(io.events.front().sent);
+    REQUIRE(io.events.front().ticket);
+    CHECK(io.events.front().command_id == io.events.front().ticket->command_id);
+    CHECK(io.last(Handling::AwaitingDispatch));
     io.channel.status("dispatch-1", status);
     CHECK(io.last(Handling::AwaitingDispatch));
     io.sends.at(0).finish(admitted());

@@ -3,8 +3,9 @@
 #include "planning/PlanningCoordinator.hpp"
 #include "planning/dispatch/Commands.hpp"
 #include "planning/metrics/PlanningMetrics.hpp"
+#include "planning/metrics/Timeline.hpp"
 #include "planning/movement/Review.hpp"
-#include "planning/movement/Status.hpp"
+#include "planning/movement/Traffic.hpp"
 #include "planning/recovery/Recovery.hpp"
 #include "planning/service/Frame.hpp"
 #include "planning/snapshots/BuildSnapshots.hpp"
@@ -109,10 +110,12 @@ public:
     MapPlanningContext& operator=(const MapPlanningContext&) = delete;
 
     [[nodiscard]] const auto& environment() const { return *environment_; }
+    [[nodiscard]] auto active_snapshot() const { return environment_; }
     // До принятия новой среды выдача назначений приостановлена.
     [[nodiscard]] const auto& assignment_environment() const { return replacement_ ? *replacement_ : *environment_; }
     [[nodiscard]] const auto& state() const { return *state_; }
     [[nodiscard]] bool running() const { return static_cast<bool>(running_); }
+    [[nodiscard]] const auto& replacement_failure() const { return replacement_failure_; }
     [[nodiscard]] bool has_replacement() const { return static_cast<bool>(replacement_); }
     [[nodiscard]] bool can_replace() const {
         return inputs_available_ && !inventory_missing_ && replacement_ && recoveries_.empty();
@@ -128,6 +131,7 @@ public:
         return it == robots_.end() ? 0 : it->second.add_attempt.value_or(0);
     }
     [[nodiscard]] MapResult<> publish_environment(traffic_planning_core::PlanningEnvironment prepared);
+    void change_planning_policy(traffic_planning_core::BaseHorizon horizon);
     [[nodiscard]] bool needs_review() const { return dirty_ || traffic_pending_; }
     [[nodiscard]] bool needs_assignment() const {
         return inputs_available_ && !inventory_missing_ && assignment_pending_ && !queue_.missions.empty() &&
@@ -136,6 +140,8 @@ public:
     [[nodiscard]] auto review_at() const { return review_at_; }
     [[nodiscard]] std::uint64_t input_revision() const { return input_revision_; }
     [[nodiscard]] metrics::Observations observation_metrics() const { return observations_.totals(); }
+    [[nodiscard]] const metrics::Timeline& timeline() const { return timeline_; }
+    void order_timing(const std::string& robot, const metrics::Order& event) { timeline_.delivered(robot, event); }
     [[nodiscard]] bool has_paused_assignment() const { return static_cast<bool>(paused_); }
     [[nodiscard]] MapResult<service::Frame> service_frame(snapshots::SnapshotContext settings,
                                                            snapshots::MissionQueue work);
@@ -147,6 +153,8 @@ public:
     [[nodiscard]] bool current(const traffic_planning_core::SnapshotId& source) const;
 
     [[nodiscard]] movement::Status movement_status() const;
+    [[nodiscard]] movement::TrafficFrame traffic_frame() const;
+    [[nodiscard]] const movement::WaitRecord* traffic_wait(const std::string& robot) const;
     [[nodiscard]] std::shared_ptr<const movement::Review> movement_review() const {
         return movements_ && current(movements_->result().source) ? movements_ : nullptr;
     }
@@ -183,9 +191,19 @@ public:
     [[nodiscard]] MapResult<> stage_recovery(const recovery::Ticket& ticket, recovery::Evidence evidence,
                                             snapshots::ClockSample now, snapshots::Milliseconds timeout);
     [[nodiscard]] const recovery::Completion* recovered_completion(const std::string& robot) const;
+    struct RobotReview {
+        recovery::Ticket interruption{};
+        bool mismatch{};
+        bool protected_execution{};
+        bool verified{};
+    };
+    void recovery_mismatch(const recovery::Ticket& ticket);
+    [[nodiscard]] RobotReview robot_review(const std::string& id) const;
     [[nodiscard]] bool recovering(const std::string& id) const { return recoveries_.contains(id); }
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
+    [[nodiscard]] bool can_change_map(const std::string& id) const;
+    [[nodiscard]] bool confirm_departure(const std::string& id);
     [[nodiscard]] bool tracks_robot(const std::string& id) const {
         return robots_.contains(id) || recoveries_.contains(id) || state_->reservations.robots.contains(id);
     }
@@ -246,6 +264,7 @@ private:
         bool acknowledged{};
         bool unknown{};
         std::optional<dispatch::RobotReply> reply{};
+        std::optional<double> before_m{};
     };
     struct SettledCommand {
         dispatch::Ticket ticket;
@@ -286,6 +305,7 @@ private:
         bool verified{};
         bool expired{};
         metrics::BaseWait wait{};
+        movement::Diagnostics diagnostics{};
         void observe_wait(const traffic_planning_core::PlanningEnvironment& environment, metrics::WaitMetrics& totals,
                           const snapshots::ConfirmedMove& confirmed);
 
@@ -309,6 +329,7 @@ private:
     struct Recovery {
         recovery::Ticket ticket;
         std::optional<RestoredRobot> staged{};
+        bool mismatch{};
         std::optional<snapshots::StateStamp> newest{};
         std::uint64_t checkpoint_version{};
         [[nodiscard]] bool remember(const snapshots::StateStamp& stamp);
@@ -329,10 +350,15 @@ private:
     using Environment = std::shared_ptr<const traffic_planning_core::PlanningEnvironment>;
     Environment environment_;
     Environment replacement_;
+    std::optional<PlanningFailure> replacement_failure_;
+    MapResult<> apply_review(MapReview review, snapshots::Milliseconds now);
+    void record_review(const traffic_planning_core::SnapshotId& source, std::optional<metrics::Duration> elapsed,
+                       const std::shared_ptr<const movement::Review>& proposals, const MapResult<>& applied);
     std::optional<traffic_planning_core::BaseHorizon> horizon_;
     std::shared_ptr<const traffic_planning_core::PlanningState> state_;
     std::map<std::string, Robot> robots_;
     metrics::ObservationTracker observations_;
+    metrics::Timeline timeline_;
     snapshots::MissionQueue queue_;
     assignment::Confirm confirm_assignments_;
     assignment::MayMove may_move_;
@@ -387,13 +413,14 @@ private:
         const auto& robot = robots_.at(binding.assignment.candidate.robot_id);
         return may_move_(binding, robot.move ? assignment::MoveKind::Continue : assignment::MoveKind::Start);
     }
+    void remember_traffic();
     void collect_waits(const movement::Review& review, movement::Status& status) const;
     void offer_commands(const Calculation& work, const MapReview& review, snapshots::Milliseconds now);
     void prepare_movements(MapCalculation& work, const snapshots::SnapshotContext& settings) const;
     [[nodiscard]] MapResult<snapshots::Change> accept_state(snapshots::LiveState state, snapshots::ClockSample now,
                                                             snapshots::Milliseconds timeout);
     [[nodiscard]] MapResult<dispatch::Handling> reconcile_command(Robot& robot, snapshots::Milliseconds now);
-    [[nodiscard]] MapResult<dispatch::Handling> apply_outcome(Robot& robot, dispatch::Handling outcome,
+    [[nodiscard]] MapResult<dispatch::Handling> apply_outcome(Robot& robot, dispatch::Handling outcome, snapshots::Milliseconds now,
                                                               std::optional<snapshots::ConfirmedMove> move = {});
     [[nodiscard]] MapResult<Robot*> verified_robot(const std::string& id);
 };
@@ -406,6 +433,7 @@ public:
 
     [[nodiscard]] MapResult<> add(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] MapPlanningContext* find(std::string_view map_id);
+    void default_horizon(traffic_planning_core::BaseHorizon horizon) { horizon_ = horizon; }
     [[nodiscard]] bool remove_empty(std::string_view map_id);
 
 private:

@@ -11,7 +11,9 @@
 #include <boost/asio/post.hpp>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
+#include <vector>
 #include <utility>
 
 namespace fleet_control::planning {
@@ -29,6 +31,32 @@ void PlanningControl::start() {
         const auto it = sessions_.find(id);
         if (it != sessions_.end()) return it->second->editable();
         return inputs_.documents.loaded() && inputs_.missions.loaded() && inputs_.fleet.roster(id).empty();
+    };
+    inputs_.documents.removal_blockers = [this](const std::string& id) {
+        std::vector<std::string> ids = inputs_.fleet.roster(id);
+        for (const auto* job : inputs_.missions.active())
+            if (job->map_id == id) ids.push_back(job->id);
+        if (const auto* map = inputs_.maps.context(id)) {
+            for (const auto& entry : map->state().reservations.robots) ids.push_back(entry.first);
+            for (const auto& robot : map->state().unreconciled) ids.push_back(robot);
+        }
+        std::ranges::sort(ids);
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        return ids;
+    };
+    inputs_.fleet.on_departure = [this](const std::string& map, const std::string& robot) {
+        const auto session = sessions_.find(map);
+        if (session != sessions_.end()) session->second->departed(robot);
+    };
+    inputs_.missions.registration = [this](const std::string& robot) {
+        return inputs_.availability.registration(robot);
+    };
+    inputs_.missions.map_identity = [this](const std::string& map) {
+        const auto app = inputs_.documents.application(map);
+        return MissionStore::MapIdentity{inputs_.documents.instance(map), app.active ? app.active->id.map_version : 0};
+    };
+    inputs_.missions.can_assign = [this](const std::string& robot, const std::string& map) {
+        return inputs_.availability.permits_motion(robot, map);
     };
     inputs_.missions.map_writable = [this](const std::string& map) {
         return !stopped_ && !inputs_.documents.editing(map) && !inputs_.documents.uncertain(map);
@@ -82,6 +110,14 @@ void PlanningControl::prepared(const std::string& id) {
     schedule();
 }
 
+void PlanningControl::reconfigure() {
+    if (stopped_) return;
+    inputs_.runtime.reconfigure(inputs_.config.service);
+    for (auto& [id, session] : sessions_) session->reconfigure();
+    timer_.cancel();
+    schedule();
+}
+
 void PlanningControl::schedule() {
     if (queued_ || stopped_) return;
     queued_ = true;
@@ -89,6 +125,12 @@ void PlanningControl::schedule() {
         queued_ = false;
         if (!stopped_) refresh();
     });
+}
+
+service::Board PlanningControl::service_status(const std::string& map, snapshots::ClockSample now) const {
+    const auto session = sessions_.find(map);
+    if (stopped_ || session == sessions_.end()) return {};
+    return session->second->service_status(now);
 }
 
 void PlanningControl::refresh() {
@@ -162,7 +204,7 @@ RouteApi::Assessment PlanningControl::assess(const std::string& mission, const s
         const auto it = sessions_.find(job->map_id);
         if (it != sessions_.end()) return it->second->assess(*job, robot);
     }
-    return {false, "no active mission on a prepared map", {}, 0};
+    return {false, "no active mission on a prepared map", {}, 0, "MISSION_UNAVAILABLE"};
 }
 
 } // namespace fleet_control::planning

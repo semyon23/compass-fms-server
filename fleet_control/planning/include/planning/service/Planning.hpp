@@ -37,6 +37,8 @@ struct Result {
     std::vector<Proposal> proposals;
     std::map<std::string, Reason> waiting;
     bool partial{};
+    // Only pairs with a feasible, evaluated route and a checked departure.
+    std::vector<mission_planning_core::Candidate> evaluated{};
 };
 
 // Владелец карты хранит только непрерывный простой. Задания для рабочего потока владеют снимком.

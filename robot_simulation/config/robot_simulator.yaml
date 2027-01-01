@@ -33,6 +33,7 @@ battery_config:
   critical_low_level: 10
   minimum_desired_level: 30
   maximum_desired_level: 90
+  # minimum_charging_time_sec: 300  # Для factsheet. Без ключа робот не указывает время.
 
 load_handling:
   max_load_mass: 500.0

@@ -9,6 +9,8 @@ add_subdirectory(planning)
 
 add_library(fleet_control_missions STATIC
         missions/Mission.cpp
+        missions/MissionTrace.cpp
+        missions/Visits.cpp
         missions/MissionCatalog.cpp
         missions/MissionLifecycle.cpp
         missions/MissionLoads.cpp
@@ -45,8 +47,10 @@ add_library(fleet_control_planning_inputs STATIC
         alarms/MovementWarnings.cpp
         journal/RobotEvents.cpp
         assignment/PlanningAssignments.cpp
+        assignment/AssignmentReports.cpp
         assignment/ServiceSchedule.cpp
         assignment/ServiceGuard.cpp
+        assignment/ServiceStatus.cpp
         planning/assignment/Itinerary.cpp
         fleet/DispatchMission.cpp
         fleet/CommandChannel.cpp
@@ -57,13 +61,31 @@ add_library(fleet_control_planning_inputs STATIC
         fleet/Availability.cpp
         fleet/PlanningFleet.cpp
         maps/PlanningMaps.cpp
+        maps/MapValidation.cpp
+        api/MapApplicationJson.cpp
+        api/TrafficJson.cpp
+        api/PlanningMetricsJson.cpp
+        api/StationSummary.cpp
+        api/ServiceJson.cpp
+        api/TrafficResources.cpp
         maps/Connectivity.cpp
         maps/DraftMap.cpp
 )
 target_link_libraries(fleet_control_planning_inputs
         PUBLIC fleet_control_dispatch_adapter fleet_control_map_adapter
                fleet_control_mission_adapters fleet_control_planning_runtime
-        PRIVATE Boost::headers
+        PRIVATE Boost::headers api_json
+)
+
+add_library(fleet_control_settings STATIC
+        settings/Parameters.cpp
+        settings/ConfigEditor.cpp
+        api/ConfigApi.cpp
+        api/ConfigJson.cpp
+)
+target_include_directories(fleet_control_settings PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fleet_control_settings PUBLIC
+        compass_config::compass_config http_server nlohmann_json::nlohmann_json
 )
 
 add_executable(fleet_control fc_main.cpp
@@ -83,15 +105,20 @@ add_executable(fleet_control fc_main.cpp
         api/ApiCommon.cpp
         api/HealthApi.cpp
         api/RobotApi.cpp
+        api/OperatorApi.cpp
+        api/OperatorAssessment.cpp
+        api/OperatorDispatch.cpp
         api/MapApi.cpp
         api/MissionApi.cpp
         api/RouteApi.cpp
+        api/TrafficApi.cpp
         api/AlarmApi.cpp
         alarms/AlarmEngine.cpp
         journal/Journal.cpp
 )
 target_include_directories(fleet_control PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fleet_control PRIVATE
+        fleet_control_settings
         fleet_control_mission_adapters
         fleet_control_planning_runtime
         fleet_control_planning_inputs
@@ -111,10 +138,14 @@ if(FMS_BUILD_TESTS)
     include(Catch)
 
     add_executable(fleet_control_unit
+            unit_tests/test_config_api.cpp
             unit_tests/test_planning_inputs.cpp
             unit_tests/test_planning_maps.cpp
             unit_tests/warehouse.cpp
             unit_tests/test_planning_fleet.cpp
+            unit_tests/test_traffic_json.cpp
+            unit_tests/test_planning_metrics_json.cpp
+            unit_tests/test_operator_policy.cpp
             unit_tests/test_control_assignments.cpp
             unit_tests/test_movement_warnings.cpp
             unit_tests/test_assignment_requirements.cpp
@@ -134,7 +165,10 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_robot_events.cpp
     )
     target_include_directories(fleet_control_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(fleet_control_unit PRIVATE FMS_CONFIG_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/../deploy/fms_config.example.yaml")
+    target_compile_definitions(fleet_control_unit PRIVATE EDITOR_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/planning/tests/maps")
     target_link_libraries(fleet_control_unit PRIVATE
+            fleet_control_settings
             fleet_control_mission_adapters
             Catch2::Catch2WithMain
             fleet_control_planning_inputs

@@ -14,6 +14,9 @@ TEST_CASE("Submitted actions use the assignment parser before storage") {
     CHECK(requirements::valid_requirements(pick));
     pick["loadRequirements"]["massKg"] = -1.;
     CHECK_FALSE(requirements::valid_requirements(pick));
+    CHECK(requirements::invalid_field(pick) == "loadRequirements.massKg");
+    pick["loadRequirements"] = {{"position", "Automatic"}};
+    CHECK(requirements::invalid_field(pick) == "loadRequirements.position");
     pick["loadRequirements"] = {{"position", "forks"}};
     pick["actionType"] = "turn";
     CHECK_FALSE(requirements::valid_requirements(pick));

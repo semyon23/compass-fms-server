@@ -43,9 +43,9 @@ std::expected<RobotProfile, RobotIssue>
 profile_from_record(const fms::database::v1::RobotSpec& robot,
                     const fms::database::v1::GetFactsheetResponse& record) {
     const auto at = factsheet_revision(record.received_at());
-    if (!record.has_received_at() || !at)
+    if (record.registration_id() != robot.registration_id() || !record.has_received_at() || !at)
         return std::unexpected(RobotIssue{RobotError::MissingFactsheet, robot.robot_id(), "received_at"});
-    return read_profile({robot.robot_id(), robot.manufacturer(), robot.serial_number(), *at},
+    return read_profile({robot.robot_id(), robot.manufacturer(), robot.serial_number(), *at, record.revision()},
                         record.factsheet_json());
 }
 
@@ -54,7 +54,7 @@ observation_from_status(const fms::v1::RobotStatus& status) {
     const auto at = factsheet_revision(status.factsheet_received_at());
     if (!status.has_factsheet_received_at() || !at)
         return std::unexpected(RobotIssue{RobotError::MissingFactsheet, status.robot_id(), "factsheet_received_at"});
-    RobotObservation observation{status.robot_id(), *at, {}, {}};
+    RobotObservation observation{status.robot_id(), *at, {}, {}, status.factsheet_revision()};
     if (status.has_pose() && status.localized()) observation.heading_rad = status.pose().theta();
     if (status.loads_observed()) {
         auto& loads = observation.loads.emplace();

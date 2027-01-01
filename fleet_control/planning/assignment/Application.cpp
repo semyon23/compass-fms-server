@@ -125,7 +125,7 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
     if (!review.selection_)
         return std::visit([](auto error) { return std::unexpected(PlanningFailure{error}); }, review.selection_.error());
 
-    const auto& selected = *review.selection_;
+    auto& selected = *review.selection_;
     if (selected.source != source->inputs.assignments.id || selected.status == mission::AssignmentStatus::NeedsEstimates)
         return outdated;
     auto changes = bindings(*source, queue_, selected, review.estimates_, accepted);
@@ -144,6 +144,16 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
             !std::ranges::contains(current.allowed_mission_types, binding.mission.type)) return outdated;
         assigned.insert(pair.mission_id);
     }
+
+    changes->waiting = std::move(selected.waiting);
+    changes->exclusions = std::move(selected.exclusions);
+    changes->missing_masses = std::move(selected.missing_masses);
+    changes->ranking = std::move(selected.queue);
+    changes->evaluated_at_ms = task->context_.clock.wall.time_since_epoch().count();
+    changes->partial = selected.status == mission::AssignmentStatus::Partial;
+    // A continuation owns its estimates until the next search on the same snapshot.
+    if (assigned.empty() && changes->partial) changes->estimates = review.estimates_;
+    else changes->estimates = std::move(review.estimates_);
 
     if (assigned.empty()) {
         assignment_pending_ = !selected.assignments.empty() || selected.status == mission::AssignmentStatus::Partial;
@@ -165,6 +175,7 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
     for (const auto& binding : changes->bindings) {
         const auto& pair = binding.assignment.candidate;
         auto& robot = robots_.at(pair.robot_id);
+        robot.diagnostics = {};
         robot.binding = binding;
         // Один и тот же уже принятый State не может получить другой габарит после назначения.
         const auto record = state_->reservations.robots.find(pair.robot_id);

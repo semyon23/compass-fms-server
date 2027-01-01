@@ -28,6 +28,8 @@ struct StateStamp {
     Session session;
     std::uint32_t header_id{};
     WallTime received_at; // Время приёма в Dispatch, не время повторной публикации статуса.
+    std::string registration{};
+    std::optional<std::int64_t> dispatch_tick_us{};
 };
 
 struct ReleasedEdge {

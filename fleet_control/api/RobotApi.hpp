@@ -23,8 +23,6 @@ private:
     asio::awaitable<HttpResponse> update_robot(const HttpRequest& req, std::string robot_id);
 
     asio::awaitable<HttpResponse> delete_robot(const HttpRequest& req, std::string robot_id);
-    asio::awaitable<HttpResponse> pause_robot(const HttpRequest& req, std::string robot_id, bool pause);
-    asio::awaitable<HttpResponse> set_position(const HttpRequest& req, std::string robot_id);
 
     Services& services_;
     FleetSync& sync_;

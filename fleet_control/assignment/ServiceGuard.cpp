@@ -48,7 +48,7 @@ bool ServiceSchedule::allowed(const MapPlanningContext& map, const Mission& job,
                                const requirements::Stations& rules, snapshots::ClockSample now) const {
     const auto& id = job.requested_robot_id;
     const auto it = reservations_.find(id);
-    if (!job.service || it == reservations_.end() || job.id != it->second.job.id ||
+    if (!same_registration(job) || !job.service || it == reservations_.end() || job.id != it->second.job.id ||
         job.map_id != map.environment().id.map_id || job.service->map_version != map.environment().id.map_version ||
         !same_request(it->second.job, job) || (job.state != "QUEUED" && job.state != "ASSIGNED")) return false;
     const auto& held = it->second;
@@ -86,6 +86,7 @@ bool ServiceSchedule::withdraw(MapPlanningContext& map, Mission& job, snapshots:
     }
     mission_lifecycle::finish_unstarted(job, std::nullopt, now.wall.time_since_epoch().count());
     reservations_.erase(it);
+    evaluation_.reset();
     ++revision_;
     return true;
 }
@@ -113,16 +114,23 @@ std::vector<StopCharging> ServiceSchedule::reconcile(const MapPlanningContext& m
     };
     const auto freed = std::erase_if(occupied_, [&](const auto& item) {
         const auto& [id, place] = item;
-        if (place.map_version != map.environment().id.map_version) return false;
+        if (place.map_version != map.environment().id.map_version || !same_registration(place.job)) return false;
         const auto* record = confirmed(id, place.observation, place.timeout);
         return record && !still_held(*record, place.place);
     });
-    if (freed) ++revision_;
+    if (freed) {
+        evaluation_.reset();
+        ++revision_;
+    }
 
     const auto released = [&](const std::string& id, Reservation& held) {
+        if (!same_registration(held.job)) return false;
         const auto* current = catalog.latest(held.job.id);
+        if (!current) current = catalog.last_service(id, held.job.id);
         if (current) {
+            if (!same_registration(*current)) return false;
             held.seen_in_catalog = true;
+            if (!held.job.finished() && current->finished()) held.job = *current;
             if (held.job.service->kind == ServiceKind::Charging && current->robot_id == id &&
                 (current->state == "RUNNING" || current->state == "COMPLETED"))
                 held.charging_job_started = true;
@@ -138,9 +146,9 @@ std::vector<StopCharging> ServiceSchedule::reconcile(const MapPlanningContext& m
             (state.facts.mission_id.empty() || state.facts.mission_id == held.job.id) &&
             overlaps_stop(held.space, record->occupancy->space)) {
             if (state.facts.charging) held.charging_observed = true;
-            if (!held.stop_requested && target_reached(state)) {
+            if (held.stop == StopOutcome::NotRequested && target_reached(state)) {
                 stops.push_back({id, held.job.id, state.stamp.session, seen->sequence});
-                held.stop_requested = true;
+                held.stop = StopOutcome::Requested;
             }
             // Финальный статус startCharging может обогнать первый State с charging=true.
             if (!held.charging_observed) return false;
@@ -150,8 +158,10 @@ std::vector<StopCharging> ServiceSchedule::reconcile(const MapPlanningContext& m
         if (still_held(*record, held.space)) {
             if (occupied_.contains(id) || !record->occupancy->stationary ||
                 state.facts.node_id != held.job.service->approach) return false;
-            occupied_.emplace(id, Occupied{held.space, held.timeout, seen->sequence, held.job.service->map_version});
+            occupied_.emplace(id, Occupied{held.space, held.timeout, seen->sequence, held.job.service->map_version,
+                                           held.job, held.charging_observed, held.stop});
         }
+        evaluation_.reset();
         ++revision_;
         return true;
     };

@@ -13,6 +13,8 @@ public:
 private:
     asio::awaitable<HttpResponse> health(const HttpRequest& req);
     Services& services_;
+    bool database_assignment_{};
+    bool dispatch_assignment_{};
 };
 
 

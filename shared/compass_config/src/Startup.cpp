@@ -21,6 +21,7 @@ const char* filename(Credential credential) {
     case Credential::Postgres: return "postgresql_password";
     case Credential::Dispatch: return "mqtt_dispatch_password";
     case Credential::Simulator: return "mqtt_simulator_password";
+    case Credential::ConfigWriter: return "config_write_token";
     }
     throw ConfigError(Error::Read, "credentials", "unknown credential");
 }

@@ -16,6 +16,7 @@ public:
         std::string reason;
         std::string instance;
         std::uint64_t revision;
+        std::string reason_code{};
     };
     using Routes = std::vector<fleet_control::planning::movement::Route>;
     using Read = std::function<Routes(const std::string& map)>;

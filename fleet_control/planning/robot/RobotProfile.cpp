@@ -92,6 +92,7 @@ traffic::GeometryProfile body_profile(const RobotIdentity& identity, const vda::
 
     traffic::GeometryProfile profile;
     profile.id = identity.robot_id + "/" + std::to_string(identity.factsheet_at.time_since_epoch().count());
+    if (identity.document_revision) profile.id += "/" + std::to_string(identity.document_revision);
     profile.body.push_back(std::move(body));
     profile.height_m = physical.maximum_height;
     const auto& drive = sheet.type_specification.mobile_robot_kinematics;

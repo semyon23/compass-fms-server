@@ -1,14 +1,14 @@
 #include "missions/MissionLifecycle.hpp"
 
 #include <algorithm>
-#include <tuple>
 #include <utility>
 
 namespace mission_lifecycle {
 
 bool queue_before(const Mission& left, const Mission& right) {
     if (left.priority != right.priority) return left.priority > right.priority;
-    return std::tie(left.created_at_ms, left.id) < std::tie(right.created_at_ms, right.id);
+    if (left.queued_at() != right.queued_at()) return left.queued_at() < right.queued_at();
+    return left.id < right.id;
 }
 
 bool assign(Mission& mission, const std::string& robot, std::int64_t now) {
@@ -17,6 +17,7 @@ bool assign(Mission& mission, const std::string& robot, std::int64_t now) {
     mission.state = "ASSIGNED";
     mission.robot_id = robot;
     mission.assigned_at_ms = now;
+    mission.trace.attempt_id = mission.id + "/" + std::to_string(++mission.trace.attempts);
     return true;
 }
 

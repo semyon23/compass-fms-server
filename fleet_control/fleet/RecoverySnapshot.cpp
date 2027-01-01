@@ -29,7 +29,7 @@ bool compatible(const Inventory& view, const std::string& instance) {
 bool agrees(const Mission& job, const mission_planning_core::MissionRequest& request,
             const Checkpoint& cp, const std::string& map) {
     if (job.id != cp.mission_id() || job.robot_id != cp.robot_id() || job.map_id != map ||
-        request.mission_id != job.id || job.created_at_ms != request.queued_at.time_since_epoch().count() ||
+        request.mission_id != job.id || job.queued_at() != request.queued_at.time_since_epoch().count() ||
         job.steps.size() != request.requirements.steps.size()) return false;
     if (cp.kind() != Checkpoint::CONFIRMED_TERMINAL && job.state != "RUNNING" && job.state != "ASSIGNED")
         return false;

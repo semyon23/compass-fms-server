@@ -27,8 +27,10 @@ add_library(fleet_control_planning STATIC
     dispatch/Passages.cpp
     movement/Requests.cpp
     movement/Status.cpp
+    movement/Traffic.cpp
     metrics/Observations.cpp
     metrics/PlanningMetrics.cpp
+    metrics/Timeline.cpp
     maps/MapPlanningContext.cpp
     maps/Dispatch.cpp
     maps/CommandFeedback.cpp

@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@ struct MissionStep {
     nlohmann::json actions = nlohmann::json::array();   // [{actionType, blockingType?, actionParameters?}]
     std::string after_drop_mission_id;   // Зависимость, указанная при подаче заявки.
     std::string inferred_drop_mission_id; // Однозначная выгрузка, найденная при приёме заявки.
+    bool exchange_pick{};
 };
 
 struct StepState {
@@ -51,6 +53,7 @@ struct MissionVisit {
 };
 
 enum class ServiceKind { ClearPath, Parking, Charging };
+[[nodiscard]] const char* service_name(ServiceKind kind);
 
 struct ServiceOrder {
     ServiceKind kind;
@@ -58,6 +61,31 @@ struct ServiceOrder {
     std::string waiting_for;
     std::uint64_t map_version;
     bool operator==(const ServiceOrder&) const = default;
+};
+
+struct MissionWait {
+    std::string reason;
+    std::int64_t since{};
+    std::int64_t reason_since{};
+    std::string id{};
+    bool operator==(const MissionWait&) const = default;
+};
+
+struct MissionTrace {
+    std::string source{"UNKNOWN"};
+    std::string external_order;
+    std::string due_at;
+    std::optional<std::int64_t> queued_at;
+    std::uint64_t attempts{};
+    std::string attempt_id;
+    std::string registration;
+    std::string map_instance;
+    std::uint64_t map_version{};
+    std::optional<MissionWait> wait;
+    nlohmann::json assignment = nullptr;
+    std::shared_ptr<const nlohmann::json> candidates;
+    nlohmann::json command = nullptr;
+    std::uint64_t revision{};
 };
 
 struct Mission {
@@ -86,13 +114,16 @@ struct Mission {
     std::size_t confirmed_skips{}; // Меняется только при подтверждённом назначении конкурента.
 
     std::optional<ServiceOrder> service{};
+    MissionTrace trace{};
+
+    [[nodiscard]] std::int64_t queued_at() const { return trace.queued_at.value_or(created_at_ms); }
 
     bool finished() const { return state == "COMPLETED" || state == "FAILED" || state == "CANCELED"; }
 };
 
 // Событие истории миссии (c3): что с ней случилось между двумя версиями документа
 struct MissionEvent {
-    std::string type;        // STATE | STEP | ACTION
+    std::string type;        // Состояние, шаг, действие, решение, ожидание или исход команды.
     std::string robot_id;    // робот миссии; пусто — не назначена
     nlohmann::json details;  // STATE {state, reason?, error?}, STEP {stepIndex, state},
     // ACTION {stepIndex, actionId, actionType, status}
@@ -112,6 +143,7 @@ std::optional<uint32_t> priority_from_name(const std::string& name);
 // Тот же запрос оператора: name, карта, приоритет, робот, шаги. Для повтора POST с тем же id
 bool same_request(const Mission& a, const Mission& b);
 
+nlohmann::json execution_json(const Mission& mission);
 nlohmann::json mission_json(const Mission& mission);   // документ контракта
 Mission mission_from_json(const nlohmann::json& doc);   // обратно — при старте control из базы; бросает на кривом документе
 

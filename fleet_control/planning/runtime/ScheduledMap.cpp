@@ -42,7 +42,20 @@ void ScheduledMap::update(MapPlanningContext& map, Update apply) {
     if (before != map.input_revision()) schedule_.request();
 }
 
+void ScheduledMap::reconfigure(const compass_config::Control& config) {
+    options_.search = search_options(config.traffic);
+    if (auto& missions = options_.missions)
+        missions->policy = assignment_policy(config.missions, missions->policy.approach_window);
+    next_horizon_ = base_horizon(config.traffic);
+    schedule_.change_interval(config.traffic.planning_review_interval);
+}
+
 void ScheduledMap::check(MapPlanningContext& map, Time now) {
+    if (next_horizon_ && !map.running()) {
+        map.change_planning_policy(*next_horizon_);
+        next_horizon_.reset();
+        schedule_.request();
+    }
     arm(now, schedule_.check(map, now));
 }
 

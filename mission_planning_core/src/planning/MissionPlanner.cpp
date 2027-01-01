@@ -17,10 +17,12 @@ std::vector<MissingLoadMass> missing_masses(const AssignmentSnapshot& snapshot) 
     std::vector<MissingLoadMass> missing;
     for (const auto& mission : snapshot.missions) {
         const auto& steps = mission.requirements.steps;
+        std::size_t visit = 0;
         for (std::size_t i = 0; i < steps.size(); ++i) {
+            if (i && !steps[i].continues_visit) ++visit;
             const auto& operations = steps[i].load_operations;
             for (std::size_t j = 0; j < operations.size(); ++j) {
-                if (!operations[j].load.mass_kg) missing.push_back({mission.mission_id, i, j});
+                if (!operations[j].load.mass_kg) missing.push_back({mission.mission_id, visit, j + steps[i].continues_visit});
             }
         }
     }
@@ -97,8 +99,11 @@ MissionPlanner::assign(const AssignmentSnapshot& snapshot, std::span<const PairE
     if (const auto valid = planning::validate(snapshot, estimates, options); !valid)
         return std::unexpected(valid.error());
 
-    return assignment::plan(mission_problem(snapshot, options), estimates,
-                            TimeBudget(options.time_limit_reached), std::move(checkpoint));
+    auto problem = mission_problem(snapshot, options);
+    auto result = assignment::plan(problem, estimates, TimeBudget(options.time_limit_reached), std::move(checkpoint));
+    result.exclusions = std::move(problem.prepared.exclusions);
+    result.queue = std::move(problem.prepared.queue);
+    return result;
 } catch (const TimeLimitReached&) {
     auto result = deferred(snapshot.id, snapshot.missions, &MissionRequest::mission_id);
     result.missing_masses = missing_masses(snapshot);

@@ -13,11 +13,14 @@ class MapSession : public std::enable_shared_from_this<MapSession> {
 public:
     MapSession(ControlInputs inputs, std::string id);
     void attach();
+    void reconfigure();
     void disconnect();
     void refresh(const std::string& instance);
     void synchronize();
+    [[nodiscard]] service::Board service_status(snapshots::ClockSample now) const;
     void sample(MapPlanningContext& map, const snapshots::LiveState& sample);
     void lost(const std::string& robot);
+    void departed(const std::string& robot);
     void status(const fms::v1::MissionStatus& status);
     void cancel(Mission& mission);
     [[nodiscard]] bool editable() const;
@@ -30,6 +33,7 @@ private:
     void recheck(const std::string& robot, recovery::Cause cause);
     void read_step(const std::string& robot);
     void reviewed();
+    void record_wait(const MapPlanningContext& map, const std::string& robot);
     void apply_cancel(Mission& mission);
     void delivery(const dispatch::DeliveryEvent& event);
     [[nodiscard]] std::optional<dispatch::Admission> admission(const dispatch::Destination& target) const;

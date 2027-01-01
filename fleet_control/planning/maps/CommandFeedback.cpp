@@ -73,12 +73,12 @@ MapResult<Handling> MapPlanningContext::report_command(const dispatch::Ticket& t
     if (const auto* delivery = std::get_if<Delivery>(&report)) {
         if (*delivery == Delivery::CancelledBeforeSend) {
             if (pending.handed_at) return invalid;
-            return apply_outcome(robot, Handling::CancelledBeforeSend);
+            return apply_outcome(robot, Handling::CancelledBeforeSend, now);
         }
         if (!pending.handed_at) return invalid;
         if (*delivery == Delivery::Unknown) {
             if (pending.unknown) return Handling::Duplicate;
-            return apply_outcome(robot, Handling::Unknown);
+            return apply_outcome(robot, Handling::Unknown, now);
         }
         if (*delivery != Delivery::Acknowledged) return invalid;
         if (pending.acknowledged) return Handling::Duplicate;
@@ -174,15 +174,15 @@ MapResult<Handling> MapPlanningContext::reconcile_command(Robot& robot, Millisec
         if (!stopped(environment_->network(), command, reply, seen.state.facts) ||
             (completed && (robot.load || !command.binding.cargo_confirmed(seen.state, true))))
             return Handling::AwaitingState;
-        return apply_outcome(robot, completed ? Handling::Accepted : Handling::Rejected);
+        return apply_outcome(robot, completed ? Handling::Accepted : Handling::Rejected, now);
     }
     auto move = progress(command, reply);
     if (!snapshots::confirms_boundary(*environment_, seen.state, move)) return Handling::AwaitingState;
     const auto outcome = reply.result == RobotReply::Result::Accepted ? Handling::Accepted : Handling::Rejected;
-    return apply_outcome(robot, outcome, std::move(move));
+    return apply_outcome(robot, outcome, now, std::move(move));
 }
 
-MapResult<Handling> MapPlanningContext::apply_outcome(Robot& robot, Handling outcome,
+MapResult<Handling> MapPlanningContext::apply_outcome(Robot& robot, Handling outcome, Milliseconds now,
                                                       std::optional<snapshots::ConfirmedMove> move) {
     auto& pending = *robot.pending;
     const auto& ticket = *pending.ticket;
@@ -197,6 +197,21 @@ MapResult<Handling> MapPlanningContext::apply_outcome(Robot& robot, Handling out
     auto next = traffic::TrafficPlanner{}.apply_feedback(*state_, feedback);
     if (!next) return std::unexpected(PlanningFailure{next.error(), ticket.command->next.id.robot_id});
     auto updated = std::make_shared<const traffic::PlanningState>(std::move(*next));
+    std::optional<double> after_m;
+    if (auto& issue = robot.diagnostics.issue; issue && issue->command_id == ticket.command_id) {
+        issue->outcome = feedback.receipt.outcome;
+        if (outcome == Handling::Accepted || outcome == Handling::Rejected) issue->acknowledged_at = now;
+        if (outcome == Handling::Accepted && issue->before_m) {
+            // Сравниваем границы от одной позиции, даже если за время подтверждения робот уехал дальше.
+            double distance = *issue->before_m;
+            const auto& next_path = ticket.command->next;
+            for (auto i = ticket.command->previous_end(); i < next_path.base_end; ++i)
+                distance += environment_->network().edges.at(next_path.edges.at(i)).length_m;
+            issue->after_m = distance;
+        }
+        after_m = issue->after_m;
+    }
+    timeline_.feedback(ticket, outcome, after_m);
     if (outcome == Handling::Unknown) {
         pending.unknown = true;
     } else {

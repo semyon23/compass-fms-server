@@ -16,6 +16,7 @@ public:
     MapApi(Services& services, MapStore& maps, Journal& journal, ApiRouter& router);
 
 private:
+    asio::awaitable<HttpResponse> application(const HttpRequest& req, std::string map_id);
     asio::awaitable<HttpResponse> create_map(const HttpRequest& req);
     asio::awaitable<HttpResponse> update_map(const HttpRequest& req, std::string map_id);
     asio::awaitable<HttpResponse> delete_map(const HttpRequest& req, std::string map_id);

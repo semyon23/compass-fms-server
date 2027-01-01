@@ -45,7 +45,10 @@ message RobotSpec {
   RobotLifecycle lifecycle = 6;
   google.protobuf.Timestamp created_at = 7;   // ставит база
   google.protobuf.Timestamp updated_at = 8;   // ставит база
-  // Позже: класс робота в fms, разрешённые карты/зоны, зарядная станция по умолчанию, ...
+  string registration_id = 9;
+  optional string assigned_map_id = 10; // Старые регистрации ожидают выбора карты.
+  uint64 config_revision = 11;
+  google.protobuf.Timestamp assigned_at = 12;
 }
 
 
@@ -98,13 +101,22 @@ service RobotRegistry {
 message CreateRobotRequest { RobotSpec spec = 1; }   // lifecycle, created_at, updated_at игнорируются
 message CreateRobotResponse { RobotSpec spec = 1; }
 
-message UpdateRobotRequest { RobotSpec spec = 1; }
+message UpdateRobotRequest {
+  RobotSpec spec = 1; // registration_id и config_revision для проверки исходной записи
+  repeated string confirmed_mission_ids = 2;
+}
 message UpdateRobotResponse { RobotSpec spec = 1; }
 
-message SetRobotDeletingRequest { string robot_id = 1; }
+message SetRobotDeletingRequest {
+  string robot_id = 1;
+  string registration_id = 2;
+}
 message SetRobotDeletingResponse {}
 
-message DeleteRobotRequest { string robot_id = 1; }
+message DeleteRobotRequest {
+  string robot_id = 1;
+  string registration_id = 2;
+}
 message DeleteRobotResponse {}
 
 message GetRobotRequest { string robot_id = 1; }
@@ -121,11 +133,15 @@ message GetFactsheetResponse {
   // это готовый документ VDA со своей схемой, разбирается общей библиотекой vda5050.
   string factsheet_json = 1;
   google.protobuf.Timestamp received_at = 2;
+  string registration_id = 3;
+  int64 revision = 4;
 }
 
 message SaveRobotAvailabilityRequest {
   string robot_id = 1;
   RobotAvailability availability = 2;
+  string registration_id = 3;
+  uint64 config_revision = 4;
 }
 message SaveRobotAvailabilityResponse {}
 
@@ -206,6 +222,7 @@ message DispatchAddReceiptResponse {
 
 
 service DispatchStorage {
+  rpc ReportOperatorAction(OperatorActionReport) returns (OperatorCommandReply);
   // При старте dispatch: роботы, их последний статус и незавершённые миссии.
   rpc LoadDispatchSnapshot(LoadDispatchSnapshotRequest) returns (LoadDispatchSnapshotResponse);
 
@@ -261,6 +278,8 @@ message SaveFactsheetRequest {
   string robot_id = 1;
   string factsheet_json = 2;       // как пришёл от робота
   google.protobuf.Timestamp received_at = 3;
+  string registration_id = 4;
+  int64 revision = 5;
 }
 message SaveFactsheetResponse {}
 
@@ -299,9 +318,11 @@ message MapRecord {
   string image = 5;            // pgmDataUrl (data:image/png;base64,...); ListMaps его не отдаёт
   google.protobuf.Timestamp created_at = 6;   // ставит база
   google.protobuf.Timestamp updated_at = 7;   // ставит база
+  string map_instance_id = 8;
 }
 
 service ControlStorage {
+  rpc OperatorCommand(OperatorCommandRequest) returns (OperatorCommandReply);
   rpc CreateMap(CreateMapRequest) returns (CreateMapResponse);   // ALREADY_EXISTS — map_id занят
   // Сохранить, только если в базе всё ещё expected_version; иначе ABORTED — карту сохранили раньше.
   rpc UpdateMap(UpdateMapRequest) returns (UpdateMapResponse);
@@ -357,7 +378,11 @@ message UpdateMapRequest {
 }
 message UpdateMapResponse { MapRecord map = 1; }
 
-message DeleteMapRequest { string map_id = 1; }
+message DeleteMapRequest {
+  string map_id = 1;
+  string map_instance_id = 2;
+  uint32 expected_version = 3;
+}
 message DeleteMapResponse {}
 
 message GetMapRequest { string map_id = 1; }
@@ -407,6 +432,9 @@ message MissionEvent {
 message SaveMissionRequest {
   MissionRecord mission = 1;
   repeated MissionEvent events = 2;
+  string expected_registration_id = 4;
+  string expected_map_instance_id = 5;
+  string expected_map_version = 6;
   bool create_once = 3;   // Повтор служебной заявки после потери ACK не создаёт второе событие.
 }
 message SaveMissionResponse {}
@@ -508,6 +536,60 @@ message ControlCommandRecord {
   // Новый номер не является разрешением на повторное выполнение:
   // control обязан доказать, что прежняя попытка не выполняется.
   uint32 attempt = 12;
+}
+
+// Only the caller that inserted the request may send an instant action.
+message OperatorReservation {
+  string request_id = 1;
+  string command_id = 2;
+  string robot_id = 3;
+  string registration_id = 4;
+  string operation = 5;
+  string parameters_json = 6;
+  string map_id = 7;
+  string map_instance_id = 8;
+  uint64 map_version = 9;
+  string control_instance = 10;
+  string assessment_id = 11;
+  string dispatch_instance = 12;
+}
+
+message OperatorActionReport {
+  string command_id = 1;
+  string robot_id = 2;
+  string registration_id = 3;
+  string operation = 4;
+  enum Outcome {
+    UNSPECIFIED = 0;
+    SENT = 1;
+    ACKNOWLEDGED = 2;
+    SUCCEEDED = 3;
+    FAILED = 4;
+    REJECTED = 5;
+    UNKNOWN = 6;
+  }
+  Outcome outcome = 5;
+  google.protobuf.Timestamp at = 6;
+  optional uint32 state_header_id = 7;
+  string reason_code = 8;
+  string reason = 9;
+  uint64 observation_epoch = 10;
+}
+
+message OperatorCommandRequest {
+  oneof operation {
+    string request_id = 1;
+    string command_id = 2;
+    OperatorReservation reserve = 3;
+    OperatorActionReport report = 4;
+  }
+}
+
+message OperatorCommandReply {
+  bool created = 1;
+  string command_json = 2;
+  string parameters_json = 3;
+  string control_instance = 4;
 }
 
 message PutControlCommandRequest {

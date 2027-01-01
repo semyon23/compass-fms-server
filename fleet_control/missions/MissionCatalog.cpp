@@ -1,4 +1,5 @@
 #include "missions/MissionCatalog.hpp"
+#include "missions/MissionTrace.hpp"
 #include "missions/MissionLifecycle.hpp"
 #include "missions/MissionLoads.hpp"
 
@@ -51,8 +52,8 @@ bool MissionCatalog::bind(const Decisions& decisions) {
     std::map<std::string, Mission> prepared;
     const auto stage = [&](const auto& change) -> Mission* {
         const auto* job = find(change.mission);
-        if (!job || job->map_id != decisions.map || job->created_at_ms != change.created_at ||
-            job->state != "QUEUED" || !job->yield_from.empty() || decisions.at < job->created_at_ms)
+        if (!job || job->map_id != decisions.map || job->queued_at() != change.queued_at ||
+            job->state != "QUEUED" || !job->yield_from.empty() || decisions.at < job->queued_at())
             return nullptr;
         auto [it, inserted] = prepared.try_emplace(job->id, *job);
         return inserted ? &it->second : nullptr;
@@ -61,6 +62,9 @@ bool MissionCatalog::bind(const Decisions& decisions) {
         auto* job = stage(pair);
         if (!job || !busy.insert(pair.robot).second ||
             !mission_lifecycle::assign(*job, pair.robot, decisions.at)) return false;
+        job->trace.registration = pair.registration;
+        job->trace.map_instance = pair.map_instance;
+        job->trace.map_version = pair.map_version;
     }
     for (const auto& skip : decisions.skips) {
         auto* job = stage(skip);
@@ -106,6 +110,13 @@ std::vector<Mission*> MissionCatalog::active() {
     return result;
 }
 
+std::vector<const Mission*> MissionCatalog::active_on(const std::string& map) const {
+    std::vector<const Mission*> result;
+    for (const auto& [id, entry] : active_)
+        if (entry.current.map_id == map && !entry.current.finished()) result.push_back(&entry.current);
+    return result;
+}
+
 std::set<std::string> MissionCatalog::busy_robots() const {
     std::set<std::string> robots;
     for (const auto& [id, entry] : active_)
@@ -138,13 +149,38 @@ void MissionCatalog::remember_visit(const Mission& mission) {
         return;
     if (const auto* visit = last_visit(mission.robot_id); visit && visit->completed_at > *mission.finished_at_ms)
         return;
+    if (mission.service) last_services_.insert_or_assign(mission.robot_id, mission);
+    else last_services_.erase(mission.robot_id);
     visits_.insert_or_assign(mission.robot_id, MissionVisit{
         mission.map_id, mission.steps.back().node_id, *mission.finished_at_ms, mission.transit_yield});
+}
+
+const Mission* MissionCatalog::last_service(const std::string& robot, const std::string& mission) const {
+    const auto found = last_services_.find(robot);
+    if (found == last_services_.end() || found->second.id != mission) return nullptr;
+    return &found->second;
 }
 
 const MissionVisit* MissionCatalog::last_visit(const std::string& robot) const {
     auto visit = visits_.find(robot);
     return visit == visits_.end() ? nullptr : &visit->second;
+}
+
+void MissionCatalog::stage_write(Mission& mission, const Mission& previous, std::int64_t now,
+                                 const std::string& why, std::uint64_t final_version) {
+    ++mission.trace.revision;
+    mission.updated_at_ms = now;
+    auto& write = pending_[mission.id];
+    write.mission = mission;
+    write.dispatch_final_version = final_version;
+    auto events = mission_trace::history(&previous, mission, why);
+    if (!events.empty()) write.history.push_back({now, std::move(events)});
+}
+
+void MissionCatalog::record_trace(Mission& mission, std::int64_t now) {
+    auto& previous = active_.at(mission.id).published;
+    stage_write(mission, previous, now, {}, 0);
+    previous = mission;
 }
 
 void MissionCatalog::publish(Mission& mission, std::int64_t now, const std::string& why,
@@ -155,17 +191,15 @@ void MissionCatalog::publish(Mission& mission, std::int64_t now, const std::stri
         mission.state != previous.state || mission.state == "QUEUED" || mission.finished() ||
         previous.robot_id != mission.robot_id)
         ++revisions_[mission.map_id];
-    mission.updated_at_ms = now;
-    auto& write = pending_[id];
-    write.mission = mission;
-    write.dispatch_final_version = final_version;
-    auto events = mission_events(&previous, mission, why);
-    if (!events.empty()) write.history.push_back({now, std::move(events)});
+    mission_trace::transition(previous, mission, now);
+    stage_write(mission, previous, now, why, final_version);
     if (mission.finished()) {
+        if (final_version && mission.service && !mission.robot_id.empty() && mission.state != "COMPLETED")
+            last_services_.insert_or_assign(mission.robot_id, mission);
         if (final_version) remember_visit(mission);
         active_.erase(id);
-        remember_drop(write.mission);
-        for (const auto& step : write.mission.steps) {
+        remember_drop(pending_.at(id).mission);
+        for (const auto& step : pending_.at(id).mission.steps) {
             const auto& source = mission_loads::drop_source(step);
             if (!source.empty() && !needs_drop(source)) drops_.erase(source);
         }

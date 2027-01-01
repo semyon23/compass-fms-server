@@ -53,6 +53,7 @@ private:
 class BaseWait {
 public:
     [[nodiscard]] bool active() const { return since_.has_value(); }
+    [[nodiscard]] auto since() const { return since_; }
     void observe(WaitMetrics& metrics, const snapshots::Observation& seen, snapshots::Milliseconds arrival,
                  snapshots::Milliseconds timeout);
     void confirm(WaitMetrics& metrics, std::size_t end, bool waiting);

@@ -100,13 +100,31 @@ std::optional<Rejection> collect_approaches(const RobotSnapshot& robot, const Mi
     return {};
 }
 
+// Both halves of a visit must be possible with the same station rules and at the same arrival.
+MissionRequest combine_visits(const MissionRequest& source) {
+    auto job = source;
+    auto& steps = job.requirements.steps;
+    steps.clear();
+    for (const auto& step : source.requirements.steps) {
+        if (!step.continues_visit) {
+            steps.push_back(step);
+            continue;
+        }
+        auto& visit = steps.back();
+        visit.required_actions.insert(visit.required_actions.end(), step.required_actions.begin(), step.required_actions.end());
+        visit.load_operations.insert(visit.load_operations.end(), step.load_operations.begin(), step.load_operations.end());
+    }
+    return job;
+}
+
 void consider(const MissionRequest& job, const RobotSnapshot& robot, const Restrictions& excluded,
               CandidateSet& result, TimeBudget budget) {
     auto failure = eligibility(robot, job, excluded);
     if (!failure) failure = collect_approaches(robot, job, result.candidates, budget);
     if (failure) {
         result.exclusions.push_back({job.mission_id, robot.robot_id, failure->reason,
-                                     std::move(failure->detail), failure->step_index});
+                                     std::move(failure->detail), failure->step_index,
+                                     failure->operation_index, std::move(failure->position)});
     }
 }
 
@@ -116,8 +134,12 @@ CandidateSet CandidateFilter::prepare(const AssignmentSnapshot& snapshot, TimeBu
     CandidateSet result;
     result.source = snapshot.id;
     const auto excluded = restrictions(snapshot, budget);
-    for (const auto& job : snapshot.missions) {
+    for (const auto& source : snapshot.missions) {
         budget.check();
+        std::optional<MissionRequest> combined;
+        if (std::ranges::any_of(source.requirements.steps, &MissionStep::continues_visit))
+            combined = combine_visits(source);
+        const auto& job = combined ? *combined : source;
         if (!job.requested_robot_id) {
             std::size_t checked = 0;
             for (const auto& robot : snapshot.robots) {

@@ -28,6 +28,7 @@ public:
     // Вызывать после восстановления доступа к службам и при необходимости повторной сверки.
     void refresh(MapPlanningContext& map);
     void disconnect(MapPlanningContext& map);
+    void departed(const std::string& robot);
     [[nodiscard]] const Inventory* inventory() const;
     // Передаётся копия State, уже принятого через post_state. Применяет только проверочный проход карты.
     void observed(MapPlanningContext& map, const snapshots::LiveState& sample);

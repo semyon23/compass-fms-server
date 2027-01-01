@@ -1,5 +1,6 @@
 #include "assignment/ServiceSchedule.hpp"
 #include "missions/MissionLifecycle.hpp"
+#include "missions/MissionTrace.hpp"
 #include "planning/tests/AssignmentFixture.hpp"
 #include "unit_tests/MissionFixture.hpp"
 
@@ -147,12 +148,48 @@ TEST_CASE("Repeated fresh State preserves continuous idle time and zero means im
     const auto& job = jobs.front();
     REQUIRE(job.service);
     CHECK(job.service->kind == ServiceKind::Parking);
+    CHECK(mission_json(job).at("source") == "SYSTEM");
+    CHECK(mission_json(job).at("kind") == "PARKING");
+    CHECK(mission_json(job).at("relatedMissionId").is_null());
     CHECK(job.requested_robot_id == "R6");
     CHECK(job.service->approach == "C");
     CHECK(job.steps.front().node_id == "place");
     CHECK(job.steps.front().actions.empty());
     CHECK(same_request(job, mission_from_json(mission_json(job))));
     CHECK_FALSE(s.map().command_offers());
+}
+
+TEST_CASE("Reading service status never advances the parking clock or applies a stale queue") {
+    Scenario s;
+    s.settings.auto_parking = true;
+    s.settings.parking_idle_timeout = 60s;
+    s.state();
+    REQUIRE(s.reserve().empty());
+    const auto before = s.map().input_revision();
+    const auto board = s.schedule.status(s.map(), s.catalog, s.context.clock);
+    REQUIRE(board.waiting_current);
+    CHECK(board.waiting.at("R6").reason == Reason::IdleTimer);
+    CHECK(board.policy.idle_timeout == 60s);
+    CHECK(s.map().input_revision() == before);
+    s.add_work();
+    CHECK_FALSE(s.schedule.status(s.map(), s.catalog, s.context.clock).waiting_current);
+}
+
+TEST_CASE("Replacing a registration cannot transfer an unconfirmed service claim") {
+    Scenario s;
+    std::string registration = "first";
+    s.schedule = service::ServiceSchedule{[&](const std::string&) { return registration; }};
+    s.settings.auto_parking = true;
+    s.state();
+    const auto jobs = s.reserve();
+    REQUIRE(jobs.size() == 1);
+    CHECK(jobs.front().trace.registration == "first");
+    registration = "second";
+    const auto board = s.schedule.status(s.map(), s.catalog, s.context.clock);
+    CHECK_FALSE(board.reconciled);
+    CHECK(board.places.empty());
+    CHECK(s.schedule.has_claims());
+    CHECK_FALSE(s.gate()(jobs.front()));
 }
 
 TEST_CASE("A broken observation stream restarts the parking timer") {
@@ -213,8 +250,23 @@ TEST_CASE("One physical charging station with two approaches goes to the lower b
     REQUIRE(jobs.size() == 1);
     const auto& job = jobs.front();
     CHECK(job.requested_robot_id == "R7");
+    const auto board = s.schedule.status(s.map(), s.catalog, s.context.clock);
+    REQUIRE(board.places.size() == 1);
+    CHECK(board.places.at("place").state == service::PlaceState::Reserved);
+    CHECK(board.places.at("place").job.id == job.id);
+    REQUIRE(board.waiting_current);
+    CHECK(board.waiting.at("R6").reason == Reason::WaitingForSpace);
+    CHECK(board.waiting.at("R6").type == Type::Charging);
+    CHECK_FALSE(board.waiting.contains("R7"));
+    CHECK(mission_json(job).at("service").at("type") == "CHARGING");
+    const auto events = mission_trace::history(nullptr, job, "accepted");
+    REQUIRE_FALSE(events.empty());
+    CHECK(events.front().details.at("serviceType") == "CHARGING");
+    CHECK(events.front().details.at("stationId") == "place");
     REQUIRE(job.service);
     CHECK(job.service->kind == ServiceKind::Charging);
+    CHECK(mission_json(job).at("kind") == "CHARGING");
+    CHECK(mission_json(job).at("serviceReasonCode") == "LOW_BATTERY");
     CHECK(job.service->approach == "E");
     CHECK(job.steps.front().actions.front().at("actionType") == "startCharging");
     REQUIRE(s.catalog.accept(job));
@@ -341,6 +393,7 @@ TEST_CASE("A restored service document blocks automatic replacement until recove
     fails_with(restarted.prepare(s.map(), s.context, {}, s.catalog), MapFailure::RecoveryRequired);
     s.map().require_inventory(true);
     REQUIRE_FALSE(restarted.restore(s.map(), s.context, s.catalog));
+    CHECK_FALSE(restarted.status(s.map(), s.catalog, s.context.clock).reconciled);
     s.map().require_inventory(false);
     s.assess();
     REQUIRE(restarted.restore(s.map(), s.context, s.catalog).value());
@@ -397,6 +450,8 @@ TEST_CASE("ClearPath requires a real blocked movement and does not use the parki
     CHECK(jobs.front().requested_robot_id == "R6");
     CHECK(jobs.front().service->kind == ServiceKind::ClearPath);
     CHECK(jobs.front().service->waiting_for == "delivery");
+    CHECK(mission_json(jobs.front()).at("kind") == "CLEAR_PATH");
+    CHECK(mission_json(jobs.front()).at("relatedMissionId") == "delivery");
     CHECK(s.gate()(jobs.front()));
     s.settings.clear_path = false;
     s.configure();
@@ -452,8 +507,18 @@ TEST_CASE("Stop charging requires an observed charging process at the destinatio
     const auto signals = check(90., true);
     REQUIRE(signals.size() == 1);
     CHECK(signals.front().mission == jobs.front().id);
+    s.schedule.stop_result(signals.front(), service::StopOutcome::Sent);
+    const auto charging = s.schedule.status(s.map(), s.catalog, s.context.clock);
+    REQUIRE(charging.places.contains("place"));
+    CHECK(charging.places.at("place").charging_observed);
+    CHECK(charging.places.at("place").stop == service::StopOutcome::Sent);
     CHECK(check(92., true).empty());
     CHECK(check(92., false).empty());
+    const auto occupied = s.schedule.status(s.map(), s.catalog, s.context.clock);
+    REQUIRE(occupied.places.size() == 1);
+    CHECK(occupied.places.at("place").state == service::PlaceState::Occupied);
+    CHECK(occupied.places.at("place").job.id == jobs.front().id);
+    CHECK(occupied.places.at("place").job.state == "COMPLETED");
     CHECK(s.prepare_search().input().frame.occupied.size() == 1);
     s.advance(100ms);
     s.state("R6", "B", 92.);
@@ -462,6 +527,7 @@ TEST_CASE("Stop charging requires an observed charging process at the destinatio
     const auto after = s.prepare_search();
     CHECK(after.input().claims.empty());
     CHECK(after.input().frame.occupied.empty());
+    CHECK(s.schedule.status(s.map(), s.catalog, s.context.clock).places.empty());
 }
 
 } // namespace

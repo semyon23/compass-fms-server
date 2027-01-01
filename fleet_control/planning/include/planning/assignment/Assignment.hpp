@@ -101,6 +101,7 @@ struct Binding {
     [[nodiscard]] bool matches(const snapshots::ConfirmedMove& move) const;
     [[nodiscard]] bool follows(const Binding& prior, const snapshots::ConfirmedMove& before,
                                const snapshots::ConfirmedMove& after) const;
+    [[nodiscard]] std::size_t visit_index() const;
     [[nodiscard]] bool expects_pick() const;
     [[nodiscard]] bool cargo_confirmed(const snapshots::LiveState& state, bool completed = false) const;
 };
@@ -109,6 +110,13 @@ struct Applied {
     traffic_planning_core::SnapshotId source;
     std::vector<Binding> bindings;
     mission_planning_core::QueueReview queue;
+    std::vector<mission_planning_core::WaitingMission> waiting{};
+    std::vector<mission_planning_core::CandidateExclusion> exclusions{};
+    std::vector<mission_planning_core::PairEstimate> estimates{};
+    std::vector<mission_planning_core::QueueEntry> ranking{};
+    std::int64_t evaluated_at_ms{};
+    bool partial{};
+    std::vector<mission_planning_core::MissingLoadMass> missing_masses{};
 };
 
 // Синхронно у владельца карты после проверки всех пар. Обработчик не попадает в рабочий поток.

@@ -105,6 +105,7 @@ MapResult<> MapPlanningContext::stage(traffic::PlanningEnvironment candidate) {
         return std::unexpected(PlanningFailure{MapFailure::WrongMap});
     if (!newer(candidate.id, replacement_ ? replacement_->id : environment_->id))
         return std::unexpected(PlanningFailure{MapFailure::OutdatedEnvironment});
+    replacement_failure_.reset();
     replacement_ = std::make_shared<const traffic::PlanningEnvironment>(std::move(candidate));
     inputs_changed();
     return {};
@@ -113,8 +114,18 @@ MapResult<> MapPlanningContext::stage(traffic::PlanningEnvironment candidate) {
 bool MapPlanningContext::discard_replacement(const traffic::EnvironmentId& candidate) {
     if (!replacement_ || replacement_->id != candidate) return false;
     replacement_.reset();
+    replacement_failure_.reset();
     inputs_changed();
     return true;
+}
+
+void MapPlanningContext::change_planning_policy(traffic::BaseHorizon horizon) {
+    // At a cycle boundary, discard resumable calculations only. Installed rights and tickets stay intact.
+    horizon_ = horizon;
+    pending_validation_.reset();
+    paused_.reset();
+    traffic_pending_ = true;
+    assignment_pending_ = true;
 }
 
 MapResult<Calculation> MapPlanningContext::begin(snapshots::SnapshotContext settings, dispatch::Mode mode) {
@@ -131,7 +142,12 @@ MapResult<Calculation> MapPlanningContext::begin_validation(snapshots::SnapshotC
 MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::SnapshotContext settings) {
     if (!replacement_) return std::unexpected(PlanningFailure{MapFailure::NoReplacement});
     if (!can_replace()) return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired});
-    return start(Purpose::Replacement, std::move(settings));
+    auto work = start(Purpose::Replacement, std::move(settings));
+    if (work) replacement_failure_.reset();
+    else if (const auto* reason = std::get_if<MapFailure>(&work.error().reason);
+             reason && (*reason == MapFailure::IncompatibleRoute || *reason == MapFailure::ConflictingProtection))
+        replacement_failure_ = work.error();
+    return work;
 }
 
 snapshots::RobotFrame MapPlanningContext::Robot::planning_frame(const traffic::PlanningEnvironment& target) const {
@@ -223,6 +239,11 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     pending_validation_.reset();
     validated_.reset();
     sequence_ = settings.sequence;
+    if (purpose == Purpose::Traffic || purpose == Purpose::Validation) {
+        const auto trigger = running_->to_validate ? metrics::Trigger::Validation :
+            !running_->inputs.traffic.reconnections.empty() ? metrics::Trigger::Recovery : metrics::Trigger::Inputs;
+        timeline_.begin(running_->id(), settings.clock, trigger);
+    }
     dirty_ = false;
     return running_;
 }
@@ -280,12 +301,30 @@ bool MapPlanningContext::current(const traffic::SnapshotId& source) const {
 
 bool MapPlanningContext::abandon(const traffic::SnapshotId& source) {
     if (assignment_ || !running_ || running_->id() != source) return false;
+    timeline_.finish(source, metrics::Completion::Failed, {});
     running_.reset();
     dirty_ = true;
     return true;
 }
 
 MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
+    const bool replacing = replacement_ && review.environment == replacement_;
+    const auto source = review.source;
+    const auto measured = review.measurements().core_time;
+    const auto proposals = review.movements;
+    auto result = apply_review(std::move(review), now);
+    record_review(source, measured, proposals, result);
+    if (replacing && result) timeline_ = {};
+    if (replacing && !result) {
+        const auto* reason = std::get_if<MapFailure>(&result.error().reason);
+        if (!reason || (*reason != MapFailure::OutdatedResult && *reason != MapFailure::InvalidTime &&
+                        (*reason != MapFailure::UnverifiedProtection || !result.error().robot_id.empty())))
+            replacement_failure_ = result.error();
+    }
+    return result;
+}
+
+MapResult<> MapPlanningContext::apply_review(MapReview review, Milliseconds now) {
     const auto outdated = std::unexpected(PlanningFailure{MapFailure::OutdatedResult});
     if (assignment_ || !running_ || running_->id() != review.source || running_->environment != review.environment)
         return outdated;
@@ -322,6 +361,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     if (work->previous_version) {
         if (replacement_ != work->environment || state_ != work->previous_version) return outdated;
         for (auto& [id, robot] : robots_) {
+            if (environment_->id.map_version != replacement_->id.map_version) robot.diagnostics = {};
             if (!robot.move) continue;
             auto& environment = robot.move->issued.id.environment;
             environment.map_version = replacement_->id.map_version;
@@ -336,6 +376,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     offer_commands(work, review, now);
     state_ = next;
     movements_ = std::move(review.movements);
+    if (movements_) remember_traffic();
     traffic_pending_ = !work->inputs.traffic.reconnections.empty();
     if (traffic_pending_) finish_recovery(*work);
     review_at_ = review.review_at;

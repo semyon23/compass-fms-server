@@ -84,6 +84,11 @@ MapResult<> RecoveryCycle::interrupt(MapPlanningContext& map, const std::string&
     return {};
 }
 
+void RecoveryCycle::departed(const std::string& robot) {
+    state_->invalidate();
+    state_->slots.erase(robot);
+}
+
 void RecoveryCycle::disconnect(MapPlanningContext& map) {
     state_->invalidate();
     state_->slots.clear();
@@ -195,36 +200,42 @@ void RecoveryCycle::State::verify(MapPlanningContext& map, Slot& slot) {
     if (!slot.read || !slot.sample) return;
     const auto& id = slot.ticket->loss.robot_id;
     const auto& read = *slot.read;
+    const auto deny = [&](RecoveryFault reason) {
+        if (reason == RecoveryFault::InvalidJournal || reason == RecoveryFault::MissingMission ||
+            reason == RecoveryFault::ConflictingAssignment || reason == RecoveryFault::UnconfirmedExecution)
+            map.recovery_mismatch(slot.ticket);
+        owner.report(id, reason);
+    };
     if (read.failure) {
-        owner.report(id, *read.failure);
+        deny(*read.failure);
         return;
     }
     const auto expected = owner.assigned(id);
     if (!expected) {
-        owner.report(id, expected.error());
+        deny(expected.error());
         return;
     }
     if (*expected && (!read.document || read.document->id != **expected)) {
-        owner.report(id, RecoveryFault::ConflictingAssignment);
+        deny(RecoveryFault::ConflictingAssignment);
         return;
     }
     std::optional<RecoveryInput> input;
     if (read.document) input = owner.input(*read.document, map.environment());
     if (owner.clock().elapsed - slot.read_at > owner.timeout) {
-        owner.report(id, RecoveryFault::ChangedSnapshot);
+        deny(RecoveryFault::ChangedSnapshot);
         return;
     }
     auto checked = verify_execution(slot.ticket, *slot.inventory, read, *slot.sample, map.environment(),
                                     input ? &*input : nullptr);
     if (!checked) {
-        owner.report(id, checked.error());
+        deny(checked.error());
         return;
     }
     const auto* execution = std::get_if<recovery::Execution>(&checked->evidence.authority);
     const bool held = execution && execution->held();
     auto result = map.stage_recovery(slot.ticket, std::move(checked->evidence), owner.clock(), owner.timeout);
     if (!result) {
-        owner.report(id, RecoveryFault::StaleState);
+        deny(RecoveryFault::StaleState);
         return;
     }
     slot.status = std::move(checked->status);

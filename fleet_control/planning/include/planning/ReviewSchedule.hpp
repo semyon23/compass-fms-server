@@ -14,6 +14,7 @@ public:
     using Time = snapshots::Milliseconds;
 
     ReviewSchedule(Time interval, Time state_timeout);
+    void change_interval(Time interval);
     void request();
     [[nodiscard]] std::optional<Time> check(MapPlanningContext& map, Time now);
     [[nodiscard]] bool enqueue_if_ready(const MapPlanningContext& map);

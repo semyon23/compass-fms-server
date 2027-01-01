@@ -1,5 +1,6 @@
 
 #include "../include/api_json.hpp"
+#include <cmath>
 #include <chrono>
 #include <format>
 #include <map>
@@ -43,14 +44,9 @@ json status_json(const fms::v1::RobotStatus& status) {
         });
     }
 
-    json loads = json::array();
-    for (const auto& load : status.loads()) {
-        loads.push_back({{"loadId", load.load_id()}, {"loadType", load.load_type()}});
-    }
-
     const auto& pose = status.pose();
     const auto& power = status.power();
-    return {
+    json result{
         {"connection", enum_name(fms::v1::ConnectionState_Name(status.connection()), "CONNECTION_STATE_")},
         {"operatingMode", enum_name(fms::v1::OperatingMode_Name(status.operating_mode()), "OPERATING_MODE_")},
         {"pose", status.has_pose()
@@ -71,11 +67,17 @@ json status_json(const fms::v1::RobotStatus& status) {
             {"fieldViolation", status.safety().field_violation()},
         }},
         {"errors", errors},
-        {"loads", loads},
         {"missionId", status.mission_id().empty() ? json(nullptr) : json(status.mission_id())},
+        {"registrationId", status.registration_id()},
+        {"factsheetRevision", status.factsheet_revision() ? json(std::to_string(status.factsheet_revision())) : json(nullptr)},
+        {"factsheetAttemptAt", time_or_null(status.has_factsheet_attempt_at(), status.factsheet_attempt_at())},
+        {"factsheetError", status.factsheet_error().empty() ? json(nullptr) : json(status.factsheet_error())},
+        {"factsheetErrorField", status.factsheet_error_field().empty() ? json(nullptr) : json(status.factsheet_error_field())},
         {"factsheetReceivedAt", time_or_null(status.has_factsheet_received_at(), status.factsheet_received_at())},
         {"lastStateAt", time_or_null(status.has_last_state_at(), status.last_state_at())},
     };
+    result.update(inventory_json(status));
+    return result;
 }
 
 json availability_json(const dbv1::RobotAvailability& availability){
@@ -93,10 +95,27 @@ json availability_json(const dbv1::RobotAvailability& availability){
 
 }  // namespace
 
+json inventory_json(const fms::v1::RobotStatus& status) {
+    json loads = json::array();
+    for (const auto& load : status.loads()) {
+        json item{{"loadId", load.load_id()}, {"loadType", load.load_type()}};
+        if (load.has_weight_kg() && std::isfinite(load.weight_kg()) && load.weight_kg() >= 0)
+            item["massKg"] = load.weight_kg();
+        if (load.has_position() && !load.position().empty()) item["loadPosition"] = load.position();
+        loads.push_back(std::move(item));
+    }
+    json result{{"loads", std::move(loads)}};
+    if (status.loads_observed() || status.loads().empty()) result["loadsObserved"] = status.loads_observed();
+    return result;
+}
+
 json robot_json(const dbv1::RobotRecord& record) {
     const auto& spec = record.spec();
     return {
         {"id", spec.robot_id()},
+        {"registrationId", spec.registration_id()},
+        {"configRevision", spec.config_revision()},
+        {"assignedMapId", spec.has_assigned_map_id() ? json(spec.assigned_map_id()) : json(nullptr)},
         {"name", spec.name().empty() ? spec.robot_id() : spec.name()},   // по контракту: по умолчанию = id
         {"manufacturer", spec.manufacturer()},
         {"serialNumber", spec.serial_number()},
@@ -104,7 +123,8 @@ json robot_json(const dbv1::RobotRecord& record) {
         {"lifecycle", enum_name(dbv1::RobotLifecycle_Name(spec.lifecycle()), "ROBOT_LIFECYCLE_")},
         {"createdAt", iso_time(spec.created_at())},
         {"updatedAt", iso_time(spec.updated_at())},
-        {"status", record.has_status() ? status_json(record.status()) : json(nullptr)},
+        {"status", record.has_status() && record.status().registration_id() == spec.registration_id()
+                       ? status_json(record.status()) : json(nullptr)},
         {"availability", record.has_availability() ? availability_json(record.availability()) : json(nullptr)},
         {"graphPosition", nullptr},   // тоже control
         {"info", nullptr},            // выжимка из factsheet — когда понадобится карточке робота
@@ -117,6 +137,7 @@ json map_json(const dbv1::MapRecord& map, bool full) {
         result = json::object();
     }
     result["id"] = map.map_id();
+    result["mapInstanceId"] = map.map_instance_id();
     result["name"] = map.name();
     result["version"] = map.version();
     result["createdAt"] = iso_time(map.created_at());

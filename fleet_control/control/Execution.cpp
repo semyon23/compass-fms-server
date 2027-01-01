@@ -6,6 +6,7 @@
 #include "maps/MapStore.hpp"
 #include "missions/DispatchStatus.hpp"
 #include "missions/MissionLifecycle.hpp"
+#include "missions/MissionTrace.hpp"
 
 #include <spdlog/spdlog.h>
 
@@ -26,9 +27,11 @@ std::optional<dispatch::Admission> MapSession::admission(const dispatch::Destina
         binding->mission.mission_id != job->id || !fleet.live_status(target.robot, instance_) ||
         !fleet.assessment_fleet_ready()) return {};
     const bool cancelling = job->state == "CANCELING";
+    if (!cancelling && !fleet.permits_motion(target.robot, id_)) return {};
     if (!cancelling && (steps_.contains(target.robot) || (job->state != "ASSIGNED" && job->state != "RUNNING")))
         return {};
-    return dispatch::Admission{instance_, map.add_attempt(target.robot), generation_, cancelling};
+    return dispatch::Admission{instance_, map.add_attempt(target.robot), generation_, cancelling, {},
+                               fleet.live_status(target.robot, instance_)->registration_id()};
 }
 
 std::optional<dispatch::StartInput> MapSession::start_input(const dispatch::Command& command) const {
@@ -43,7 +46,51 @@ std::optional<dispatch::StartInput> MapSession::start_input(const dispatch::Comm
     return dispatch::StartInput{*job, *profile, std::move(*observation), search_};
 }
 
+namespace {
+
+const char* command_outcome(const dispatch::DeliveryEvent& event) {
+    if (!event.sent || !event.ticket) return nullptr;
+    const auto* handling = std::get_if<dispatch::Handling>(&event.result);
+    if (!handling) return "ORDER_UNKNOWN";
+    using enum dispatch::Handling;
+    switch (*handling) {
+    case AwaitingDispatch: return "ORDER_SENT";
+    case Unknown: return "ORDER_UNKNOWN";
+    case Accepted: return "ORDER_ACCEPTED";
+    case Rejected: return "ORDER_REJECTED";
+    default: return nullptr;
+    }
+}
+
+void record_delivery(MissionStore& missions, const dispatch::DeliveryEvent& event) {
+    const auto* outcome = command_outcome(event);
+    if (!outcome) return;
+    auto* job = missions.find(event.target.mission);
+    if (!job || event.registration.empty() || job->robot_id != event.target.robot || job->map_id != event.target.map ||
+        job->trace.registration != event.registration) return;
+    const auto& command = *event.ticket->command;
+    const auto& step = command.binding.step;
+    if (job->queued_at() != command.binding.mission.queued_at.time_since_epoch().count() ||
+        (job->current_step && std::cmp_not_equal(*job->current_step, step.index))) return;
+    if (job->current_step && job->step_states.at(*job->current_step).attempts != step.attempt) return;
+    auto& previous = job->trace.command;
+    if (previous.is_object() && previous.at("commandId") == event.command_id) {
+        const auto& last = previous.at("outcome");
+        if (last == outcome || last == "ORDER_ACCEPTED" || last == "ORDER_REJECTED" ||
+            std::string_view{outcome} == "ORDER_SENT") return;
+    }
+    previous = {{"commandId", event.command_id}, {"outcome", outcome},
+                {"executionId", command.next.id.order_id}, {"orderId", command.next.id.order_id},
+                {"orderUpdateId", command.order_update}, {"stepIndex", command.binding.visit_index()}, {"stepAttempt", step.attempt},
+                {"dispatchInstanceId", command.dispatch_instance}, {"planningSequence", event.ticket->checked_on.sequence}};
+    mission_trace::refresh_wait(*job, now_ms());
+    missions.record_trace(*job);
+}
+
+} // namespace
+
 void MapSession::delivery(const dispatch::DeliveryEvent& event) {
+    record_delivery(inputs_.missions, event);
     const auto& target = event.target;
     if (const auto* fault = std::get_if<dispatch::Attention>(&event.result)) {
         spdlog::warn("[command] robot={} mission={} attention={}", target.robot, target.mission, static_cast<int>(*fault));
@@ -107,6 +154,7 @@ void MapSession::status(const fms::v1::MissionStatus& status) {
         return;
     }
     commands_.status(instance_, status);
+    projected->trace = job->trace;
     *job = std::move(*projected);
     inputs_.missions.changed(*job, "dispatch status");
 }
@@ -140,23 +188,26 @@ RouteApi::Assessment MapSession::assess(const Mission& job, const std::string& r
     const auto& map = context();
     const auto* inventory = recovery_.inventory();
     if (instance_.empty() || !inventory || inventory->instance_id() != instance_ || !map.inventory_ready())
-        return {false, "inventory unavailable", {}, 0};
-    const auto deny = [&](const char* reason) -> RouteApi::Assessment {
-        return {false, reason, instance_, inventory->revision()};
+        return {false, "inventory unavailable", {}, 0, "INVENTORY_UNAVAILABLE"};
+    const auto deny = [&](const char* code, const char* reason) -> RouteApi::Assessment {
+        return {false, reason, instance_, inventory->revision(), code};
     };
-    if (job.robot_id != robot || job.state != "RUNNING" || map.running() || map.needs_review() ||
-        map.recovering(robot) || !map.inputs_available() || map.has_replacement() ||
+    if (job.state != "RUNNING") return deny("MISSION_NOT_RUNNING", "Mission is not running");
+    if (job.robot_id != robot) return deny("ROBOT_MISMATCH", "Mission belongs to another robot");
+    if (map.recovering(robot) || recovery_.pending(robot))
+        return deny("RECOVERY_PENDING", "Robot recovery is incomplete");
+    if (map.running() || map.needs_review() || !map.inputs_available() || map.has_replacement() ||
         !inputs_.availability.live_status(robot, instance_) || inputs_.documents.editing(id_) ||
         inputs_.documents.uncertain(id_) || !inputs_.availability.assessment_fleet_ready() || steps_.contains(robot))
-        return deny("no verified execution");
+        return deny("EXECUTION_UNVERIFIED", "no verified execution");
     if (!dispatch::confirms_active(*inventory, robot, job.id, map.add_attempt(robot)))
-        return deny("execution not confirmed by Dispatch");
+        return deny("EXECUTION_UNCONFIRMED", "execution not confirmed by Dispatch");
     const auto status = map.movement_status();
-    if (!status.source || !map.current(*status.source)) return deny("route out of date");
+    if (!status.source || !map.current(*status.source)) return deny("ROUTE_OUTDATED", "route out of date");
     for (const auto& route : status.routes)
         if (route.robot_id == robot && route.mission_id == job.id && route.nodes.size() > 1)
             return {true, {}, instance_, inventory->revision()};
-    return deny("no released route");
+    return deny("NO_RELEASED_ROUTE", "no released route");
 }
 
 } // namespace fleet_control::planning

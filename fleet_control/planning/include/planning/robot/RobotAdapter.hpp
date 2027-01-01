@@ -4,6 +4,7 @@
 #include "traffic_planning_core/PlanningRequest.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <expected>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@ struct RobotIdentity {
     std::string manufacturer;
     std::string serial_number;
     Revision factsheet_at;
+    std::int64_t document_revision{};
 };
 
 enum class RobotError {
@@ -77,6 +79,7 @@ struct RobotObservation {
     Revision factsheet_at;
     std::optional<double> heading_rad;
     std::optional<std::vector<ObservedLoad>> loads;
+    std::int64_t document_revision{};
 };
 
 // Готовность, подтверждённый узел, выполняемые действия и свежесть добавляет сборщик снимка.

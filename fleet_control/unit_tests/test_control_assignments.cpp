@@ -1,3 +1,5 @@
+#include "assignment/AssignmentReports.hpp"
+#include "missions/MissionTrace.hpp"
 #include "assignment/PlanningAssignments.hpp"
 #include "missions/MissionLifecycle.hpp"
 #include "missions/MissionRecords.hpp"
@@ -22,6 +24,77 @@ void connect(MapPlanningContext& map, MissionCatalog& catalog) {
     const auto deferred = assignment::synchronize(map, {}, catalog,
         [&catalog](const auto& decisions) { return catalog.bind(decisions); });
     REQUIRE(deferred.empty());
+}
+
+TEST_CASE("The accepted assignment exposes the actual approach without a second selection") {
+    MissionCatalog catalog;
+    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    auto& map = add(registry);
+    park(map);
+    auto job = delivery("M", "B");
+    SECTION("automatic") {}
+    SECTION("requested") { job.requested_robot_id = "R6"; }
+    REQUIRE(catalog.accept(job));
+    connect(map, catalog);
+    const auto selection = choose(map);
+    const auto pairs = proposed(selection);
+    REQUIRE(pairs.size() == 1);
+    const auto applied = map.apply_assignments(selection, fixture::arrival, pairs).value();
+    const auto decisions = assignment::reports(applied, [](const auto&) { return "registration-6"; });
+    auto& selected = *catalog.find("M");
+    const auto revision = catalog.revision("floor");
+    REQUIRE(assignment::apply_report(selected, decisions.at("M"), applied.evaluated_at_ms, 21001));
+    catalog.record_trace(selected, 21001);
+    CHECK(catalog.revision("floor") == revision);
+    const auto& summary = selected.trace.assignment;
+    const auto& approach = applied.bindings.at(0).assignment.approach;
+    CHECK(summary.at("reasonCode") == (job.requested_robot_id.empty() ? "GROUP_ASSIGNMENT" : "REQUESTED_ROBOT_SELECTED"));
+    CHECK(summary.at("arrivalMs") == approach.time.count());
+    CHECK(summary.at("emptyDistanceM") == approach.empty_distance_m);
+    CHECK(summary.at("registrationId") == "registration-6");
+    REQUIRE(selected.trace.candidates);
+    REQUIRE_FALSE(selected.trace.candidates->empty());
+    CHECK_FALSE(mission_json(selected).contains("_assignmentCandidates"));
+    const auto saved = mission_records::save(catalog.begin_batch().at("M"));
+    const auto restored = mission_records::decode(saved.mission());
+    REQUIRE(restored.trace.candidates);
+    CHECK(*restored.trace.candidates == *selected.trace.candidates);
+    REQUIRE(saved.events_size() > 0);
+    CHECK(saved.events(saved.events_size() - 1).type() == "ASSIGNMENT_DECIDED");
+    CHECK_FALSE(map.command_offers());
+}
+
+TEST_CASE("A busy requested robot cannot absorb an automatic assignment or restart its wait") {
+    PlanningRegistry registry;
+    auto& map = parallel(registry);
+    MissionCatalog catalog;
+    auto active = delivery("active", "B");
+    REQUIRE(mission_lifecycle::assign(active, "R6", 2000));
+    REQUIRE(catalog.accept(active));
+    auto direct = delivery("M", "B", "R6");
+    mission_trace::enqueue(direct, 1000);
+    REQUIRE(catalog.accept(direct));
+    REQUIRE(catalog.accept(delivery("N", "D")));
+    connect(map, catalog);
+    const auto selection = choose(map);
+    const auto pairs = proposed(selection);
+    REQUIRE(pairs.size() == 1);
+    const auto group = map.apply_assignments(selection, fixture::arrival, pairs).value();
+    const auto reports = assignment::reports(group, [](const auto& robot) { return "registration-" + robot; });
+    CHECK(reports.at("N").robot == "R7");
+    auto& job = *catalog.find("M");
+    REQUIRE(assignment::apply_report(job, reports.at("M"), group.evaluated_at_ms, 21010));
+    REQUIRE(job.trace.wait);
+    CHECK(job.trace.wait->reason == "REQUESTED_ROBOT_BUSY");
+    CHECK(job.trace.wait->since == 1000);
+    CHECK(job.trace.wait->reason_since == 21010);
+    REQUIRE(job.trace.candidates);
+    CHECK(job.trace.candidates->at(0).at("reasonCode") == "BUSY");
+    CHECK_FALSE(assignment::apply_report(job, reports.at("M"), 22000, 22010));
+    CHECK(job.requested_robot_id == "R6");
+    CHECK(job.robot_id.empty());
+    mission_trace::enqueue(job, 23000);
+    CHECK_FALSE(assignment::apply_report(job, reports.at("M"), 22000, 23010));
 }
 
 TEST_CASE("Control assigns 20 queued missions to 30 robots without granting movement") {
@@ -244,7 +317,7 @@ TEST_CASE("Catalog binding validates every address, identity and skip before pub
     REQUIRE(catalog.accept(delivery("B", "C")));
     MissionCatalog::Decisions group{"floor", catalog.revision("floor"), 20000, {{"A", 1000, "R6"}}, {}};
     SECTION("different requested robot") { group.assignments.front().robot = "R7"; }
-    SECTION("different creation") { group.assignments.front().created_at = 999; }
+    SECTION("different queue entry") { group.assignments.front().queued_at = 999; }
     SECTION("duplicate robot") { group.assignments.push_back({"B", 1000, "R6"}); }
     SECTION("skip for a bound job") { group.skips.push_back({"A", 1000, 1}); }
     SECTION("skip for a missing job") { group.skips.push_back({"unknown", 1000, 1}); }

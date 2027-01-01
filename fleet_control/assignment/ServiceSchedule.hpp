@@ -1,7 +1,10 @@
 #pragma once
 
 #include "assignment/PlanningAssignments.hpp"
-#include "planning/service/Planning.hpp"
+#include "assignment/ServiceStatus.hpp"
+
+#include <functional>
+#include <utility>
 
 namespace fleet_control::planning::service {
 
@@ -16,6 +19,14 @@ struct StopCharging {
 // Только Search уходит на рабочий поток. Резерв не является разрешением на движение.
 class ServiceSchedule {
 public:
+    using Registration = std::function<std::string(const std::string&)>;
+    ServiceSchedule() = default;
+    explicit ServiceSchedule(Registration registration) : registration_(std::move(registration)) {}
+
+    [[nodiscard]] Board status(const MapPlanningContext& map, const MissionCatalog& catalog,
+                               snapshots::ClockSample now) const;
+    [[nodiscard]] bool has_claims() const { return !reservations_.empty() || !occupied_.empty(); }
+    void stop_result(const StopCharging& stop, StopOutcome outcome);
     void configure(const compass_config::Automation& settings, std::uint64_t revision);
     [[nodiscard]] MapResult<bool> restore(MapPlanningContext& map, snapshots::SnapshotContext context,
                                           const MissionCatalog& catalog);
@@ -44,7 +55,7 @@ private:
         snapshots::Milliseconds timeout;
         snapshots::Milliseconds idle_since;
         std::uint64_t observation;
-        bool stop_requested{};
+        StopOutcome stop{};
         bool seen_in_catalog{};
         bool charging_job_started{};
         bool charging_observed{};
@@ -55,7 +66,24 @@ private:
         snapshots::Milliseconds timeout;
         std::uint64_t observation;
         std::uint64_t map_version;
+        Mission job;
+        bool charging_observed;
+        StopOutcome stop;
     };
+
+    struct Evaluation {
+        std::uint64_t inputs;
+        std::uint64_t catalog;
+        snapshots::ClockSample at;
+        snapshots::Milliseconds timeout;
+        bool partial;
+        std::map<std::string, ServiceWait> waiting;
+        std::vector<mission_planning_core::Candidate> evaluated;
+    };
+    void remember_evaluation(const Input& input, const Result& result);
+    [[nodiscard]] bool same_registration(const Mission& job) const;
+    Registration registration_;
+    std::optional<Evaluation> evaluation_;
     [[nodiscard]] bool allowed(const MapPlanningContext& map, const Mission& job, const MissionCatalog& catalog,
                                const requirements::Stations& rules, snapshots::ClockSample now) const;
 

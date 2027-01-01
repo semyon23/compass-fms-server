@@ -1,4 +1,6 @@
 #include "../include/RobotSession.hpp"
+#include <algorithm>
+#include <stdexcept>
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -8,14 +10,21 @@
 #include "../include/VdaTopics.hpp"
 #include "../include/RobotStatusBuilder.hpp"
 #include "../include/RecoveryProbe.hpp"
+#include "../include/OperatorEvidence.hpp"
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include "../include/OrderBuilder.hpp"
 #include <google/protobuf/util/message_differencer.h>
 #include <google/protobuf/util/time_util.h>
-#include <algorithm>
 #include <limits>
 using google::protobuf::util::TimeUtil;
+
+namespace {
+std::int64_t dispatch_tick_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
 
 std::string action_error(const vda5050::State& state, const vda5050::ActionState& action_state) {
     for (const auto& error : state.errors) {
@@ -43,6 +52,7 @@ std::uint64_t next_action_number() {
 fms::v1::RobotStatus without_frequent_fields(fms::v1::RobotStatus status) {
     status.clear_pose();
     status.clear_last_state_at();
+    status.clear_order_timing();
     // Номер каждого State нужен в потоке, но не должен инициировать запись в БД.
     if (status.has_observed_order()) status.mutable_observed_order()->clear_sample();
     status.mutable_power()->clear_state_of_charge();
@@ -58,7 +68,8 @@ bool important_change(const fms::v1::RobotStatus& saved, const fms::v1::RobotSta
 }
 
 RobotSession::RobotSession(asio::io_context& io_context, Outbox& outbox, RobotStatusHub& status_hub, MissionStatusHub& mission_hub,
-                           DatabaseWriter& database, SessionTiming timing, std::string robot_id, std::string manufacturer, std::string serial_number)
+                           DatabaseWriter& database, SessionTiming timing, std::string robot_id, std::string manufacturer, std::string serial_number,
+                 const std::string& registration)
     : io_context_(io_context),
       outbox_(outbox),
       status_hub_(status_hub),
@@ -76,6 +87,7 @@ RobotSession::RobotSession(asio::io_context& io_context, Outbox& outbox, RobotSt
       instant_actions_header_id_(static_cast<std::uint32_t>(std::time(nullptr))),
       order_header_id_(static_cast<std::uint32_t>(std::time(nullptr))) {
     status_.set_robot_id(robot_id_);
+    status_.set_registration_id(registration);
     status_.set_connection(fms::v1::CONNECTION_STATE_UNKNOWN);
 }
 
@@ -91,7 +103,8 @@ void RobotSession::start() {
 
 asio::awaitable<void> RobotSession::start_restored(
     const fms::database::v1::RobotRecord& record, std::string mission) {
-    if (record.has_status()) status_ = record.status();
+    if (record.has_status() && record.status().registration_id() == status_.registration_id()) status_ = record.status();
+    if (status_.has_charging_stop()) last_charging_stop_ = status_.charging_stop().mission_id();
     invalidate_observation();
     status_.set_connection(fms::v1::CONNECTION_STATE_UNKNOWN);
     status_.set_mission_id(std::move(mission));
@@ -149,8 +162,10 @@ bool RobotSession::attach_move(ActiveMission mission, std::uint64_t checkpoint_v
 }
 
 void RobotSession::invalidate_observation() {
+    abandon_operator_actions();
     ++observation_epoch_;
     status_.clear_observed_order();
+    status_.clear_order_timing();
     observed_header_.reset();
     observation_token_.clear();
     observation_deadline_ = {};
@@ -177,6 +192,7 @@ void RobotSession::lost_probe_state() {
 }
 
 void RobotSession::stop() {
+    abandon_operator_actions();
     observer_ = {};
     stopped_ = true;
     request(MqttAction::Unsubscribe, state_topic_);
@@ -207,7 +223,8 @@ void RobotSession::check_order_acknowledgement(std::chrono::steady_clock::time_p
     if (!observed_header_ || !mission_ || mission_->done() || mission_->canceling() || now < next_order_probe_)
         return;
     const auto* tracker = mission_->tracker();
-    if (!tracker || !tracker->acknowledgement_due(now, timing_.order_ack_timeout)) return;
+    if (!tracker || (!mission_->awaiting_drop_confirmation() &&
+                     !tracker->acknowledgement_due(now, timing_.order_ack_timeout))) return;
 
     // Молчание не означает отказ. Запрашиваем только State, не повторяем order.
     request_probe("order-" + boost::uuids::to_string(boost::uuids::random_generator()()));
@@ -259,6 +276,14 @@ void RobotSession::handle(const VdaMessage& message) {
     }
 
     try {
+        if (message.topic == factsheet_topic_) {
+            const auto time = TimeUtil::GetCurrentTime();
+            factsheet_attempt_ = std::max({factsheet_attempt_ + 1, status_.factsheet_revision() + 1,
+                                           static_cast<std::int64_t>(TimeUtil::TimestampToMicroseconds(time))});
+            *status_.mutable_factsheet_attempt_at() = time;
+            status_.clear_factsheet_error();
+            status_.clear_factsheet_error_field();
+        }
         auto json = nlohmann::json::parse(message.payload);
 
         if (message.topic == state_topic_) {
@@ -302,15 +327,19 @@ void RobotSession::handle(const VdaMessage& message) {
                 observed_header_ = state.header.header_id;
                 observation_deadline_ = std::chrono::steady_clock::now() + timing_.state_timeout;
                 fill_observed_order(state, observation_epoch_, status_);
+                status_.mutable_observed_order()->mutable_sample()->set_received_tick_us(dispatch_tick_us());
             }
             fill_status(state, status_);
             *status_.mutable_last_state_at() = TimeUtil::GetCurrentTime();
             awaiting_live_state_ = false;
+            if (observed_header_ && *observed_header_ == state.header.header_id) record_order_ack(status_);
             check_instant_actions(state);
             if (attached_now) {
                 on_mission_changed();
             } else if (!checkpoint_pending_ && !cancel_preparing_ && mission_ &&
-                       mission_->on_state(state)) {
+                       mission_->on_state(state, observed_header_.has_value())) {
+                if (mission_->order_needed() && !mission_->current_step().after_drop_load_id().empty())
+                    exchange_epoch_ = observation_epoch_;
                 if (mission_->status().state() == fms::v1::MISSION_STATE_CANCELED &&
                     !state.driving) {
                     for (const auto &action: state.instant_action_states) {
@@ -340,11 +369,18 @@ void RobotSession::handle(const VdaMessage& message) {
             if (previous != next) last_state_time_ = std::chrono::steady_clock::now();
             log_status();
         } else if (message.topic == factsheet_topic_) {
-            factsheet_ = json.get<vda5050::Factsheet>();
-            spdlog::info("[{}] factsheet received", robot_id_);
-            save_factsheet(message.payload);   // DB-4: factsheet_received_at — после записи в базу
+            const auto sheet = json.get<vda5050::Factsheet>();
+            if (sheet.header.manufacturer != manufacturer_ || sheet.header.serial_number != serial_number_) {
+                status_.set_factsheet_error_field("manufacturer/serialNumber");
+                throw std::invalid_argument("factsheet identity mismatch");
+            }
+            save_factsheet(message.payload, sheet);
         }
     } catch (const std::exception& e) {
+        if (message.topic == factsheet_topic_) {
+            status_.set_factsheet_error("INVALID_FACTSHEET");
+            if (status_.factsheet_error_field().empty()) status_.set_factsheet_error_field("factsheet");
+        }
         count_invalid_message(message.topic, e.what());
     }
 
@@ -361,30 +397,35 @@ void RobotSession::publish_status() {
         saved_status_ = status_;
         auto stored = status_;
         stored.clear_observed_order();
+        stored.clear_order_timing();
         database_.save_status(stored);
         saved_at_ = now;
     }
 }
 
 // DB-4: control, увидев новое factsheet_received_at, читает factsheet из базы — он уже должен быть там
-void RobotSession::save_factsheet(std::string json) {
-    auto received_at = TimeUtil::MillisecondsToTimestamp(TimeUtil::TimestampToMilliseconds(TimeUtil::GetCurrentTime()));
-    const auto& positions = factsheet_->load_specification.load_positions;
+void RobotSession::save_factsheet(std::string json, const vda5050::Factsheet& sheet) {
+    const auto revision = factsheet_attempt_;
+    const auto received_at = TimeUtil::MillisecondsToTimestamp(
+        TimeUtil::TimestampToMilliseconds(status_.factsheet_attempt_at()));
+    const auto& positions = sheet.load_specification.load_positions;
     const auto load_slots = positions ? static_cast<std::uint32_t>(positions->size()) : 0u;
-    const auto radius = traffic_body_radius(*factsheet_);
+    const auto radius = traffic_body_radius(sheet);
     asio::co_spawn(
         io_context_,
-        [self = shared_from_this(), json = std::move(json), received_at, load_slots, radius]() -> asio::awaitable<void> {
-            if (!co_await self->database_.save_factsheet(self->robot_id_, json, received_at)) {
-                co_return;   // не записан — время в стрим не идёт (причина в логе)
+        [self = shared_from_this(), json = std::move(json), received_at, revision, load_slots, radius]() -> asio::awaitable<void> {
+            const bool saved = co_await self->database_.save_factsheet(
+                self->robot_id_, json, received_at, self->status_.registration_id(), revision);
+            if (self->stopped_ || self->status_.factsheet_revision() >= revision) co_return;
+            if (!saved) {
+                if (self->factsheet_attempt_ == revision) {
+                    self->status_.set_factsheet_error("STORAGE_UNCONFIRMED");
+                    self->publish_status();
+                }
+                co_return;
             }
-            if (self->stopped_) {
-                co_return;   // робота удалили, пока шла запись
-            }
-            if (self->status_.has_factsheet_received_at() &&
-                TimeUtil::TimestampToMilliseconds(self->status_.factsheet_received_at()) >
-                    TimeUtil::TimestampToMilliseconds(received_at)) co_return;
             *self->status_.mutable_factsheet_received_at() = received_at;
+            self->status_.set_factsheet_revision(revision);
             self->status_.set_load_slots(load_slots);
             if (radius) self->status_.set_traffic_body_radius(*radius);
             else self->status_.clear_traffic_body_radius();
@@ -426,31 +467,82 @@ void RobotSession::count_invalid_message(const std::string& topic, const std::st
     spdlog::warn("[{}] invalid message on {}: {}", robot_id_, topic, error);
 }
 
-bool RobotSession::pause() {
-    return !send_instant_action(vda5050::action_type::kStartPause, {}).empty();
+std::string RobotSession::pause(const std::string& id) {
+    return send_instant_action(vda5050::action_type::kStartPause, {}, id);
 }
 
 bool RobotSession::stop_charging(const std::string& mission_id) {
     if (mission_id.empty() || stopped_ || !status_.power().charging() || status_.driving() ||
         std::chrono::steady_clock::now() - last_state_time_ >= timing_.state_timeout) return false;
     if (last_charging_stop_ == mission_id) return true;
-    if (send_instant_action("stopCharging").empty()) return false;
+    const auto id = send_instant_action("stopCharging");
+    if (id.empty()) return false;
+    auto* command = status_.mutable_charging_stop();
+    command->Clear();
+    command->set_action_id(id);
+    command->set_mission_id(mission_id);
+    command->set_observation_epoch(observation_epoch_);
+    *command->mutable_sent_at() = TimeUtil::GetCurrentTime();
+    publish_status();
     last_charging_stop_ = mission_id;
     return true;
 }
 
-bool RobotSession::resume() {
-    return !send_instant_action(vda5050::action_type::kStopPause, {}).empty();
+std::string RobotSession::resume(const std::string& id) {
+    return send_instant_action(vda5050::action_type::kStopPause, {}, id);
 }
 
-bool RobotSession::initialize_position(const fms::v1::Pose& pose, const std::string& last_node_id) {
-    return !send_instant_action(vda5050::action_type::kInitializePosition, {
+bool RobotSession::operator_observation_current(std::uint64_t epoch) const {
+    return !stopped_ && !awaiting_live_state_ && observed_header_ && observation_epoch_ == epoch &&
+           std::chrono::steady_clock::now() < observation_deadline_;
+}
+
+std::string RobotSession::initialize_position(const fms::v1::Pose& pose, const std::string& last_node_id,
+                                              const std::string& id) {
+    return send_instant_action(vda5050::action_type::kInitializePosition, {
         {"x", pose.x()},
         {"y", pose.y()},
         {"theta", pose.theta()},
         {"mapId", pose.map_id()},
         {"lastNodeId", last_node_id},
-    }).empty();
+    }, id);
+}
+
+namespace {
+
+using ActionReport = fms::database::v1::OperatorActionReport;
+
+ActionReport operator_report(const fms::v1::RobotStatus& status, const std::string& id,
+                             const std::string& operation, ActionReport::Outcome outcome) {
+    ActionReport report;
+    report.set_robot_id(status.robot_id());
+    report.set_registration_id(status.registration_id());
+    report.set_command_id(id);
+    report.set_operation(operation);
+    report.set_outcome(outcome);
+    *report.mutable_at() = TimeUtil::GetCurrentTime();
+    return report;
+}
+
+std::string operator_name(const std::string& type) {
+    if (type == vda5050::action_type::kStartPause) return "PAUSE";
+    if (type == vda5050::action_type::kStopPause) return "RESUME";
+    if (type == vda5050::action_type::kInitializePosition) return "POSITION";
+    return {};
+}
+
+} // namespace
+
+void RobotSession::abandon_operator_actions() {
+    std::erase_if(pending_actions_, [&](const auto& entry) {
+        const auto& [id, pending] = entry;
+        if (pending.operation.empty()) return false;
+        auto report = operator_report(status_, id, pending.operation, ActionReport::UNKNOWN);
+        report.set_reason_code("OBSERVATION_LOST");
+        report.set_reason("Session ended before completion");
+        database_.save_action(std::move(report));
+        return true;
+    });
 }
 
 std::string RobotSession::send_instant_action(const std::string& action_type,std::vector<vda5050::ActionParameter> parameters, std::string id) {
@@ -463,6 +555,7 @@ std::string RobotSession::send_instant_action(const std::string& action_type,std
 
     vda5050::Action action;
     action.action_type = action_type;
+    const auto operation = id.empty() ? std::string{} : operator_name(action_type);
     action.action_id = id.empty()
      ? robot_id_ + "-" + action_type + "-" + std::to_string(next_action_number())
      : std::move(id);
@@ -474,7 +567,9 @@ std::string RobotSession::send_instant_action(const std::string& action_type,std
     if (!send("instantActions", nlohmann::json(message).dump())) {
         return {};
     }
-    pending_actions_[action.action_id] = action_type;
+    pending_actions_[action.action_id] = {action_type, operation};
+    if (!operation.empty())
+        database_.save_action(operator_report(status_, action.action_id, operation, ActionReport::SENT));
     spdlog::info("[{}] {} sent ({})", robot_id_, action_type, action.action_id);
     return action.action_id;
 }
@@ -486,14 +581,33 @@ void RobotSession::check_instant_actions(const vda5050::State& state) {
             continue;
         }
 
-        if (action_state.action_status == vda5050::ActionStatus::Finished) {
-            spdlog::info("[{}] {} confirmed", robot_id_, it->second);
-            pending_actions_.erase(it);
-        } else if (action_state.action_status == vda5050::ActionStatus::Failed) {
-            spdlog::warn("[{}] {} failed: {}", robot_id_, it->second, action_error(state, action_state));
-            pending_actions_.erase(it);
+        auto& pending = it->second;
+        const bool finished = action_state.action_status == vda5050::ActionStatus::Finished;
+        const bool failed = action_state.action_status == vda5050::ActionStatus::Failed;
+        if (pending.type == "stopCharging" && pending.operation.empty()) {
+            if (!record_charging_stop(action_state, state.header.header_id, status_)) continue;
+            if (failed) status_.mutable_charging_stop()->set_error(action_error(state, action_state));
         }
-        // WAITING / INITIALIZING / RUNNING — ещё выполняется, ждём следующий state
+        if (!pending.operation.empty()) {
+            if (!observed_header_ || *observed_header_ != state.header.header_id ||
+                !operator_evidence::matches(state, action_state, pending.type)) continue;
+            if (pending.acknowledged && !finished && !failed) continue;
+            const auto outcome = finished ? ActionReport::SUCCEEDED : failed ? ActionReport::FAILED
+                                                                            : ActionReport::ACKNOWLEDGED;
+            auto report = operator_report(status_, action_state.action_id, pending.operation, outcome);
+            *report.mutable_at() = status_.last_state_at();
+            report.set_state_header_id(state.header.header_id);
+            report.set_observation_epoch(observation_epoch_);
+            if (failed) {
+                report.set_reason_code("ACTION_FAILED");
+                report.set_reason(action_error(state, action_state));
+            }
+            database_.save_action(std::move(report));
+            pending.acknowledged = true;
+        }
+        if (finished) spdlog::info("[{}] {} confirmed", robot_id_, pending.type);
+        if (failed) spdlog::warn("[{}] {} failed: {}", robot_id_, pending.type, action_error(state, action_state));
+        if (finished || failed) pending_actions_.erase(it);
     }
 }
 
@@ -805,6 +919,10 @@ RobotSession::save_and_send(vda5050::Order order, const ActiveMission& proposed,
         return (!guard || guard()) && !stopped_ && !cancel_preparing_ && mission_ && mission_->mission_id() == id &&
                !mission_->done() && !mission_->canceling() &&
                mission_->current_order_id() == order.order_id &&
+               (proposed.current_step().after_drop_load_id().empty() ||
+                (!awaiting_live_state_ && exchange_epoch_ == observation_epoch_ && observed_header_ &&
+                 proposed.exchange_confirmation() == observed_header_ &&
+                 std::chrono::steady_clock::now() < observation_deadline_)) &&
                (order.order_update_id != 0 || order.nodes.front().node_id == status_.last_node_id()) &&
                status_.connection() == fms::v1::CONNECTION_STATE_ONLINE;
     };
@@ -820,6 +938,15 @@ RobotSession::save_and_send(vda5050::Order order, const ActiveMission& proposed,
                     if (send("order", payload)) {
                         // send() принимает сообщение в исходящую очередь MQTT.
                         const auto queued = std::chrono::system_clock::now();
+                        auto* timing = status_.mutable_order_timing();
+                        timing->Clear();
+                        timing->set_queued_tick_us(dispatch_tick_us());
+                        *timing->mutable_queued_at() = TimeUtil::MicrosecondsToTimestamp(
+                            std::chrono::duration_cast<std::chrono::microseconds>(queued.time_since_epoch()).count());
+                        timing->set_mission_id(proposed.mission_id());
+                        timing->set_order_id(order.order_id);
+                        timing->set_update_id(order.order_update_id);
+                        timing->set_observation_epoch(observation_epoch_);
                         status_hub_.publish(status_, true);
                         unpublished_update_.reset();
                         co_return queued;

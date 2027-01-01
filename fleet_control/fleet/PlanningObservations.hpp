@@ -2,10 +2,15 @@
 
 #include "fms_types.pb.h"
 #include "planning/snapshots/BuildSnapshots.hpp"
+#include "planning/metrics/Timeline.hpp"
 
 #include <variant>
 
 namespace fleet_control::planning::snapshots {
+
+[[nodiscard]] bool motion_blocked_except_pause(const fms::v1::RobotStatus& status);
+
+[[nodiscard]] std::optional<metrics::Order> order_timing(const std::string& instance, const fms::v1::RobotStatus& status);
 
 // Статус может меняться без нового State. Одинаковый header сохраняет право
 // передать изменение связи или паспорта. Давность самого наблюдения не обновится.

@@ -22,6 +22,7 @@ std::optional<Time> MapPlanningContext::advance_time(Time now, Time state_timeou
         traffic_changed();
     }
     if (motion_at_ && *motion_at_ <= now) {
+        timeline_.timer(metrics::Trigger::Deadline);
         motion_at_.reset();
         traffic_changed();
     }
@@ -37,6 +38,7 @@ std::optional<Time> MapPlanningContext::advance_time(Time now, Time state_timeou
             continue;
         }
         robot.wait.interrupt(observations_.waits());
+        timeline_.timer(metrics::Trigger::Expired);
         robot.expired = true;
         inputs_changed();
     }
@@ -47,6 +49,13 @@ ReviewSchedule::ReviewSchedule(Time interval, Time state_timeout)
     : interval_(interval), state_timeout_(state_timeout) {
     if (interval <= Time::zero() || state_timeout <= Time::zero())
         throw std::invalid_argument("Planning intervals must be positive");
+}
+
+void ReviewSchedule::change_interval(Time interval) {
+    if (interval <= Time::zero()) throw std::invalid_argument("Invalid review interval");
+    interval_ = interval;
+    control_at_.reset();
+    request();
 }
 
 void ReviewSchedule::request() {

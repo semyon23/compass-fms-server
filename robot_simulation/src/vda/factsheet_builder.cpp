@@ -217,6 +217,7 @@ vda5050::Factsheet build_factsheet(const RobotConfig& config,
     charging.critical_low_charging_level = config.battery.critical_low_level;
     charging.minimum_desired_charging_level = config.battery.minimum_desired_level;
     charging.maximum_desired_charging_level = config.battery.maximum_desired_level;
+    charging.minimum_charging_time = config.battery.minimum_charging_time_sec;
     rc.battery_charging = charging;
 
     f.mobile_robot_configuration = rc;

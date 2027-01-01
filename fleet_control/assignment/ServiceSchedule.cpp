@@ -1,4 +1,6 @@
 #include "assignment/ServiceSchedule.hpp"
+#include "missions/MissionTrace.hpp"
+#include "missions/Visits.hpp"
 
 #include "missions/MissionLifecycle.hpp"
 
@@ -41,6 +43,9 @@ Mission document(const Proposal& proposal, const traffic::EnvironmentId& map, sn
     job.priority = 0;
     job.requested_robot_id = pair.robot_id;
     job.created_at_ms = job.updated_at_ms = now.time_since_epoch().count();
+    job.trace.source = "SYSTEM";
+    job.trace.map_version = map.map_version;
+    mission_trace::enqueue(job, job.created_at_ms);
     job.steps.push_back({pair.target_id});
     job.step_states.resize(1);
     ServiceKind kind;
@@ -61,6 +66,7 @@ Mission document(const Proposal& proposal, const traffic::EnvironmentId& map, sn
     default: throw std::logic_error("unexpected service mission type");
     }
     job.service = ServiceOrder{kind, pair.arrival_node_id, proposal.need.waiting_for, map.map_version};
+    visits::prepare(job);
     return job;
 }
 
@@ -72,6 +78,7 @@ void ServiceSchedule::configure(const compass_config::Automation& settings, std:
                       settings.parking_idle_timeout};
     if (next == policy_) return;
     policy_ = next;
+    evaluation_.reset();
     ++revision_;
 }
 
@@ -83,6 +90,7 @@ MapResult<bool> ServiceSchedule::restore(MapPlanningContext& map, snapshots::Sna
     for (const auto* job : catalog.services_on(env.map_id)) {
         const auto& id = job->requested_robot_id;
         const auto invalid = std::unexpected(PlanningFailure{MapFailure::RecoveryRequired, id});
+        if (!same_registration(*job)) return invalid;
         const auto* seen = map.observation(id);
         const auto existing = reservations_.find(id);
         if (existing != reservations_.end()) {
@@ -109,10 +117,19 @@ MapResult<bool> ServiceSchedule::restore(MapPlanningContext& map, snapshots::Sna
         const auto& state = seen->state;
         restored.emplace(id, Reservation{*job, std::move(*space), state.stamp.session, env,
             *state.robot.motion.geometry, state.facts.node_id, context.state_timeout, context.clock.elapsed,
-            seen->sequence, false, true, job->state == "RUNNING", state.facts.charging});
+            seen->sequence, StopOutcome::NotRequested, true, job->state == "RUNNING",
+            job->state == "RUNNING" && state.facts.node_id == job->service->approach && state.facts.charging});
     }
     if (restored.empty()) return false;
-    for (auto& [id, held] : restored) reservations_.insert_or_assign(id, std::move(held));
+    for (auto& [id, held] : restored) {
+        if (const auto previous = reservations_.find(id); previous != reservations_.end()) {
+            const auto outcome = previous->second.stop;
+            held.stop = outcome == StopOutcome::Requested ? StopOutcome::Unknown : outcome;
+            held.charging_observed |= previous->second.charging_observed;
+        }
+        reservations_.insert_or_assign(id, std::move(held));
+    }
+    evaluation_.reset();
     ++revision_;
     return true;
 }
@@ -164,12 +181,17 @@ MapResult<std::vector<Mission>> ServiceSchedule::reserve(const MapPlanningContex
         if (!seen || !seen->state.robot.motion.geometry || !input.needs.contains(id) || reservations_.contains(id) || batch.contains(id) ||
             !map.service_start_allowed(id, {}, now, frame.settings.state_timeout)) return stale;
         auto job = document(proposal, env, now.wall);
+        if (registration_) {
+            job.trace.registration = registration_(id);
+            if (job.trace.registration.empty()) return stale;
+        }
         if (!mission_lifecycle::valid_active(job)) return std::unexpected(PlanningFailure{MapFailure::WrongAssignment, id});
         batch.emplace(id, Reservation{job, proposal.space, seen->state.stamp.session, env,
                                       *seen->state.robot.motion.geometry, seen->state.facts.node_id,
                                       frame.settings.state_timeout, proposal.need.idle_since, seen->sequence});
         jobs.push_back(std::move(job));
     }
+    remember_evaluation(input, result);
     // До первой асинхронной записи закрепляем все выбранные места одновременно.
     if (!batch.empty()) {
         reservations_.merge(batch);
@@ -182,6 +204,7 @@ void ServiceSchedule::creation_failed(const Mission& job) {
     const auto it = reservations_.find(job.requested_robot_id);
     if (it == reservations_.end() || it->second.job.id != job.id || it->second.seen_in_catalog) return;
     reservations_.erase(it);
+    evaluation_.reset();
     ++revision_;
 }
 

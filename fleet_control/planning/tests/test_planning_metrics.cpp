@@ -47,6 +47,12 @@ TEST_CASE("Only changed State contributes to decision latency, including coalesc
     auto work = map.begin(settings).value();
     map.finish(work->assess({256}), after(35ms).elapsed).value();
     const auto states = map.observation_metrics().states;
+    const auto& cycle = map.timeline().cycles().back();
+    CHECK(cycle.id == work->id());
+    CHECK(cycle.trigger == metrics::Trigger::State);
+    REQUIRE(cycle.changes.size() == 1);
+    CHECK(cycle.changes.at("R6").header_id == 12);
+    CHECK(cycle.runtime.has_value());
     CHECK(states.received == 5);
     CHECK(states.updated == 2);
     CHECK(states.refreshed == 1);
@@ -60,7 +66,48 @@ TEST_CASE("Only changed State contributes to decision latency, including coalesc
     settings.clock = after(50ms);
     work = map.begin(settings).value();
     map.finish(work->assess({256}), settings.clock.elapsed).value();
+    CHECK(map.timeline().cycles().back().changes.empty());
+    CHECK(map.timeline().cycles().back().trigger == metrics::Trigger::Inputs);
     CHECK(map.observation_metrics().states.state_to_decision.count == 2);
+}
+
+TEST_CASE("Traffic samples remain attached to their own calculation when State arrives on a worker") {
+    PlanningRegistry registry;
+    auto& map = add(registry);
+    receive(map, fixture::reading(), 0ms);
+    const auto work = map.begin(fixture::context).value();
+    auto changed = fixture::reading(11);
+    changed.facts.position.x = 4.;
+    changed.facts.node_id = "B";
+    REQUIRE(receive(map, changed, 5ms) == snapshots::Change::Updated);
+    fails_with(map.finish(work->assess({256}), after(10ms).elapsed), MapFailure::OutdatedResult);
+    auto settings = fixture::context;
+    settings.clock = after(15ms);
+    const auto next = map.begin(settings).value();
+    map.finish(next->assess({256}), after(20ms).elapsed).value();
+    const auto& history = map.timeline().cycles();
+    REQUIRE(history.size() == 2);
+    CHECK(history.front().completion == metrics::Completion::Outdated);
+    CHECK(history.front().changes.at("R6").header_id == 10);
+    CHECK(history.back().changes.at("R6").header_id == 11);
+    CHECK(history.back().completion == metrics::Completion::Applied);
+}
+
+TEST_CASE("Cycle retention is bounded per environment even without a metrics reader") {
+    metrics::Timeline log;
+    traffic::SnapshotId id{original, 0};
+    for (std::size_t n = 0; n < metrics::Timeline::capacity + 2; ++n) {
+        ++id.sequence;
+        log.begin(id, fixture::arrival, metrics::Trigger::Inputs);
+        log.finish(id, metrics::Completion::Applied, 1ms);
+    }
+    CHECK(log.cycles().size() == metrics::Timeline::capacity);
+    CHECK(log.cycles().front().id.sequence == 3);
+    CHECK(log.evicted() == 2);
+    ++id.environment.map_version;
+    log.begin(id, fixture::arrival, metrics::Trigger::Inputs);
+    CHECK(log.cycles().empty());
+    CHECK(log.evicted() == 0);
 }
 
 TEST_CASE("Invalid observations and map replacement cannot create a successful State latency") {

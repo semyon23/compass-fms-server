@@ -166,6 +166,50 @@ bool valid_geometry(const fms::v1::RouteEdge& edge) {
 
 }  // namespace
 
+std::string_view action_load_id(const fms::v1::Action& action) {
+    std::string_view id;
+    for (const auto& parameter : action.parameters()) {
+        if (parameter.key() != "loadId") continue;
+        if (!id.empty() || parameter.value().string_value().empty()) return {};
+        id = parameter.value().string_value();
+    }
+    return id;
+}
+
+std::string validate_exchanges(const fms::v1::Mission& mission) {
+    for (int i = 0; i < mission.nodes_size(); ++i) {
+        const auto& pick = mission.nodes(i);
+        for (const auto& node : pick.move().nodes()) {
+            bool has_drop = false, has_pick = false;
+            for (const auto& action : node.actions()) {
+                has_drop |= action.action_type() == "drop";
+                has_pick |= action.action_type() == "pick";
+            }
+            if (has_drop && has_pick) return "exchange requires separate orders";
+        }
+        if (pick.after_drop_load_id().empty()) continue;
+        if (!i || pick.move().nodes_size() != 1 || pick.move().nodes(0).actions_size() != 1)
+            return "exchange pick must stay at the drop node";
+        const auto& drop = mission.nodes(i - 1);
+        if (drop.move().nodes().empty() || drop.on_failure() == fms::v1::FAILURE_ACTION_SKIP ||
+            drop.on_failure() == fms::v1::FAILURE_ACTION_RETRY ||
+            pick.on_failure() == fms::v1::FAILURE_ACTION_SKIP || pick.on_failure() == fms::v1::FAILURE_ACTION_RETRY)
+            return "exchange requires fail on error";
+        const auto& from = drop.move().nodes(drop.move().nodes_size() - 1);
+        const auto& to = pick.move().nodes(0);
+        if (from.node_id() != to.node_id() || from.map_id() != to.map_id() || from.actions_size() != 1)
+            return "exchange requires the same approach";
+        const auto& a = from.actions(0);
+        const auto& b = to.actions(0);
+        if (a.action_type() != "drop" || b.action_type() != "pick" ||
+            a.blocking_type() != fms::v1::BLOCKING_TYPE_HARD || b.blocking_type() != fms::v1::BLOCKING_TYPE_HARD ||
+            a.action_id().empty() || b.action_id().empty() || a.action_id() == b.action_id() ||
+            action_load_id(a) != pick.after_drop_load_id() || action_load_id(b).empty() ||
+            action_load_id(a) == action_load_id(b)) return "invalid exchange actions";
+    }
+    return {};
+}
+
 std::string validate_move_step(const fms::v1::MoveStep& step) {
     if (step.nodes().empty()) {
         return "move: nodes are empty";

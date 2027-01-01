@@ -1,4 +1,6 @@
 #include "missions/MissionRecords.hpp"
+#include "missions/MissionTrace.hpp"
+#include "missions/Visits.hpp"
 
 #include <google/protobuf/util/time_util.h>
 #include <stdexcept>
@@ -16,7 +18,14 @@ dbv1::MissionRecord record_of(const Mission& mission) {
     record.set_robot_id(mission.robot_id);
     record.set_state(mission.state);
     record.set_priority(mission.priority);
-    record.set_body_json(mission_json(mission).dump());
+    auto document = mission_json(mission);
+    if (visits::has_exchange(mission)) {
+        const auto internal = execution_json(mission);
+        for (const auto* key : {"steps", "stepStates", "currentStep"})
+            document["_execution"][key] = internal.at(key);
+    }
+    if (mission.trace.candidates) document["_assignmentCandidates"] = *mission.trace.candidates;
+    record.set_body_json(document.dump());
     *record.mutable_created_at() = TimeUtil::MillisecondsToTimestamp(mission.created_at_ms);
     *record.mutable_updated_at() = TimeUtil::MillisecondsToTimestamp(mission.updated_at_ms);
     if (mission.finished_at_ms) {
@@ -25,31 +34,34 @@ dbv1::MissionRecord record_of(const Mission& mission) {
     return record;
 }
 
-void append(dbv1::SaveMissionRequest& request, const std::vector<MissionEvent>& events, std::int64_t at) {
+void append(dbv1::SaveMissionRequest& request, const std::vector<MissionEvent>& events, std::int64_t at,
+            const std::string& instance) {
     for (const auto& event : events) {
         auto& row = *request.add_events();
         *row.mutable_at() = TimeUtil::MillisecondsToTimestamp(at);
         row.set_robot_id(event.robot_id);
         row.set_type(event.type);
-        row.set_details_json(event.details.dump());
+        auto details = event.details;
+        if (!instance.empty()) details["instanceId"] = instance;
+        row.set_details_json(details.dump());
     }
 }
 
 } // namespace
 
-dbv1::SaveMissionRequest create(const Mission& mission) {
+dbv1::SaveMissionRequest create(const Mission& mission, const std::string& instance) {
     dbv1::SaveMissionRequest request;
     request.set_create_once(true);
     *request.mutable_mission() = record_of(mission);
-    append(request, mission_events(nullptr, mission, ""), mission.created_at_ms);
+    append(request, mission_trace::history(nullptr, mission, ""), mission.created_at_ms, instance);
     return request;
 }
 
-dbv1::SaveMissionRequest save(const MissionCatalog::Write& write) {
+dbv1::SaveMissionRequest save(const MissionCatalog::Write& write, const std::string& instance) {
     dbv1::SaveMissionRequest request;
     *request.mutable_mission() = record_of(write.mission);
     request.mutable_mission()->set_dispatch_final_version(write.dispatch_final_version);
-    for (const auto& change : write.history) append(request, change.events, change.at);
+    for (const auto& change : write.history) append(request, change.events, change.at, instance);
     return request;
 }
 

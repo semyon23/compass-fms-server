@@ -31,24 +31,61 @@ DatabaseWriter::DatabaseWriter(agrpc::GrpcContext& grpc_context, asio::io_contex
       io_context_(io_context),
       //stub_(dbv1::DispatchStorage::NewStub(grpc::CreateChannel(address, grpc::InsecureChannelCredentials()))),
       stub_(dbv1::DispatchStorage::NewStub(storage_channel(address))),
+      action_ready_(io_context, 1),
+      action_retry_(io_context),
       wakeup_(io_context, 1),
       retry_timer_(io_context) {}
 
 void DatabaseWriter::start() {
-    asio::co_spawn(io_context_, run(), [](std::exception_ptr error) {
+    const auto done = [](std::exception_ptr error) {
         if (!error) return;
         try {
             std::rethrow_exception(error);
         } catch (const std::exception& e) {
             spdlog::error("[database] writer failed: {}", e.what());
         }
-    });
+    };
+    asio::co_spawn(io_context_, run(), done);
+    asio::co_spawn(io_context_, write_actions(), done);
 }
 
 void DatabaseWriter::stop() {
+    action_ready_.close();
+    action_retry_.cancel();
     stopped_ = true;
     wakeup_.close();
     retry_timer_.cancel();
+}
+
+// Unlike RobotStatus, transitions cannot be coalesced. Retry only the database write.
+void DatabaseWriter::save_action(dbv1::OperatorActionReport action) {
+    actions_.push_back(std::move(action));
+    action_ready_.try_send(boost::system::error_code{});
+}
+
+asio::awaitable<void> DatabaseWriter::write_actions() {
+    using RPC = agrpc::ClientRPC<&dbv1::DispatchStorage::Stub::PrepareAsyncReportOperatorAction>;
+    while (!stopped_) {
+        if (actions_.empty()) {
+            auto [error] = co_await action_ready_.async_receive(asio::as_tuple(asio::use_awaitable));
+            if (error) break;
+            continue;
+        }
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + kTimeout);
+        dbv1::OperatorCommandReply response;
+        auto status = co_await RPC::request(grpc_context_, *stub_, context, actions_.front(),
+                                            response, asio::use_awaitable);
+        if (stopped_) break;
+        if (is_unavailable(status)) {
+            action_retry_.expires_after(kRetryDelay);
+            co_await action_retry_.async_wait(asio::as_tuple(asio::use_awaitable));
+            continue;
+        }
+        if (!status.ok() || response.command_json().empty())
+            spdlog::warn("[database] rejected action report {}", actions_.front().command_id());
+        actions_.pop_front();
+    }
 }
 
 void DatabaseWriter::save_status(const fms::v1::RobotStatus& status) {
@@ -96,12 +133,14 @@ asio::awaitable<grpc::Status> DatabaseWriter::send_status(const fms::v1::RobotSt
 }
 
 asio::awaitable<bool> DatabaseWriter::save_factsheet(const std::string& robot_id, const std::string& json,
-                                                     const google::protobuf::Timestamp& received_at) {
+                                                     const google::protobuf::Timestamp& received_at, const std::string& registration, std::int64_t revision) {
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + kTimeout);
     dbv1::SaveFactsheetRequest request;
     request.set_robot_id(robot_id);
+    request.set_registration_id(registration);
     request.set_factsheet_json(json);
+    request.set_revision(revision);
     *request.mutable_received_at() = received_at;
     dbv1::SaveFactsheetResponse response;
     grpc::Status result = co_await SaveFactsheetRPC::request(grpc_context_, *stub_, context, request, response,

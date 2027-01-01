@@ -108,6 +108,28 @@ TEST_CASE("Progress on an accepted order needs matching State and Dispatch befor
     CHECK(status.routes.front().nodes == std::vector<std::string>{"B"});
     CHECK(status.routes.front().edges.empty());
     CHECK(status.routes.front().planned_edges == std::vector<std::string>{"bc"});
+
+    const std::array selected{dispatch::Selection{"R6", "extend-2"}};
+    const auto extension = map.install_commands(*offers, selected, 2030ms).value().front();
+    const auto frame = map.traffic_frame();
+    const auto& journey = frame.journeys.at("R6");
+    REQUIRE(journey.confirmed);
+    CHECK(journey.confirmed->issued.base_end == 1);
+    REQUIRE(journey.pending == extension);
+    CHECK(journey.pending->command->next.base_end == 2);
+    REQUIRE(journey.history.issue);
+    CHECK(journey.history.issue->command_id == ticket->command_id);
+    CHECK(journey.history.issue->after_m == 4.);
+    map.take_command(extension, 2030ms).value();
+    map.report_command(extension, Delivery::Unknown, 2030ms).value();
+    const auto uncertain = map.traffic_frame();
+    const auto& waiting = uncertain.journeys.at("R6");
+    REQUIRE(waiting.unknown);
+    CHECK(waiting.confirmed->issued.base_end == 1);
+    CHECK(waiting.history.issue->outcome == traffic::CommandOutcome::Unknown);
+    CHECK_FALSE(waiting.history.issue->acknowledged_at);
+    CHECK_FALSE(waiting.history.issue->after_m);
+    CHECK_FALSE(journey.unknown);
 }
 
 TEST_CASE("An intermediate visit advances the view once and cannot expand the accepted base") {
@@ -167,6 +189,11 @@ TEST_CASE("One robot accepts and the other loses its response before refusing th
     const RobotReply refused{RobotReply::Result::Rejected, 0, "C"};
     receive(map, map.observation("R7")->state, 2020ms);
     CHECK(map.report_command(r7, refused, 2020ms).value() == Handling::Rejected);
+    const auto& rows = map.timeline().cycles().back().robots;
+    REQUIRE(rows.at("R7").command);
+    CHECK(rows.at("R7").command->outcome == Handling::Rejected);
+    CHECK(rows.at("R6").command->outcome == Handling::Accepted);
+    CHECK(rows.at("R6").command->after_m == 4.);
     const auto& stopped = map.state().reservations.robots.at("R7");
     CHECK_FALSE(stopped.route);
     CHECK(stopped.committed.empty());
@@ -183,6 +210,47 @@ TEST_CASE("One robot accepts and the other loses its response before refusing th
     CHECK_FALSE(map.command_offers());
 }
 
+TEST_CASE("Order timings require the exact handoff, registration, observation epoch and version") {
+    PlanningRegistry registry{horizon};
+    auto& map = add(registry);
+    auto input = fixture::reading();
+    input.stamp.registration = "reg6";
+    input.stamp.dispatch_tick_us = 1000;
+    publish(map, input);
+    map.set_access("R6", fixture::available()).value();
+    map.set_queue({{request("M", "C")}, {}});
+    const auto ticket = reserve_one(map);
+    const auto& row = map.timeline().cycles().back().robots.at("R6");
+    REQUIRE(row.command);
+    CHECK(row.command->id == ticket->command_id);
+    metrics::Order sent{"M", ticket->command->next.id.order_id, ticket->command->order_update,
+                        input.stamp.session, "reg6", fixture::arrival.wall, 2000};
+    map.order_timing("R6", sent);
+    CHECK_FALSE(row.command->delivery);
+    map.take_command(ticket, 2s).value();
+    auto invalid = sent;
+    SECTION("different registration") { invalid.registration = "replacement"; }
+    SECTION("different update") { ++invalid.update; }
+    SECTION("different observation epoch") { ++invalid.session.observation_epoch; }
+    SECTION("different dispatch") { invalid.session.dispatch_instance = "restarted"; }
+    SECTION("old command") { invalid.queued_us = 999; }
+    SECTION("different mission") { invalid.mission = "other"; }
+    const auto revision = map.input_revision();
+    map.order_timing("R6", invalid);
+    CHECK_FALSE(row.command->delivery);
+    map.order_timing("R6", sent);
+    REQUIRE(row.command->delivery);
+    CHECK_FALSE(row.command->delivery->ack_us);
+    auto ack = sent;
+    ack.ack_us = 3000;
+    ack.ack_at = fixture::arrival.wall + 1ms;
+    map.order_timing("R6", ack);
+    map.order_timing("R6", sent);
+    CHECK(row.command->delivery->ack_us == 3000);
+    CHECK(map.input_revision() == revision);
+    CHECK(map.state().reservations.robots.at("R6").route->pending);
+}
+
 TEST_CASE("A fresh State alone or a successful RPC alone cannot confirm a command") {
     PlanningRegistry registry{horizon};
     auto& map = queued(registry);
@@ -191,6 +259,9 @@ TEST_CASE("A fresh State alone or a successful RPC alone cannot confirm a comman
     const auto revision = map.input_revision();
     CHECK(map.report_command(ticket, Delivery::Acknowledged, 2s).value() == Handling::AwaitingRobot);
     CHECK(map.report_command(ticket, Delivery::Acknowledged, 2s).value() == Handling::Duplicate);
+    const auto waiting = map.traffic_frame();
+    CHECK_FALSE(waiting.journeys.at("R6").confirmed);
+    CHECK_FALSE(waiting.journeys.at("R6").history.issue->acknowledged_at);
     CHECK(map.input_revision() == revision);
     receive(map, started(map, ticket), 2010ms);
     CHECK(map.state().reservations.robots.at("R6").route->pending);
@@ -198,6 +269,13 @@ TEST_CASE("A fresh State alone or a successful RPC alone cannot confirm a comman
     const auto after = map.state();
     const auto settled = map.input_revision();
     CHECK(map.report_command(ticket, accepted, 2020ms).value() == Handling::Duplicate);
+    const auto snapshot = map.traffic_frame();
+    const auto& trace = snapshot.journeys.at("R6");
+    REQUIRE(trace.confirmed);
+    CHECK_FALSE(trace.pending);
+    REQUIRE(trace.history.issue);
+    CHECK(trace.history.issue->acknowledged_at == 2010ms);
+    CHECK(trace.history.issue->outcome == traffic::CommandOutcome::Accepted);
     fails_with(map.report_command(ticket, rejected, 2020ms), MapFailure::InvalidCommand);
     fails_with(map.report_command(ticket, Delivery::Unknown, 2020ms), MapFailure::InvalidCommand);
     CHECK(map.input_revision() == settled);

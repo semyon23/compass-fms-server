@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "maps/DraftMap.hpp"
 #include "maps/MapAccess.hpp"
@@ -19,13 +20,15 @@
 #include "maps/MissionStops.hpp"
 #include "services/Services.hpp"
 
-namespace fleet_control::planning { class PlanningMaps; }
+namespace fleet_control::planning { class PlanningMaps; struct MapApplication; }
 
 class MapStore {
 public:
     MapStore(asio::io_context& io_context, Services& services,
              fleet_control::planning::PlanningMaps& planning);
 
+    [[nodiscard]] fleet_control::planning::MapApplication application(const std::string& map) const;
+    [[nodiscard]] bool active(const std::string& map) const;
     void start();
     void stop();
 
@@ -44,6 +47,11 @@ public:
 
     void put(const fms::database::v1::MapRecord& record, DraftMap graph, nlohmann::json document);
     std::function<bool(const std::string&)> can_edit;
+    std::function<std::vector<std::string>(const std::string&)> removal_blockers;
+    [[nodiscard]] std::string instance(const std::string& id) const {
+        const auto it = maps_.find(id);
+        return it == maps_.end() ? std::string{} : it->second.instance;
+    }
     [[nodiscard]] bool editing(const std::string& id) const { return access_.editing(id); }
 
 private:
@@ -60,7 +68,7 @@ private:
     bool stopped_{false};
     asio::steady_timer retry_timer_;
     struct Map {
-        google::protobuf::Timestamp created_at;
+        std::string instance;
         DraftMap graph;
     };
     std::unordered_map<std::string, Map> maps_;

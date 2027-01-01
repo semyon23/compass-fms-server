@@ -41,7 +41,17 @@ struct DraftMap {
     std::vector<uint32_t> arrival_nodes(uint32_t node) const;
 };
 
+struct MapProblem {
+    std::string object_type;
+    std::string object_id;
+    std::string field;
+    std::string code;
+    std::string related{};
+    bool draft{};
+};
+
 struct MapCheck {
+    std::vector<MapProblem> issues{};
     std::vector<std::string> errors;     // карту не сохранить: по ней не построить маршрут
     std::vector<std::string> warnings;   // сохранить можно
 };

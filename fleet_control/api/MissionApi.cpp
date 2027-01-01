@@ -1,10 +1,14 @@
 #include "MissionApi.hpp"
+#include "missions/MissionTrace.hpp"
+#include "missions/Visits.hpp"
+#include "fleet/RobotMapPolicy.hpp"
 #include "assignment/Requirements.hpp"
 #include "missions/MissionLifecycle.hpp"
 #include "missions/MissionLoads.hpp"
 #include "missions/MissionStore.hpp"
 
 #include <format>
+#include <google/protobuf/util/time_util.h>
 #include <nlohmann/json.hpp>
 #include <random>
 #include <utility>
@@ -36,8 +40,10 @@ void check_action(const json& action, const std::string& path, FieldErrors& erro
         return;
     }
     const auto check = mission_lifecycle::check_action(action);
-    if (check.valid() && !fleet_control::planning::requirements::valid_requirements(action))
-        errors[path] = "invalid action parameters or load requirements";
+    if (check.valid()) {
+        const auto field = fleet_control::planning::requirements::invalid_field(action);
+        if (!field.empty()) errors[path + "." + field] = "invalid action parameter or load requirement";
+    }
     if (!check.type) errors[path + ".actionType"] = "required: a non-empty string";
     if (!check.blocking) errors[path + ".blockingType"] = "NONE, SOFT, SINGLE or HARD";
     if (!check.parameters) errors[path + ".actionParameters"] = "must be an array of {key: string, value}";
@@ -83,6 +89,9 @@ std::vector<MissionStep> read_steps(const json& body, FieldErrors& errors) {
                 step.after_drop_mission_id = after->get<std::string>();
             }
         }
+        if (errors.empty()) {
+            if (const auto issue = visits::exchange_error(step); !issue.empty()) errors[path + ".actions"] = issue;
+        }
         steps.push_back(std::move(step));
     }
     return steps;
@@ -108,6 +117,15 @@ Mission read_mission(const json& body, FieldErrors& errors) {
     if (!errors.contains("id") && !mission.id.empty() && !valid_id(mission.id)) {
         errors["id"] = "1-64 characters: letters, digits, - or _";
     }
+    const auto source = string_field(body, "source", errors);
+    if (!source.empty() && source != "UI" && source != "MES" && source != "UNKNOWN")
+        errors["source"] = "expected UI, MES or UNKNOWN";
+    if (!source.empty()) mission.trace.source = source;
+    mission.trace.external_order = string_field(body, "externalOrderId", errors);
+    mission.trace.due_at = string_field(body, "dueAt", errors);
+    google::protobuf::Timestamp due;
+    if (!mission.trace.due_at.empty() && !google::protobuf::util::TimeUtil::FromString(mission.trace.due_at, &due))
+        errors["dueAt"] = "expected RFC 3339 timestamp";
     mission.name = string_field(body, "name", errors);
     require(mission.name, "name", errors);
     mission.map_id = string_field(body, "mapId", errors);
@@ -186,6 +204,11 @@ asio::awaitable<HttpResponse> MissionApi::create_mission(const HttpRequest& req)
 }
 
 asio::awaitable<HttpResponse> MissionApi::submit(const HttpRequest& req, Mission mission) {
+    MissionStore::Expected expected{query_param(req, "expectedRegistrationId").value_or(""),
+                                    query_param(req, "expectedMapInstanceId").value_or(""),
+                                    query_param(req, "expectedMapVersion").value_or("")};
+    if (mission.requested_robot_id.empty() && !expected.registration.empty())
+        co_return invalid_input(req, {{"requestedRobotId", "required with expectedRegistrationId"}});
     if (!mission.requested_robot_id.empty()) {
         dbv1::GetRobotRequest get;
         get.set_robot_id(mission.requested_robot_id);
@@ -199,18 +222,27 @@ asio::awaitable<HttpResponse> MissionApi::submit(const HttpRequest& req, Mission
         if (status.error_code() == grpc::StatusCode::NOT_FOUND)
             co_return invalid_input(req, {{"requestedRobotId", "robot " + mission.requested_robot_id + " not found"}});
         if (!status.ok()) co_return grpc_error(req, status);
+        const auto& registration = robot.robot().spec().registration_id();
+        if (!expected.registration.empty() && registration != expected.registration)
+            co_return error_response(req, http::status::conflict, "REGISTRATION_CHANGED", "Reload the robot");
+        expected.registration = registration;
+        if (const auto issue = robot_map::conflict(robot.robot().spec(), mission.map_id); !issue.empty())
+            co_return error_response(req, http::status::conflict, issue, "Robot needs this working map");
     }
 
     std::vector<std::string> stops;
     for (const auto& step : mission.steps) stops.push_back(step.node_id);
     if (const auto issue = check_stops_(mission.map_id, stops)) co_return invalid_stop(req, mission, *issue);
+    visits::prepare(mission);
     if (auto step = mission_loads::link_sources(mission, missions_.active()))
-        co_return invalid_input(req, {{std::format("steps[{}].afterDropMissionId", *step),
+        co_return invalid_input(req, {{std::format("steps[{}].afterDropMissionId", visits::index(mission, *step)),
                                       "multiple matching drop missions, specify source"}});
 
     mission.step_states.resize(mission.steps.size());
     mission.created_at_ms = mission.updated_at_ms = now_ms();
-    const auto status = co_await missions_.create(mission);
+    mission_trace::enqueue(mission, mission.created_at_ms);
+    missions_.identify_map(mission);
+    const auto status = co_await missions_.create(mission, {}, std::move(expected));
     if (status.ok()) co_return json_response(req, http::status::created, mission_json(mission).dump());
     if (status.error_code() == grpc::StatusCode::ALREADY_EXISTS ||
         status.error_code() == grpc::StatusCode::FAILED_PRECONDITION) {

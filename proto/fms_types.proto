@@ -157,6 +157,7 @@ message MissionNode {
   string id = 1;          // уникален внутри миссии; на него ссылаются статусы шагов
   string parent_id = 2;   // v1: всегда пусто
   string name = 3;        // для людей и логов
+  string after_drop_load_id = 7; // Same-visit pick requires a confirmed preceding drop and fresh inventory.
 
   oneof kind {
     MoveStep move = 10;
@@ -280,6 +281,8 @@ message StateEvidence {
   string next_edge_id = 8;       // Первое оставшееся released-ребро, не доказательство въезда.
   uint32 next_edge_sequence = 9;
   google.protobuf.Timestamp factsheet_received_at = 10;
+  int64 factsheet_revision = 12;
+  optional int64 received_tick_us = 13; // Monotonic time within one Dispatch process.
   bool route_pending = 11;      // Остались узлы или рёбра, включая невыданный horizon.
 }
 
@@ -290,6 +293,19 @@ message ObservedOrder {
   uint32 node_sequence = 3;
   bool idle = 4;
   StateEvidence sample = 5;
+}
+
+// Ephemeral delivery evidence. The outbound MQTT queue is the send boundary.
+message OrderTiming {
+  string mission_id = 1;
+  string order_id = 2;
+  uint32 update_id = 3;
+  uint64 observation_epoch = 4;
+  google.protobuf.Timestamp queued_at = 5;
+  int64 queued_tick_us = 6;
+  google.protobuf.Timestamp acknowledged_at = 7;
+  optional int64 acknowledged_tick_us = 8;
+  uint32 header_id = 9;
 }
 
 message RobotStatus {
@@ -326,6 +342,13 @@ message RobotStatus {
   // Только true вместе с пустым loads подтверждает отсутствие груза.
   // Статусы от старого Dispatch не содержат этого подтверждения.
   bool loads_observed = 21;
+  string registration_id = 22;
+  int64 factsheet_revision = 23; // Opaque version within this registration. Zero for legacy documents.
+  google.protobuf.Timestamp factsheet_attempt_at = 24;
+  string factsheet_error = 25;
+  string factsheet_error_field = 26;
+  ChargingStop charging_stop = 27;
+  OrderTiming order_timing = 28;
 }
 
 // =================================================================== статус миссии
@@ -359,6 +382,17 @@ enum ActionStatus {
   ACTION_STATUS_RETRIABLE = 5;
   ACTION_STATUS_FINISHED = 6;
   ACTION_STATUS_FAILED = 7;
+}
+
+// Last stopCharging command for this registration. The power State is independent.
+message ChargingStop {
+  string mission_id = 1;
+  string action_id = 2;
+  google.protobuf.Timestamp sent_at = 3;
+  ActionStatus result = 4;
+  google.protobuf.Timestamp observed_at = 5;
+  string error = 6;
+  uint64 observation_epoch = 7;
 }
 
 message ActionProgress {

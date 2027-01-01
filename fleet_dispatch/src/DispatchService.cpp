@@ -1,6 +1,7 @@
 
 #include "../include/DispatchService.hpp"
 #include "../include/ChargingStop.hpp"
+#include "../include/OperatorEvidence.hpp"
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include "spdlog/spdlog.h"
@@ -273,12 +274,13 @@ void DispatchService::start() {
 asio::awaitable<grpc::Status> DispatchService::add_robot(const dv1::AddRobotRequest& request,
                                                          dv1::AddRobotResponse& response) {
     if (auto g = startup_gate(!fleet_registry_.find(request.robot_id())); !g.ok()) co_return g;
-    if (request.robot_id().empty() || request.manufacturer().empty() || request.serial_number().empty()) {
+    if (request.robot_id().empty() || request.manufacturer().empty() || request.serial_number().empty() ||
+        request.registration_id().empty()) {
         co_return grpc::Status{grpc::StatusCode::INVALID_ARGUMENT,
-                               "robot_id, manufacturer and serial_number are required"};
+                               "robot_id, manufacturer, serial_number and registration_id are required"};
     }
 
-    AddResult result = fleet_registry_.add(request.robot_id(), request.manufacturer(), request.serial_number());
+    AddResult result = fleet_registry_.add(request.robot_id(), request.manufacturer(), request.serial_number(), request.registration_id());
     if (result == AddResult::Conflict) {
         co_return grpc::Status{grpc::StatusCode::ALREADY_EXISTS,
                                "robot " + request.robot_id() + " or " + request.manufacturer() + "/" +
@@ -292,6 +294,9 @@ asio::awaitable<grpc::Status> DispatchService::add_robot(const dv1::AddRobotRequ
 asio::awaitable<grpc::Status> DispatchService::remove_robot(const dv1::RemoveRobotRequest& request,
                                                             dv1::RemoveRobotResponse&) {
     if (auto g = startup_gate(true); !g.ok()) co_return g;
+    if (const auto* robot = fleet_registry_.find(request.robot_id());
+        robot && robot->status().registration_id() != request.registration_id())
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "registration changed"};
     if (!fleet_registry_.remove(request.robot_id())) {
         co_return grpc::Status{grpc::StatusCode::NOT_FOUND, "robot " + request.robot_id() + " not found"};
     }
@@ -411,6 +416,9 @@ grpc::Status DispatchService::validate_add(const fms::v1::Mission& mission, Robo
     if (mission.nodes().empty()) {
         return grpc::Status{grpc::StatusCode::INVALID_ARGUMENT, "mission has no steps"};
     }
+
+    if (auto error = validate_exchanges(mission); !error.empty())
+        return grpc::Status{grpc::StatusCode::INVALID_ARGUMENT, error};
 
     // 7: все шаги по порядку; robot_at — где робот окажется перед очередным шагом
     std::string robot_at = session->status().last_node_id();
@@ -593,14 +601,32 @@ asio::awaitable<grpc::Status> DispatchService::extend_mission(const dv1::ExtendM
     co_return grpc::Status::OK;
 }
 
-asio::awaitable<grpc::Status> DispatchService::pause_robot(const dv1::PauseRobotRequest& request, dv1::PauseRobotResponse&) {
+namespace {
+
+template<class Request>
+bool operator_session_matches(const Request& request, const RobotSession& session, const std::string& instance,
+                              bool require_sample = true) {
+    if (!request.has_operator_context()) return true; // Older direct gRPC clients.
+    const auto& context = request.operator_context();
+    return operator_evidence::current(context, session.status(), instance, require_sample) &&
+           session.operator_observation_current(context.observation_epoch());
+}
+
+} // namespace
+
+asio::awaitable<grpc::Status> DispatchService::pause_robot(const dv1::PauseRobotRequest& request, dv1::PauseRobotResponse& response) {
     if (auto g = startup_gate(false); !g.ok()) co_return g;
     grpc::Status status;
     RobotSession* session = find_online_robot(request.robot_id(), status);
     if (!session) {
         co_return status;
     }
-    if (!session->pause()) {
+    if (session->status().registration_id() != request.registration_id())
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "registration changed"};
+    if (!operator_session_matches(request, *session, fleet_registry_.instance_id(), false))
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "observation changed"};
+    response.set_command_id(session->pause(request.operator_context().command_id()));
+    if (response.command_id().empty()) {
         co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "mqtt queue is full, try again"};
     }
     co_return grpc::Status::OK;
@@ -612,27 +638,33 @@ asio::awaitable<grpc::Status> DispatchService::stop_charging(const dv1::StopChar
     grpc::Status error;
     auto* session = find_online_robot(request.robot_id(), error);
     if (!session) co_return error;
-    if (!charging::matches(request, session->status(), fleet_registry_.instance_id(), session->observation_epoch()))
+    if (session->status().registration_id() != request.registration_id() ||
+        !charging::matches(request, session->status(), fleet_registry_.instance_id(), session->observation_epoch()))
         co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "charging observation changed"};
     if (!session->stop_charging(request.mission_id()))
         co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "cannot request charging stop"};
     co_return grpc::Status::OK;
 }
 
-asio::awaitable<grpc::Status> DispatchService::resume_robot(const dv1::ResumeRobotRequest& request, dv1::ResumeRobotResponse&) {
+asio::awaitable<grpc::Status> DispatchService::resume_robot(const dv1::ResumeRobotRequest& request, dv1::ResumeRobotResponse& response) {
     if (auto g = startup_gate(true, request.robot_id()); !g.ok()) co_return g;
     grpc::Status status;
     RobotSession* session = find_online_robot(request.robot_id(), status);
     if (!session) {
         co_return status;
     }
-    if (!session->resume()) {
+    if (session->status().registration_id() != request.registration_id())
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "registration changed"};
+    if (!operator_session_matches(request, *session, fleet_registry_.instance_id()))
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "observation changed"};
+    response.set_command_id(session->resume(request.operator_context().command_id()));
+    if (response.command_id().empty()) {
         co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "mqtt queue is full, try again"};
     }
     co_return grpc::Status::OK;
 }
 
-asio::awaitable<grpc::Status> DispatchService::initialize_position(const dv1::InitializePositionRequest& request, dv1::InitializePositionResponse&) {
+asio::awaitable<grpc::Status> DispatchService::initialize_position(const dv1::InitializePositionRequest& request, dv1::InitializePositionResponse& response) {
     if (auto g = startup_gate(true, request.robot_id()); !g.ok()) co_return g;
     if (request.pose().map_id().empty() || request.last_node_id().empty()) {
         co_return grpc::Status{grpc::StatusCode::INVALID_ARGUMENT, "pose.map_id and last_node_id are required"};
@@ -643,7 +675,16 @@ asio::awaitable<grpc::Status> DispatchService::initialize_position(const dv1::In
     if (!session) {
         co_return status;
     }
-    if (!session->initialize_position(request.pose(), request.last_node_id())) {
+    if (session->status().registration_id() != request.registration_id())
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "registration changed"};
+    if (session->status().driving() || !session->status().mission_id().empty() ||
+        (request.has_operator_context() && !session->status().observed_order().idle()))
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "robot busy"};
+    if (!operator_session_matches(request, *session, fleet_registry_.instance_id()))
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "observation changed"};
+    response.set_command_id(session->initialize_position(request.pose(), request.last_node_id(),
+                                                         request.operator_context().command_id()));
+    if (response.command_id().empty()) {
         co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "mqtt queue is full, try again"};
     }
     co_return grpc::Status::OK;

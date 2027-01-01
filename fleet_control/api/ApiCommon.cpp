@@ -6,6 +6,16 @@
 using nlohmann::json;
 
 HttpResponse grpc_error(const HttpRequest& req, const grpc::Status& status) {
+    const auto detail = json::parse(status.error_details(), nullptr, false);
+    if (detail.is_object() && detail.contains("code") && detail["code"].is_string() &&
+        detail.contains("ids") && detail["ids"].is_array()) {
+        const auto code = detail["code"].get<std::string>();
+        const auto result = status.error_code() == grpc::StatusCode::NOT_FOUND ? http::status::not_found :
+                            status.error_code() == grpc::StatusCode::INVALID_ARGUMENT ? http::status::bad_request :
+                            http::status::conflict;
+        const json body{{"code", code}, {"message", status.error_message()}, {"details", {{"ids", detail["ids"]}}}};
+        return json_response(req, result, body.dump());
+    }
     switch (status.error_code()) {
     case grpc::StatusCode::NOT_FOUND:
         return error_response(req, http::status::not_found, "NOT_FOUND", status.error_message());

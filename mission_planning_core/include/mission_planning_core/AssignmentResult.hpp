@@ -46,6 +46,8 @@ struct CandidateExclusion {
     ExclusionReason reason;
     std::string detail;
     std::optional<std::size_t> step_index;
+    std::optional<std::size_t> operation_index{};
+    std::optional<std::string> position{};
 
     bool operator==(const CandidateExclusion&) const = default;
 };
@@ -155,6 +157,10 @@ struct AssignmentResult {
     std::optional<TimeLimitFallback> on_time_limit{}; // Только при NeedsEstimates, для того же снимка.
 
     AssignmentCheckpoint checkpoint{}; // Только для возобновления. Не даёт права назначать робота.
+
+    // Evidence from this search. Consumers can inspect exclusions without repeating preparation.
+    std::vector<CandidateExclusion> exclusions{};
+    std::vector<QueueEntry> queue{};
 
     [[nodiscard]] AssignmentResult finish_at_time_limit() &&;
 };

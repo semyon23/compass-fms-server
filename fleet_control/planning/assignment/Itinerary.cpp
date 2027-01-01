@@ -109,12 +109,14 @@ forecast_steps(const traffic::PlanningEnvironment& environment, const Binding& b
         candidate.start_node_id = layers[i - 1].begin()->first;
         auto job = binding.mission;
         job.requirements.steps = {steps[i]};
+        job.requirements.steps.front().continues_visit = false;
         const mission::AssignmentSnapshot sample{{environment.id.map_id, environment.id.map_version,
             binding.source.sequence}, job.queued_at, {std::move(candidate)}, {std::move(job)}, {}};
         const auto eligible = mission::MissionPlanner{}.prepare_candidates(sample);
         if (!eligible) return {};
         for (const auto& goal : eligible->candidates) {
             for (const auto& [origin, prior] : layers[i - 1]) {
+                if (steps[i].continues_visit && goal.arrival_node_id != origin) continue;
                 auto leg = forecast(environment, binding, first_path.position_tolerance_m, motion, origin, goal, options);
                 if (!leg) continue;
                 layers[i].emplace(goal.arrival_node_id, std::move(*leg));

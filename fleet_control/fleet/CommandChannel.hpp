@@ -34,6 +34,7 @@ struct Admission {
     std::uint64_t generation;
     bool cancelling{};
     std::optional<RecoveryPermit> recovery{};
+    std::string registration{};
     bool operator==(const Admission&) const = default;
 };
 
@@ -69,6 +70,9 @@ struct DeliveryEvent {
     Destination target;
     std::string command_id;
     std::variant<Handling, Attention> result;
+    Ticket ticket{};
+    std::string registration{};
+    bool sent{};
 };
 
 struct ChannelOwner {

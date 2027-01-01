@@ -151,6 +151,11 @@ MapResult<> MapPlanningContext::stage_recovery(const recovery::Ticket& ticket, r
         return std::unexpected(PlanningFailure{MapFailure::StaleRecovery, id});
     }
     auto restored = restore_robot(*ticket, std::move(evidence), now, timeout);
+    if (restored) slot->second.mismatch = false;
+    else if (const auto* failure = std::get_if<MapFailure>(&restored.error().reason);
+             failure && (*failure == MapFailure::WrongMap || *failure == MapFailure::WrongExecution ||
+                         *failure == MapFailure::AlreadyAssigned))
+        slot->second.mismatch = true;
     if (staged || restored) {
         staged.reset();
         pending_validation_.reset();
@@ -160,6 +165,29 @@ MapResult<> MapPlanningContext::stage_recovery(const recovery::Ticket& ticket, r
     slot->second.checkpoint_version = version;
     staged = std::move(*restored);
     return {};
+}
+
+void MapPlanningContext::recovery_mismatch(const recovery::Ticket& ticket) {
+    if (!ticket) return;
+    auto it = recoveries_.find(ticket->loss.robot_id);
+    if (it == recoveries_.end() || it->second.ticket != ticket) return;
+    it->second.mismatch = true;
+    if (it->second.staged) {
+        it->second.staged.reset();
+        pending_validation_.reset();
+        inputs_changed();
+    }
+}
+
+MapPlanningContext::RobotReview MapPlanningContext::robot_review(const std::string& id) const {
+    if (const auto slot = recoveries_.find(id); slot != recoveries_.end())
+        return {slot->second.ticket, slot->second.mismatch, true, false};
+    const auto it = robots_.find(id);
+    if (it == robots_.end()) return {};
+    const auto& robot = it->second;
+    return {robot.restored_by, static_cast<bool>(robot.recovery_hold),
+            robot.pending || robot.recovery_hold || robot.completion || robot.retired,
+            robot.verified && !robot.expired};
 }
 
 bool MapPlanningContext::recovered(const recovery::Ticket& ticket) const {

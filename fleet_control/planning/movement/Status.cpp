@@ -124,10 +124,12 @@ movement::Status MapPlanningContext::movement_status() const {
         if (!parts) continue;
         route.robot_id = id;
         route.map_id = status.map_id;
+        route.map_version = environment_->id.map_version;
         route.mission_id = job.mission_id;
         if (!std::in_range<int>(robot.binding->step.index)) continue;
-        route.step_index = static_cast<int>(robot.binding->step.index);
-        for (const auto& step : job.requirements.steps) route.goals.push_back(step.target_id);
+        route.step_index = static_cast<int>(robot.binding->visit_index());
+        for (const auto& step : job.requirements.steps)
+            if (!step.continues_visit) route.goals.push_back(step.target_id);
         route.nodes = std::move(parts->released.nodes);
         route.edges = std::move(parts->released.edges);
         route.planned_nodes = std::move(parts->planned.nodes);

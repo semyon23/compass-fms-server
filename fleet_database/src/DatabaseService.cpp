@@ -1,16 +1,19 @@
 #include "../include/DatabaseService.hpp"
 #include "../include/RobotTable.hpp"
+#include "RegistryGuard.hpp"
 #include "../include/MapTable.hpp"
 #include "../include/MissionTable.hpp"
 #include "../include/EventTable.hpp"
 #include "../include/AlarmTable.hpp"
 #include "../include/ControlCommandTable.hpp"
+#include "OperatorCommandTable.hpp"
 #include "../include/ExecutionOrder.hpp"
 #include "ExecutionHead.hpp"
 #include "spdlog/spdlog.h"
 #include <google/protobuf/util/time_util.h>
 #include <nlohmann/json.hpp>
 #include <boost/algorithm/hex.hpp>
+#include <set>
 #include <iterator>
 #include <algorithm>
 #include <cstdint>
@@ -36,6 +39,8 @@ using SaveRobotAvailabilityRPC = agrpc::ServerRPC<&Registry::RequestSaveRobotAva
 
 using Control = dbv1::ControlStorage::AsyncService;
 
+using OperatorCommandRPC = agrpc::ServerRPC<&Control::RequestOperatorCommand>;
+using ReportActionRPC = agrpc::ServerRPC<&Storage::RequestReportOperatorAction>;
 using PutControlCommandRPC = agrpc::ServerRPC<&Control::RequestPutControlCommand>;
 using ListControlCommandsRPC = agrpc::ServerRPC<&Control::RequestListControlCommands>;
 using OpenControlMissionsRPC = agrpc::ServerRPC<&Control::RequestListOpenControlMissions>;
@@ -66,6 +71,12 @@ const auto on_handler_done = [](std::exception_ptr error) {
 };
 
 grpc::Status database_error(const std::exception& e) {
+    if (const auto* failure = dynamic_cast<const registry::Conflict*>(&e)) {
+        const auto status = failure->code == "MAP_NOT_FOUND" ? grpc::StatusCode::NOT_FOUND :
+                            failure->code == "INVALID_INPUT" ? grpc::StatusCode::INVALID_ARGUMENT :
+                            grpc::StatusCode::FAILED_PRECONDITION;
+        return {status, failure->what(), nlohmann::json{{"code", failure->code}, {"ids", failure->ids}}.dump()};
+    }
     if (dynamic_cast<const pqxx::unique_violation*>(&e)) {
         return {grpc::StatusCode::ALREADY_EXISTS, "robot_id or manufacturer + serial_number already registered"};
     }
@@ -87,7 +98,10 @@ grpc::Status database_error(const std::exception& e) {
 
 // Событие миссии (c3): пусто — всё верно, иначе что не так. Ошибка здесь — ошибка в control
 std::string event_error(const dbv1::MissionEvent& event) {
-    if (event.type() != "STATE" && event.type() != "STEP" && event.type() != "ACTION") {
+    static const std::set<std::string> types{
+        "STATE", "STEP", "ACTION", "ASSIGNMENT_DECIDED", "WAIT_STARTED", "WAIT_CHANGED", "WAIT_ENDED",
+        "ORDER_SENT", "ORDER_ACCEPTED", "ORDER_REJECTED", "ORDER_UNKNOWN"};
+    if (!types.contains(event.type())) {
         return "unknown type '" + event.type() + "'";
     }
     if (!event.has_at()) {
@@ -385,6 +399,24 @@ void DatabaseService::start() {
         },
         on_handler_done);
 
+    agrpc::register_awaitable_rpc_handler<OperatorCommandRPC>(
+        grpc_context_, control_,
+        [this](OperatorCommandRPC& rpc, OperatorCommandRPC::Request& request) -> asio::awaitable<void> {
+            OperatorCommandRPC::Response response;
+            const auto status = co_await operator_command(request, response);
+            co_await rpc.finish(response, status);
+        }, on_handler_done);
+
+    agrpc::register_awaitable_rpc_handler<ReportActionRPC>(
+        grpc_context_, storage_,
+        [this](ReportActionRPC& rpc, ReportActionRPC::Request& report) -> asio::awaitable<void> {
+            dbv1::OperatorCommandRequest request;
+            *request.mutable_report() = report;
+            ReportActionRPC::Response response;
+            const auto status = co_await operator_command(request, response);
+            co_await rpc.finish(response, status);
+        }, on_handler_done);
+
     agrpc::register_awaitable_rpc_handler<PutControlCommandRPC>(
     grpc_context_, control_,
     [this](
@@ -493,7 +525,7 @@ asio::awaitable<grpc::Status> DatabaseService::update_robot(const dbv1::UpdateRo
     }
     std::optional<dbv1::RobotSpec> updated;
     try {
-        co_await database_.run([&](pqxx::work& tx) { updated = ::update_robot(tx, request.spec()); });
+        co_await database_.run([&](pqxx::work& tx) { updated = ::update_robot(tx, request); });
     } catch (const std::exception& e) {
         co_return database_error(e);
     }
@@ -509,7 +541,10 @@ asio::awaitable<grpc::Status> DatabaseService::set_robot_deleting(const dbv1::Se
                                                                   dbv1::SetRobotDeletingResponse&) {
     bool found = false;
     try {
-        co_await database_.run([&](pqxx::work& tx) { found = ::set_robot_deleting(tx, request.robot_id()); });
+        co_await database_.run([&](pqxx::work& tx) {
+            registry::check_removal(tx, request.robot_id(), request.registration_id());
+            found = ::set_robot_deleting(tx, request.robot_id());
+        });
     } catch (const std::exception& e) {
         co_return database_error(e);
     }
@@ -524,7 +559,10 @@ asio::awaitable<grpc::Status> DatabaseService::delete_robot(const dbv1::DeleteRo
                                                             dbv1::DeleteRobotResponse&) {
     DeleteResult result{};
     try {
-        co_await database_.run([&](pqxx::work& tx) { result = ::delete_robot(tx, request.robot_id()); });
+        co_await database_.run([&](pqxx::work& tx) {
+            registry::check_removal(tx, request.robot_id(), request.registration_id());
+            result = ::delete_robot(tx, request.robot_id());
+        });
     } catch (const std::exception& e) {
         co_return database_error(e);
     }
@@ -645,8 +683,10 @@ asio::awaitable<grpc::Status> DatabaseService::save_factsheet(const dbv1::SaveFa
     const auto received_at = request.has_received_at() ? request.received_at() : TimeUtil::GetCurrentTime();
     try {
         co_await database_.run([&](pqxx::work& tx) {
-            ::save_factsheet(tx, request.robot_id(), request.factsheet_json(),
-                             TimeUtil::TimestampToMilliseconds(received_at));
+            registry::require_registration(tx, request.robot_id(), request.registration_id());
+            if (!::save_factsheet(tx, request.robot_id(), request.factsheet_json(),
+                                  TimeUtil::TimestampToMilliseconds(received_at), request.revision()))
+                throw std::domain_error("stale factsheet revision");
         });
     } catch (const std::exception& e) {
         co_return database_error(e);
@@ -791,6 +831,10 @@ asio::awaitable<grpc::Status> DatabaseService::save_robot_availability(const dbv
     }
     try {
         co_await database_.run([&](pqxx::work& tx) {
+            registry::require_registration(tx, request.robot_id(), request.registration_id());
+            if (tx.exec("SELECT 1 FROM robots WHERE robot_id = $1 AND config_revision = $2 FOR SHARE",
+                        pqxx::params{request.robot_id(), request.config_revision()}).empty())
+                throw registry::Conflict("REGISTRATION_CHANGED", "Robot configuration changed");
             ::save_robot_availability(tx, request.robot_id(), request.availability());
         });
     } catch (const std::exception& e) {
@@ -858,7 +902,10 @@ asio::awaitable<grpc::Status> DatabaseService::delete_map(const dbv1::DeleteMapR
                                                           dbv1::DeleteMapResponse&) {
     bool found = false;
     try {
-        co_await database_.run([&](pqxx::work& tx) { found = ::delete_map(tx, request.map_id()); });
+        co_await database_.run([&](pqxx::work& tx) {
+            registry::check_map_removal(tx, request.map_id(), request.map_instance_id(), request.expected_version());
+            found = ::delete_map(tx, request.map_id());
+        });
     } catch (const std::exception& e) {
         co_return database_error(e);
     }
@@ -922,6 +969,9 @@ asio::awaitable<grpc::Status> DatabaseService::save_mission(const dbv1::SaveMiss
     try {
         // Одна транзакция: миссия, потом её события (внешний ключ). Ошибка — ни того, ни другого
         co_await database_.run([&](pqxx::work& tx) {
+            if (request.create_once() && !::select_mission(tx, mission.mission_id()))
+                registry::check_request(tx, mission.map_id(), mission.body_json(), request.expected_registration_id(),
+                                        request.expected_map_instance_id(), request.expected_map_version());
             if (::save_mission(tx, mission, request.create_once())) {
                 insert_mission_events(tx, mission.mission_id(), request.events());
             }
@@ -1037,6 +1087,16 @@ asio::awaitable<grpc::Status> DatabaseService::list_open_alarms(const dbv1::List
     }
     for (auto& alarm : alarms) {
         *response.add_alarms() = std::move(alarm);
+    }
+    co_return grpc::Status::OK;
+}
+
+asio::awaitable<grpc::Status> DatabaseService::operator_command(
+    const dbv1::OperatorCommandRequest& request, dbv1::OperatorCommandReply& response) {
+    try {
+        co_await database_.run([&](pqxx::work& tx) { response = operator_commands::execute(tx, request); });
+    } catch (const std::exception& error) {
+        co_return database_error(error);
     }
     co_return grpc::Status::OK;
 }

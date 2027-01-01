@@ -4,6 +4,8 @@
 #include "compass_config/ConfigError.hpp"
 #include "compass_config/Yaml.hpp"
 
+#include <charconv>
+#include <system_error>
 #include <cmath>
 #include <utility>
 #include <type_traits>
@@ -107,6 +109,15 @@ void read(const YAML::Node& node, BatteryConfig& out) {
     optional(node, "critical_low_level", out.critical_low_level);
     optional(node, "minimum_desired_level", out.minimum_desired_level);
     optional(node, "maximum_desired_level", out.maximum_desired_level);
+    constexpr auto key = "minimum_charging_time_sec";
+    if (const auto value = node[key]) {
+        const auto text = value.Scalar();
+        std::uint32_t seconds{};
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), seconds);
+        if (!value.IsScalar() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+            throw ConfigError(Error::Field, key, "expected whole seconds from zero");
+        out.minimum_charging_time_sec = seconds;
+    }
 }
 
 // A robot section replaces the entire common section in the original simulator format.

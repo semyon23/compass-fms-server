@@ -20,8 +20,8 @@ std::vector<dbv1::RobotRecord> select_robots(pqxx::work& tx, bool include_deleti
 // Бросает pqxx::unique_violation, если robot_id или пара manufacturer + serial_number заняты
 dbv1::RobotSpec insert_robot(pqxx::work& tx, const dbv1::RobotSpec& spec);
 
-// Меняет только name и labels. nullopt — такого робота нет
-std::optional<dbv1::RobotSpec> update_robot(pqxx::work& tx, const dbv1::RobotSpec& spec);
+// Обновляет только проверенную ревизию регистрации.
+std::optional<dbv1::RobotSpec> update_robot(pqxx::work& tx, const dbv1::UpdateRobotRequest& request);
 
 // false — такого робота нет. Повторный вызов для PENDING_DELETE — не ошибка
 bool set_robot_deleting(pqxx::work& tx, const std::string& robot_id);
@@ -32,7 +32,7 @@ DeleteResult delete_robot(pqxx::work& tx, const std::string& robot_id);   // т�
 
 // DB-3. Обе записи бросают pqxx::foreign_key_violation, если такого робота нет
 void save_robot_status(pqxx::work& tx, const fms::v1::RobotStatus& status);
-void save_factsheet(pqxx::work& tx, const std::string& robot_id, const std::string& factsheet_json, long long received_at_ms);   // не JSON — бросает pqxx::data_exception
+bool save_factsheet(pqxx::work& tx, const std::string& robot_id, const std::string& factsheet_json, long long received_at_ms, long long revision = 0);   // не JSON — бросает pqxx::data_exception
 std::optional<dbv1::GetFactsheetResponse> select_factsheet(pqxx::work& tx, const std::string& robot_id);
 
 // Бросает pqxx::foreign_key_violation, если такого робота нет

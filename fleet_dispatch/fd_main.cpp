@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
 
 
         grpc_server.start();
+        grpc_server.set_serving(true, "robotMapAssignment");
         grpc_server.set_serving(false, "mqtt");
         mqtt.start();
         message_router.start();

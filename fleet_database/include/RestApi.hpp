@@ -22,6 +22,7 @@ private:
 
     asio::awaitable<HttpResponse> list_missions(const HttpRequest& req);
     asio::awaitable<HttpResponse> list_mission_events(const HttpRequest& req, std::string mission_id);
+    asio::awaitable<HttpResponse> get_assignment(const HttpRequest& req, std::string mission_id);
     asio::awaitable<HttpResponse> get_mission(const HttpRequest& req, std::string mission_id);
 
     asio::awaitable<HttpResponse> list_events(const HttpRequest& req);

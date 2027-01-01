@@ -17,9 +17,25 @@ struct ProfileRequest {
     fms::database::v1::RobotSpec spec;
     robot::Revision revision;
     std::uint64_t token{};
+    std::int64_t document_revision{};
 };
 
 using ProfileResult = std::expected<robot::RobotProfile, robot::RobotIssue>;
+
+struct TrafficMember {
+    std::string registration;
+    std::string assigned_map;
+    std::optional<fms::v1::RobotStatus> status;
+    bool linked{};
+    bool synchronized{};
+    std::string profile_error{};
+};
+
+struct TrafficRoster {
+    std::string dispatch_instance;
+    std::map<std::string, TrafficMember> members;
+    bool complete{};
+};
 
 // События реестра, потока Dispatch и завершения RPC поступают в один поток Control.
 class PlanningFleet {
@@ -41,8 +57,12 @@ public:
     void map_loaded(const std::string& id);
 
     [[nodiscard]] const robot::RobotProfile* profile(const std::string& id) const;
+    [[nodiscard]] TrafficRoster traffic_roster(const std::string& map) const;
     [[nodiscard]] std::vector<std::string> roster(const std::string& map) const;
     [[nodiscard]] double critical_level(const std::string& robot) const;
+    [[nodiscard]] bool confirmed_on(const std::string& id, const std::string& map) const;
+    [[nodiscard]] bool may_reassign(const std::string& id) const;
+    std::function<void(const std::string&, const std::string&)> on_departure;
     void restore_access(MapPlanningContext& map, const std::string& id);
     using Applied = std::function<void(MapPlanningContext&, const std::string&, const MapResult<snapshots::Change>&)>;
     std::function<bool(snapshots::LiveState, Applied)> submit;
@@ -54,10 +74,13 @@ private:
         std::optional<fms::database::v1::RobotSpec> spec;
         std::optional<fms::v1::RobotStatus> live;
         std::optional<robot::Revision> revision;
+        std::int64_t document_revision{};
         std::optional<robot::RobotProfile> profile;
         snapshots::AssignmentAccess access;
         std::string map_id;
+        std::string previous_map;
         std::string invalid_field;
+        std::string profile_error;
         std::uint64_t loading{};
         std::uint64_t submitted{};
         bool excluded{};
@@ -66,8 +89,9 @@ private:
         bool needs_reconciliation{};
     };
 
+    bool finish_transfer(const std::string& id, Member& member, MapPlanningContext& map);
     void change_registration(const std::string& id, Member& member);
-    bool locate(const std::string& id, Member& member, const std::string& map);
+    bool locate(const std::string& id, Member& member, const fms::v1::RobotStatus& status);
     void update(const std::string& id, Member& member);
     void accepted(MapPlanningContext& map, const snapshots::LiveState& state,
                   const MapResult<snapshots::Change>& result, std::uint64_t token);

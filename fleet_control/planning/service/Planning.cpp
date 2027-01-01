@@ -139,6 +139,9 @@ std::expected<Result, assignment::Failure> Search::run(assignment::Policy policy
     if (!places.areas.empty()) {
         const auto selection = assignment::select(frame.source, places.choices, window, options, progress_[""]);
         if (!selection) return std::unexpected(selection.error());
+        for (const auto& estimate : progress_.at("").estimates)
+            if (std::holds_alternative<mission::ApproachCost>(estimate.value) && places.areas.contains(estimate.candidate))
+                result.evaluated.push_back(estimate.candidate);
         accept(result, claims, input_, places, *selection);
     }
     return result;

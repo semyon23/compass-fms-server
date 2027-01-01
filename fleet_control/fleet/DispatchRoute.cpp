@@ -170,6 +170,10 @@ bool valid_chain(const traffic::PlanningEnvironment& environment, const assignme
             (std::cmp_greater(i, binding.step.index) && move.released_nodes() != 1)) return false;
         const auto& goal = move.nodes(move.nodes_size() - 1);
         const auto& stop = steps.at(i);
+        if (stop.continues_visit != !item.after_drop_load_id().empty()) return false;
+        if (stop.continues_visit && (!i || move.nodes_size() != 1 ||
+            steps[i - 1].load_operations.size() != 1 ||
+            steps[i - 1].load_operations.front().load.load_id != item.after_drop_load_id())) return false;
         if ((!i && goal.node_id() != binding.assignment.candidate.arrival_node_id) ||
             !std::ranges::contains(stop.arrivals, goal.node_id(), &mission::Arrival::node_id) ||
             !std::ranges::contains(environment.network().destinations(stop.target_id), goal.node_id()) ||

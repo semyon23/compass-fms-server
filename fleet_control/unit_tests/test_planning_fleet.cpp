@@ -1,5 +1,7 @@
 #include "fleet/PlanningFleet.hpp"
+#include "api/TrafficResources.hpp"
 #include "fleet/Availability.hpp"
+#include "fleet/RobotMapPolicy.hpp"
 #include "planning/tests/MapFixture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -33,6 +35,7 @@ nlohmann::json document() {
 db::RobotSpec spec() {
     db::RobotSpec value;
     value.set_robot_id("R6");
+    value.set_assigned_map_id("floor");
     value.set_manufacturer(rt::identity.manufacturer);
     value.set_serial_number(rt::identity.serial_number);
     value.set_lifecycle(db::ROBOT_LIFECYCLE_ACTIVE);
@@ -460,6 +463,140 @@ TEST_CASE("Changing maps does not release the former location or grant work on t
     in.fleet.status(state(12));
     CHECK_FALSE(map.inputs_available());
     CHECK_FALSE(in.registry.find("annex")->inputs_available());
+}
+
+TEST_CASE("A working map never substitutes for the live map or a new State") {
+    auto robot = spec();
+    auto sample = state();
+    robot.clear_assigned_map_id();
+    CHECK(robot_map::restriction(robot, &sample) == "MAP_NOT_ASSIGNED");
+    CHECK(robot_map::conflict(robot, "floor") == "MAP_NOT_ASSIGNED");
+    robot.set_assigned_map_id("annex");
+    CHECK(robot_map::restriction(robot, &sample) == "MAP_MISMATCH");
+    CHECK(robot_map::conflict(robot, "floor") == "MAP_MISMATCH");
+    CHECK(robot_map::conflict(robot, "annex").empty());
+    robot.set_assigned_map_id("floor");
+    *robot.mutable_assigned_at() = sample.last_state_at();
+    CHECK(robot_map::restriction(robot, &sample) == "WAITING_FOR_STATE");
+    *sample.mutable_last_state_at() = TimeUtil::MillisecondsToTimestamp(20901);
+    CHECK(robot_map::restriction(robot, &sample).empty());
+    sample.set_registration_id("previous");
+    CHECK_FALSE(robot_map::after_assignment(robot, sample));
+}
+
+TEST_CASE("A map edit revokes work and charging while protecting the physical location") {
+    Inputs in;
+    auto& map = in.ready();
+    auto edited = spec();
+    edited.set_assigned_map_id("annex");
+    edited.set_config_revision(2);
+    in.fleet.registered(edited);
+    in.fleet.registered(spec());
+    in.idle();
+    const auto work = map.begin(fixture::context).value();
+    REQUIRE(work->inputs.assignments.robots.size() == 1);
+    const auto& candidate = work->inputs.assignments.robots.front();
+    CHECK(candidate.unavailability_reason == "MAP_MISMATCH");
+    CHECK(candidate.allowed_mission_types.empty());
+    CHECK(work->inputs.traffic.robots.front().stationary.has_value());
+}
+
+TEST_CASE("Only a new observation on the assigned floor confirms departure") {
+    Inputs in;
+    auto& prior = in.ready();
+    in.maps.save("annex", 1, document());
+    maps_test::review(prior);
+    REQUIRE(in.fleet.may_reassign("R6"));
+    auto edited = spec();
+    edited.set_assigned_map_id("annex");
+    *edited.mutable_assigned_at() = TimeUtil::MillisecondsToTimestamp(20901);
+    in.fleet.registered(edited);
+    REQUIRE(prior.tracks_robot("R6"));
+    in.fleet.status(state(11));
+    REQUIRE(prior.tracks_robot("R6"));
+    auto moved = state(12);
+    moved.mutable_pose()->set_map_id("annex");
+    *moved.mutable_last_state_at() = TimeUtil::MillisecondsToTimestamp(20902);
+    in.fleet.status(moved);
+    CHECK_FALSE(prior.tracks_robot("R6"));
+    CHECK(in.registry.find("annex")->observation("R6"));
+}
+
+TEST_CASE("A different registration cannot publish a State into this session") {
+    Inputs in;
+    in.load();
+    auto current = spec();
+    current.set_registration_id("current");
+    in.fleet.registered(current);
+    auto stale = state(40);
+    stale.set_registration_id("old");
+    in.fleet.status(stale);
+    CHECK(in.requests.empty());
+    auto fresh = state(1);
+    fresh.set_registration_id("current");
+    in.fleet.status(fresh);
+    REQUIRE(in.requests.size() == 1);
+    in.reply(0);
+    in.fleet.status(stale);
+    REQUIRE(in.registry.find("floor")->observation("R6"));
+    CHECK(in.registry.find("floor")->observation("R6")->state.stamp.header_id == 1);
+}
+
+TEST_CASE("Traffic is scoped to the registration and the active map, including the State deadline") {
+    Inputs in;
+    in.load();
+    in.maps.save("annex", 1, document());
+    auto robot = spec();
+    robot.set_registration_id("reg-6");
+    in.fleet.registered(robot);
+    auto live = state();
+    live.set_registration_id("reg-6");
+    in.fleet.status(live);
+    in.idle();
+    in.reply(0);
+    REQUIRE(in.fleet.traffic_roster("annex").members.empty());
+    const auto& map = *in.registry.find("floor");
+    const auto revision = map.input_revision();
+    api::TrafficSnapshot snapshot{"control", 12, "floor-1", in.now, 500ms,
+                                  map.traffic_frame(), in.fleet.traffic_roster("floor")};
+    const auto view = api::traffic_json(snapshot);
+    REQUIRE(view.at("participants").size() == 1);
+    const auto& participant = view.at("participants").at(0);
+    CHECK(participant.at("registrationId") == "reg-6");
+    CHECK(participant.at("loadsKnown") == true);
+    CHECK(participant.at("loads").empty());
+    CHECK(participant.at("reconciliation") == "CURRENT");
+    CHECK(view.at("mapVersion") == 7);
+    CHECK(view.at("mapInstanceId") == "floor-1");
+    CHECK(view.at("revision") == 12);
+    CHECK(map.input_revision() == revision);
+    SECTION("State expires without another status") {
+        snapshot.captured.wall += 500ms;
+        snapshot.captured.elapsed += 500ms;
+        const auto stale = api::traffic_json(snapshot);
+        CHECK(stale.at("complete") == false);
+        CHECK(stale.at("validUntil") == stale.at("capturedAt"));
+        CHECK(stale.at("waits").is_null());
+        CHECK(stale.at("participants").at(0).at("reconciliation") != "CURRENT");
+    }
+    SECTION("new registration does not inherit rights or telemetry") {
+        robot.set_registration_id("reg-new");
+        in.fleet.registered(robot);
+        snapshot.roster = in.fleet.traffic_roster("floor");
+        CHECK_FALSE(api::linked(snapshot, "R6"));
+        const auto replaced = api::traffic_json(snapshot);
+        CHECK(replaced.at("complete") == false);
+        CHECK(replaced.at("participants").at(0).at("registrationId") == "reg-new");
+        CHECK(replaced.at("participants").at(0).at("loads").is_null());
+    }
+    SECTION("a new stream has no prior session State") {
+        in.fleet.open_stream("dispatch-2");
+        snapshot.roster = in.fleet.traffic_roster("floor");
+        const auto reset = api::traffic_json(snapshot);
+        CHECK(reset.at("dispatchInstanceId") == "dispatch-2");
+        CHECK(reset.at("complete") == false);
+        CHECK(reset.at("participants").at(0).at("lastStateAt").is_null());
+    }
 }
 
 TEST_CASE("Availability distinguishes a missing node from an unconfirmed map write") {

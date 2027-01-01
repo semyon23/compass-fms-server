@@ -1,6 +1,7 @@
 #pragma once
 
 #include "api/RouteApi.hpp"
+#include "assignment/ServiceStatus.hpp"
 #include "services/PlanningRpc.hpp"
 
 #include <boost/asio/steady_timer.hpp>
@@ -42,6 +43,8 @@ class PlanningControl {
 public:
     explicit PlanningControl(ControlInputs inputs);
     void start();
+    void reconfigure();
+    [[nodiscard]] service::Board service_status(const std::string& map, snapshots::ClockSample now) const;
     void stop();
     asio::awaitable<grpc::Status> cancel(std::string mission);
     [[nodiscard]] RouteApi::Assessment assess(const std::string& mission, const std::string& robot) const;

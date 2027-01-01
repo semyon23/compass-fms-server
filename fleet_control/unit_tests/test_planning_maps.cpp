@@ -1,3 +1,4 @@
+#include "api/MapApplicationJson.hpp"
 #include "maps/Connectivity.hpp"
 #include "maps/DraftMap.hpp"
 #include "unit_tests/warehouse.hpp"
@@ -9,6 +10,8 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <numbers>
 
 namespace fleet_control::planning::maps_test {
@@ -200,6 +203,9 @@ TEST_CASE("A lost write reply or an invalid document keeps the issued route and 
         catalog.maps.remove("floor");
         catalog.maps.save("floor", 1, editor_body());
         REQUIRE_FALSE(catalog.warnings.empty());
+        const auto status = catalog.maps.application("floor");
+        CHECK(status.state == ApplicationState::Failed);
+        CHECK_FALSE(status.active);
     }
     fails_with(map.finish(running->assess({256}), 2s), MapFailure::OutdatedResult);
     fails_with(map.begin(fixture::context), MapFailure::IncompleteInputs);
@@ -216,11 +222,21 @@ TEST_CASE("Readback of a compatible version rebuilds the protected route before 
     catalog.maps.save("floor", 8, editor_body());
     REQUIRE(map.has_replacement());
     CHECK(map.environment().id == original);
+    const auto pending = map_application_json("floor", "instance", catalog.maps.application("floor"));
+    CHECK(pending.at("savedVersion") == 8);
+    CHECK(pending.at("activeVersion") == 7);
+    CHECK(pending.at("network").at("version") == 7);
+    CHECK(pending.at("applicationStatus") == "PENDING");
+    CHECK(pending.at("validation").at("status") == "PASSED");
     fails_with(map.finish(old->assess({256}), 2s), MapFailure::OutdatedResult);
     CHECK(map.state() == prior);
     const auto candidate = map.begin_replacement(fixture::context).value();
     REQUIRE(map.finish(candidate->assess({256}), 2s).has_value());
     CHECK(map.environment().id.map_version == 8);
+    const auto applied = map_application_json("floor", "instance", catalog.maps.application("floor"));
+    CHECK(applied.at("applicationStatus") == "ACTIVE");
+    CHECK(applied.at("network").at("version") == 8);
+    CHECK(applied.at("activeRevision") == map.environment().id.revision);
     const auto& route = map.state().reservations.robots.at("R6").route;
     REQUIRE(route);
     CHECK(route->base_end == 1);
@@ -235,6 +251,15 @@ TEST_CASE("Changed geometry under an issued base cannot be activated") {
     moved["waypoints"][1]["u"] = 7;
     catalog.maps.save("floor", 8, std::move(moved));
     fails_with(map.begin_replacement(fixture::context), MapFailure::IncompatibleRoute);
+    const auto failure = catalog.maps.application("floor");
+    CHECK(failure.state == ApplicationState::Failed);
+    CHECK(failure.validated);
+    REQUIRE(failure.activation_error);
+    CHECK(failure.activation_error->code == "INCOMPATIBLE_ROUTE");
+    CHECK(failure.activation_error->related == "R6");
+    const auto response = map_application_json("floor", "instance", failure);
+    CHECK(response.at("applicationError").at("code") == "INCOMPATIBLE_ROUTE");
+    CHECK(response.at("validation").at("issues").empty());
     CHECK(map.environment().id == original);
     CHECK(map.state() == prior);
 }
@@ -257,6 +282,139 @@ TEST_CASE("The initial roster prepares geometry once after all its passports arr
     CHECK(map.inputs_available());
     CHECK(map.environment().id.revision == first.revision + 1);
     CHECK(map.environment().profiles().size() == 2);
+}
+
+TEST_CASE("Publication checks the nine editor documents without migrating the originals") {
+    for (const std::string name : {"01-legacy", "02-turn-07", "03-turn-20", "04-turn-49", "05-stations",
+                                   "06-no-through", "07-invalid", "08-unknown", "09-spur"}) {
+        CAPTURE(name);
+        std::ifstream input(std::filesystem::path{EDITOR_MAPS_DIR} / (name + ".compass.json"));
+        REQUIRE(input.is_open());
+        const auto body = nlohmann::json::parse(input).at("map");
+        const auto id = body.at("id").get<std::string>();
+        const auto version = body.at("version").get<std::uint32_t>();
+        Catalog catalog;
+        const auto before = inspect_map({id, version, 0}, body);
+        catalog.maps.save(id, version, body);
+        const auto snapshot = catalog.maps.application(id);
+        if (name == "07-invalid" || name == "08-unknown") {
+            CHECK_FALSE(before.check.errors.empty());
+            CHECK(snapshot.state == ApplicationState::Failed);
+            CHECK_FALSE(snapshot.active);
+            REQUIRE_FALSE(snapshot.issues.empty());
+            if (name == "08-unknown") {
+                CHECK(snapshot.issues.front().object_id == "T");
+                CHECK(snapshot.issues.front().field == "compassNode.version");
+                CHECK(snapshot.issues.front().code == "UNSUPPORTED_VERSION");
+            }
+        } else {
+            CHECK(before.check.errors.empty());
+            REQUIRE(snapshot.active);
+            CHECK(snapshot.state == ApplicationState::Active);
+            const auto* document = catalog.maps.document(snapshot.active->id);
+            REQUIRE(document);
+            CHECK(*document == body);
+        }
+    }
+}
+
+TEST_CASE("Station restrictions are checked before save and on readback") {
+    auto body = editor_body();
+    body["stations"] = nlohmann::json::parse(R"([{
+        "id":"dock","kind":"loading","u":11,"v":12,"interactionNodeIds":["C"],
+        "compassRequirements":{"version":1,"station":{"maxLoadMassKg":600,"vendorKey":true},
+                               "approaches":{"C":{"allowedRobotIds":[]}}}
+    }])");
+    auto& rules = body["stations"][0]["compassRequirements"];
+    SECTION("unknown keys survive and an explicit empty whitelist stays closed") {
+        Catalog catalog;
+        catalog.maps.save("floor", 8, body);
+        const auto view = catalog.maps.application("floor");
+        REQUIRE(view.active);
+        REQUIRE(view.state == ApplicationState::Active);
+        const auto* stored = catalog.maps.document(view.active->id);
+        REQUIRE(stored);
+        CHECK(*stored == body);
+        const auto* stations = catalog.maps.stations(view.active->id);
+        REQUIRE(stations);
+        const auto& ids = stations->at("dock").approaches.at("C").allowed_robot_ids;
+        REQUIRE(ids);
+        CHECK(ids->empty());
+        return;
+    }
+    SECTION("a local rule cannot increase the maximum") { rules["approaches"]["C"]["maxLoadMassKg"] = 601; }
+    SECTION("each approach belongs to this station") { rules["approaches"]["B"] = nlohmann::json::object(); }
+    SECTION("null does not mean inherit") { rules["approaches"]["C"]["maxLoadMassKg"] = nullptr; }
+    SECTION("future station requirements cannot be applied") { rules["version"] = 2; }
+    const auto check = inspect_map({"floor", 8, 0}, body);
+    REQUIRE_FALSE(check.check.errors.empty());
+    REQUIRE_FALSE(check.candidate);
+    Catalog catalog;
+    catalog.maps.save("floor", 8, body);
+    const auto result = map_application_json("floor", "second", catalog.maps.application("floor"));
+    CHECK(result.at("activeVersion") == 7);
+    CHECK(result.at("savedVersion") == 8);
+    CHECK(result.at("validation").at("status") == "FAILED");
+    const auto& issue = result.at("validation").at("issues").at(0);
+    CHECK(issue.at("objectId") == "dock");
+    CHECK(issue.at("objectType") == "STATION");
+    if (rules.at("version") == 1) CHECK(issue.contains("approachId"));
+    CHECK_FALSE(result.at("robotConfirmationSupported").get<bool>());
+    CHECK(result.at("robots").empty());
+}
+
+TEST_CASE("An unfinished document can only be saved as a draft and cannot mask invalid rules") {
+    auto body = editor_body();
+    body["stations"] = nlohmann::json::parse(R"([{"id":"dock","u":11,"v":12}])");
+    const auto draft = inspect_map({"draft", 1, 0}, body);
+    CHECK(draft.check.errors.empty());
+    CHECK_FALSE(draft.check.warnings.empty());
+    CHECK_FALSE(draft.candidate);
+    Catalog catalog;
+    catalog.maps.save("draft", 1, body);
+    CHECK(catalog.maps.application("draft").state == ApplicationState::Draft);
+    CHECK_FALSE(catalog.maps.network("draft", 1));
+    body["waypoints"][0]["compassNode"] = {{"version", 99}};
+    CHECK_FALSE(inspect_map({"draft", 2, 0}, body).check.errors.empty());
+}
+
+TEST_CASE("Physical passages and zone limits come from the active directed network") {
+    Catalog catalog;
+    auto body = editor_body();
+    body["edges"].push_back({{"id","ba"}, {"from","B"}, {"to","A"}, {"maxSpeed",0.2}});
+    body["zones"] = nlohmann::json::parse(R"([{"id":"slow","type":"SPEED_LIMIT","maximumSpeed":0.4,
+        "vertices":[{"u":3,"v":13},{"u":4,"v":13},{"u":4,"v":15},{"u":3,"v":15}]}])");
+    catalog.maps.save("floor", 8, body);
+    const auto result = map_application_json("floor", "second", catalog.maps.application("floor"));
+    const auto& network = result.at("network");
+    REQUIRE(network.at("version") == 8);
+    CHECK(network.at("passages").size() == 2);
+    const auto& ab = network.at("edges").at(0);
+    const auto& ba = network.at("edges").at(1);
+    CHECK(ab.at("passageIndex") == ba.at("passageIndex"));
+    CHECK(ab.at("forward") != ba.at("forward"));
+    CHECK(ab.at("staticLimitMps") == 0.4);
+    CHECK(ab.at("limitingZoneIds").at(0) == "slow");
+    CHECK(ba.at("staticLimitMps") == 0.2);
+    CHECK(ba.at("limitingZoneIds").empty());
+}
+
+TEST_CASE("A manual section or inconsistent passage cannot be downgraded to a connectivity warning") {
+    auto body = editor_body();
+    SECTION("unknown format") { body["trafficSections"] = nlohmann::json::array({1}); }
+    SECTION("different endpoints") {
+        for (auto& edge : body["edges"]) edge["passageId"] = "shared";
+    }
+    const auto inspected = inspect_map({"floor", 8, 0}, body);
+    REQUIRE_FALSE(inspected.check.errors.empty());
+    CHECK_FALSE(inspected.candidate);
+    REQUIRE_FALSE(inspected.check.issues.empty());
+    if (!body.contains("trafficSections")) {
+        const auto& error = inspected.check.issues.front();
+        CHECK(error.code == "INCOMPATIBLE_PASSAGE");
+        CHECK(error.object_type == "EDGE");
+        CHECK(error.field == "passageId");
+    }
 }
 
 } // namespace

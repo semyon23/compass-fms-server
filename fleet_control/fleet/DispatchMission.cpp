@@ -1,6 +1,7 @@
 #include "fleet/DispatchMission.hpp"
 
 #include "fleet/DispatchRoute.hpp"
+#include "missions/MissionLoads.hpp"
 
 #include <google/protobuf/util/json_util.h>
 
@@ -14,6 +15,7 @@ bool append_actions(api::RouteNode& node, const nlohmann::json& actions) {
     for (const auto& source : actions) {
         auto* action = node.add_actions();
         action->set_action_type(source.at("actionType").get<std::string>());
+        if (source.contains("actionId")) action->set_action_id(source.at("actionId").get<std::string>());
         api::BlockingType blocking{};
         if (!api::BlockingType_Parse("BLOCKING_TYPE_" + source.value("blockingType", std::string{"HARD"}), &blocking))
             return false;
@@ -45,7 +47,7 @@ prepare_start(const Offers& offers, const Mission& job, const robot::RobotProfil
     const auto& start = *selected->second;
     const auto& request = start.binding.mission;
     if (job.id != request.mission_id || job.steps.size() != request.requirements.steps.size() ||
-        job.created_at_ms != request.queued_at.time_since_epoch().count()) return std::unexpected(Issue::WrongAssignment);
+        job.queued_at() != request.queued_at.time_since_epoch().count()) return std::unexpected(Issue::WrongAssignment);
     const auto legs = assignment::forecast_steps(*offers.environment, start.binding, start.next,
                                                   profile, observation, options);
     if (!legs) return std::unexpected(Issue::WrongRoute);
@@ -58,6 +60,11 @@ prepare_start(const Offers& offers, const Mission& job, const robot::RobotProfil
         auto* item = prototype.mutable_mission()->add_nodes();
         item->set_id(assignment::Step{i}.id());
         item->set_name(source.node_id);
+        if (source.exchange_pick) {
+            if (!i || !legs->at(i).edges.empty() || legs->at(i - 1).arrival != legs->at(i).arrival)
+                return std::unexpected(Issue::WrongRoute);
+            item->set_after_drop_load_id(std::string(mission_loads::load_id(job.steps[i - 1].actions.at(0))));
+        }
         auto* move = item->mutable_move();
         if (i == 0) {
             // Полный первый путь берётся только из подтверждённого предложения карты.

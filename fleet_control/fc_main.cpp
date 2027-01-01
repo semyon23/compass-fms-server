@@ -12,11 +12,14 @@
 #include "alarms/AlarmEngine.hpp"
 #include "journal/Journal.hpp"
 #include "journal/RobotEvents.hpp"
+#include "api/ConfigApi.hpp"
 #include "api/HealthApi.hpp"
 #include "api/MapApi.hpp"
 #include "api/MissionApi.hpp"
 #include "api/RobotApi.hpp"
+#include "api/OperatorApi.hpp"
 #include "api/RouteApi.hpp"
+#include "api/TrafficApi.hpp"
 #include "api/AlarmApi.hpp"
 #include "control/PlanningControl.hpp"
 #include "service_startup.hpp"
@@ -57,7 +60,8 @@ void read_passport(asio::io_context& io, Services& services, planning::PlanningF
 int main(int argc, char** argv) {
     try {
         const auto args = service_startup::options(compass_config::Program::Control, argc, argv);
-        const auto config = compass_config::load_control(args.config);
+        auto document = compass_config::load_fms(args.config);
+        auto config = compass_config::control_settings(document);
         const auto& http = config.service.http;
         if (args.check_only) {
             std::cout << compass_config::address(http.client) << ' '
@@ -104,7 +108,10 @@ int main(int argc, char** argv) {
                 journal.add("ROBOT", *event, robot_id);
             }
         };
-        availability.on_robot_removed = [&](const std::string& robot_id) { alarm_engine.remove_robot(robot_id); };
+        availability.on_robot_removed = [&](const std::string& robot_id) {
+            alarm_engine.remove_robot(robot_id);
+            missions.forget_visit(robot_id);
+        };
         availability.on_keep_only = [&](const std::set<std::string>& robot_ids) { alarm_engine.keep_only(robot_ids); };
         availability.on_dispatch = [&](bool connected) { alarm_engine.set_dispatch_connected(connected); };
 
@@ -117,6 +124,12 @@ int main(int argc, char** argv) {
 
         FleetSync fleet_sync{io_context, services, availability};
         ApiRouter router;
+        fleet_control::settings::ConfigApi config_api{router, args.config, std::move(document),
+            [&](const compass_config::ControlSettings& current, bool replan) {
+                config = current;
+                service_startup::configure_logging(config.logging);
+                if (replan) control.reconfigure();
+            }};
         HealthApi health_api{services, router};
         RobotApi robot_api{services, fleet_sync, availability, maps, missions, journal, router};
         MapApi map_api{services, maps, journal, router};
@@ -124,8 +137,24 @@ int main(int argc, char** argv) {
         MissionApi mission_api{services, missions,
             [&maps](const auto& map, auto stops) { return maps.check_mission(map, stops); },
             [&control](const std::string& id) { return control.cancel(id); }, router};
+        planning::api::TrafficApi traffic_api{maps, environments, fleet, missions,
+            [&control](const auto& map, auto now) { return control.service_status(map, now); }, sample_clocks,
+                                                config.service.monitoring.state_timeout, router};
+        missions.control_instance = traffic_api.instance();
+        planning::api::OperatorApi operator_api{services, availability, maps, environments, missions,
+                                                  traffic_api.instance(), router};
         RouteApi route_api{
-            [&runtime](const auto& map) { return runtime.routes(map); },
+            [&](const auto& map) {
+                auto routes = runtime.routes(map);
+                for (auto& route : routes) {
+                    const auto applied = maps.application(route.map_id);
+                    if (applied.active && applied.active->id.map_version == route.map_version)
+                        route.map_instance_id = maps.instance(route.map_id);
+                    if (fleet.confirmed_on(route.robot_id, route.map_id))
+                        route.registration_id = availability.registration(route.robot_id);
+                }
+                return routes;
+            },
             [&control](const auto& mission, const auto& robot) { return control.assess(mission, robot); }, router};
         HttpServer http_server{{asio::ip::make_address(http.listen), http.client.port}, io_context, router};
 

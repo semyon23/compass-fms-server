@@ -1,22 +1,35 @@
 #pragma once
 
-#include "assignment/Requirements.hpp"
 #include "maps/MapLocation.hpp"
+#include "maps/MapValidation.hpp"
 #include "planning/MapPlanningContext.hpp"
-#include "planning/environment/MapAdapter.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 
 namespace fleet_control::planning {
 
+enum class ApplicationState { Active, Pending, Failed, Draft };
+
+struct MapApplication {
+    std::uint32_t saved_version{};
+    ApplicationState state{ApplicationState::Pending};
+    bool validated{};
+    bool inputs_available{};
+    std::vector<MapProblem> issues{};
+    std::shared_ptr<const traffic_planning_core::PlanningEnvironment> active;
+    std::optional<MapProblem> activation_error{};
+};
+
 // Сохраняет полный документ редактора. Ядро получает форму дорог и зоны без упрощения.
 class PlanningMaps {
 public:
+    [[nodiscard]] MapApplication application(const std::string& id) const;
     using Report = std::function<void(const std::string&, const std::string&)>;
     PlanningMaps(PlanningRegistry& registry, Report report);
 
@@ -46,6 +59,8 @@ private:
         std::uint32_t version{};
         std::map<std::string, traffic_planning_core::GeometryProfile> profiles;
         std::set<std::string> waiting;
+        std::vector<MapProblem> issues;
+        bool draft{};
         bool prepared{};
         bool profiles_changed{};
         bool retired{};

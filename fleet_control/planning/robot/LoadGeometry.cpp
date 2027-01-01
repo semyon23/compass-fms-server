@@ -137,7 +137,7 @@ std::expected<RobotInputs, RobotIssue> prepare_robot(const RobotProfile& profile
     const auto& source = profile.identity;
     if (observation.robot_id != source.robot_id)
         return std::unexpected(RobotIssue{RobotError::WrongRobot, observation.robot_id, "robot_id"});
-    if (observation.factsheet_at != source.factsheet_at)
+    if (observation.factsheet_at != source.factsheet_at || observation.document_revision != source.document_revision)
         return std::unexpected(RobotIssue{RobotError::StaleFactsheet, source.robot_id, "factsheet_received_at"});
 
     RobotInputs result;

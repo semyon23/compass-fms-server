@@ -31,6 +31,15 @@ traffic_planning_core::BaseHorizon base_horizon(const compass_config::Traffic& t
     return {traffic.base_length_m, traffic.base_extension_threshold_m};
 }
 
+Search search_options(const compass_config::Traffic& traffic) {
+    return {traffic.pbs_max_branches, traffic.route_switch_margin, traffic.max_priority_passes};
+}
+
+assignment::Policy assignment_policy(const compass_config::Missions& settings, snapshots::Milliseconds approach_window) {
+    return {approach_window, settings.assignment_time_limit,
+            settings.protection_after_skips, settings.protection_after_wait};
+}
+
 AutomaticPlanning movement_cycle(const compass_config::Control& control, std::string dispatch_instance,
                                   double idle_tolerance_m, std::function<void(MapResult<>)> assessed) {
     const auto& traffic = control.traffic;
@@ -39,8 +48,7 @@ AutomaticPlanning movement_cycle(const compass_config::Control& control, std::st
     settings.state_timeout = control.monitoring.state_timeout;
     settings.idle_tolerance_m = idle_tolerance_m;
     settings.minimum_robot_gap_m = traffic.minimum_robot_gap_m;
-    Search search{traffic.pbs_max_branches, traffic.route_switch_margin, traffic.max_priority_passes};
-    return {std::move(settings), search, std::move(assessed)};
+    return {std::move(settings), search_options(traffic), std::move(assessed)};
 }
 
 namespace {
@@ -212,6 +220,17 @@ MapResult<> PlanningRuntime::add(traffic_planning_core::PlanningEnvironment envi
 PlanningRegistry& PlanningRuntime::registry() { return impl_->registry; }
 
 asio::any_io_executor PlanningRuntime::executor() { return impl_->pool.get_executor(); }
+
+void PlanningRuntime::reconfigure(const compass_config::Control& config) {
+    if (impl_->stopped) return;
+    impl_->interval = config.traffic.planning_review_interval;
+    impl_->registry.default_horizon(base_horizon(config.traffic));
+    for (auto& [id, channel] : impl_->channels) {
+        if (!channel.automatic) continue;
+        channel.automatic->reconfigure(config);
+        notify(id);
+    }
+}
 
 void PlanningRuntime::notify(const std::string& id) {
     auto channel = impl_->channels.find(id);

@@ -72,6 +72,23 @@ TEST_CASE("A reconnect accepts one verified observation even with a reset header
     CHECK_FALSE(map.needs_review());
 }
 
+TEST_CASE("Contradictory execution evidence withdraws a staged recovery before release") {
+    PlanningRegistry registry;
+    auto& map = add(registry);
+    park(map);
+    review(map);
+    auto loss = interrupt(map);
+    map.stage_recovery(loss, {response(), recovery::Parked{}}, after_break().clock, 500ms).value();
+    REQUIRE(map.recovery_staged(loss));
+    map.recovery_mismatch(loss);
+    CHECK(map.robot_review("R6").mismatch);
+    CHECK_FALSE(map.recovery_staged(loss));
+    CHECK(map.recovering("R6"));
+    map.stage_recovery(loss, {response(), recovery::Parked{}}, after_break().clock, 500ms).value();
+    verify(map);
+    CHECK_FALSE(map.robot_review("R6").mismatch);
+}
+
 TEST_CASE("A stale or contradictory reply never clears protection") {
     PlanningRegistry registry;
     auto& map = add(registry);
@@ -102,6 +119,14 @@ TEST_CASE("The second outage invalidates both the prepared State and its in-flig
     map.stage_recovery(first, {response(), recovery::Parked{}}, after_break().clock, 500ms).value();
     const auto work = map.begin(after_break()).value();
     auto second = map.interrupt("R6", "dispatch-1", 2020ms, Cause::LinkLost).value();
+    const auto interrupted = map.traffic_frame();
+    CHECK_FALSE(interrupted.complete);
+    CHECK(interrupted.interruptions.at("R6") == second);
+    map.recovery_mismatch(first);
+    CHECK_FALSE(map.robot_review("R6").mismatch);
+    CHECK(map.robot_review("R6").interruption == second);
+    CHECK(map.robot_review("R6").protected_execution);
+    CHECK(interrupted.interruptions.at("R6")->loss.source.sequence != first->loss.source.sequence);
     fails_with(map.finish(work->assess({256}), 2020ms), MapFailure::OutdatedResult);
     fails_with(map.stage_recovery(first, {response(), recovery::Parked{}}, after_break().clock, 500ms),
                MapFailure::StaleRecovery);
@@ -109,6 +134,8 @@ TEST_CASE("The second outage invalidates both the prepared State and its in-flig
     map.stage_recovery(second, {response(5), recovery::Parked{}}, after_break().clock, 500ms).value();
     verify(map);
     CHECK(map.observation("R6")->state.stamp.session.observation_epoch == 5);
+    CHECK(map.robot_review("R6").interruption == second);
+    CHECK(map.robot_review("R6").verified);
 }
 
 TEST_CASE("New information or expiry during verification keeps the last committed protection") {

@@ -209,11 +209,17 @@ TEST_CASE("Renewal waits for a confirmed clearance and needs no new follower Sta
     CHECK(stopped.blocked.front().robot == "R6");
     CHECK(stopped.blocked.front().owner == "R7");
     CHECK_FALSE(stopped.blocked.front().owner_idle);
+    const auto first_wait = map.traffic_frame().journeys.at("R6").history.wait;
+    REQUIRE(first_wait);
     const auto sequence = map.observation("R6")->sequence;
     later.clock.elapsed += 4s;
     later.clock.wall += 4s;
     const auto unchanged = consider(map, later);
     CHECK(plan_for(*unchanged, "R6").required.empty());
+    const auto still_waiting = map.traffic_frame().journeys.at("R6").history.wait;
+    REQUIRE(still_waiting);
+    CHECK(still_waiting->since == first_wait->since);
+    CHECK(still_waiting->reason_since == first_wait->reason_since);
 
     auto state = map.observation("R7")->state;
     ++state.stamp.header_id;

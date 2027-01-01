@@ -53,6 +53,35 @@ TEST_CASE("Only a live State with a matching passport can seed the Control obser
     CHECK(std::get<Problem>(result.error()).issue == expected);
 }
 
+TEST_CASE("A repeated robot status preserves both Dispatch clocks without inventing a reply") {
+    auto status = live_robot();
+    status.set_registration_id("reg6");
+    auto* sample = status.mutable_observed_order()->mutable_sample();
+    sample->set_received_tick_us(900);
+    sample->set_header_id(11);
+    const auto state = read_live_state("dispatch", profile(), status).value();
+    CHECK(state.stamp.dispatch_tick_us == 900);
+    CHECK(state.stamp.registration == "reg6");
+    CHECK_FALSE(order_timing("dispatch", status));
+    auto* order = status.mutable_order_timing();
+    order->set_observation_epoch(3);
+    order->set_mission_id("M");
+    order->set_order_id("M-step");
+    order->set_queued_tick_us(1000);
+    *order->mutable_queued_at() = status.last_state_at();
+    const auto sent = order_timing("dispatch", status);
+    REQUIRE(sent);
+    CHECK_FALSE(sent->ack_at);
+    order->set_header_id(12);
+    order->set_acknowledged_tick_us(1200);
+    *order->mutable_acknowledged_at() = status.last_state_at();
+    CHECK_FALSE(order_timing("dispatch", status)->ack_us);
+    sample->set_header_id(12);
+    CHECK(order_timing("dispatch", status)->ack_us == 1200);
+    sample->set_observation_epoch(4);
+    CHECK_FALSE(order_timing("dispatch", status));
+}
+
 TEST_CASE("State power distinguishes missing, zero, invalid and charging with passport thresholds") {
     auto status = live_robot();
     CHECK_FALSE(read_live_state("dispatch", profile(), status).value().facts.charge_percent);

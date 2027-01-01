@@ -2,6 +2,111 @@
 
 #include "../include/RobotStatusBuilder.hpp"
 #include "../include/ChargingStop.hpp"
+#include "../include/OperatorEvidence.hpp"
+
+TEST_CASE("Dispatch records the first matching State after enqueueing an order update", "[metrics]") {
+    fms::v1::RobotStatus status;
+    status.mutable_last_state_at()->set_seconds(1234);
+    auto* timing = status.mutable_order_timing();
+    timing->set_order_id("M-1");
+    timing->set_update_id(5);
+    timing->set_observation_epoch(3);
+    timing->mutable_queued_at()->set_seconds(1233);
+    timing->set_queued_tick_us(1000);
+    auto* observed = status.mutable_observed_order();
+    observed->set_order_id("M-1");
+    observed->set_update_id(5);
+    auto* state = observed->mutable_sample();
+    state->set_observation_epoch(3);
+    state->set_received_tick_us(1250);
+    state->set_header_id(15);
+    auto other = status;
+    SECTION("old version") { other.mutable_observed_order()->set_update_id(4); }
+    SECTION("newer version") { other.mutable_observed_order()->set_update_id(6); }
+    SECTION("wrong order") { other.mutable_observed_order()->set_order_id("M-2"); }
+    SECTION("reconnection") { other.mutable_observed_order()->mutable_sample()->set_observation_epoch(4); }
+    SECTION("earlier State") { other.mutable_observed_order()->mutable_sample()->set_received_tick_us(999); }
+    record_order_ack(other);
+    CHECK_FALSE(other.order_timing().has_acknowledged_at());
+    record_order_ack(status);
+    state->set_received_tick_us(3000);
+    state->set_header_id(16);
+    record_order_ack(status);
+    REQUIRE(timing->has_acknowledged_at());
+    CHECK(timing->header_id() == 15);
+    CHECK(timing->acknowledged_tick_us() == 1250);
+}
+
+TEST_CASE("A charging stop result needs the exact action and State from the sending session", "[charging]") {
+    fms::v1::RobotStatus status;
+    status.mutable_power()->set_charging(true);
+    status.mutable_last_state_at()->set_seconds(1234);
+    auto* sample = status.mutable_observed_order()->mutable_sample();
+    sample->set_header_id(21);
+    sample->set_observation_epoch(3);
+    auto* stop = status.mutable_charging_stop();
+    stop->set_observation_epoch(3);
+    stop->set_action_id("stop-1");
+    vda5050::ActionState action;
+    action.action_id = "stop-1";
+    action.action_type = "stopCharging";
+    action.action_status = vda5050::ActionStatus::Finished;
+
+    SECTION("late State") { CHECK_FALSE(record_charging_stop(action, 20, status)); }
+    SECTION("another session") {
+        sample->set_observation_epoch(4);
+        CHECK_FALSE(record_charging_stop(action, 21, status));
+    }
+    SECTION("another action") {
+        action.action_id = "stop-2";
+        CHECK_FALSE(record_charging_stop(action, 21, status));
+    }
+    SECTION("failure is terminal and does not change power telemetry") {
+        action.action_status = vda5050::ActionStatus::Failed;
+        REQUIRE(record_charging_stop(action, 21, status));
+        CHECK(stop->observed_at().seconds() == 1234);
+        action.action_status = vda5050::ActionStatus::Finished;
+        CHECK_FALSE(record_charging_stop(action, 21, status));
+        CHECK(stop->result() == fms::v1::ACTION_STATUS_FAILED);
+    }
+    SECTION("completion is independent of power telemetry") {
+        REQUIRE(record_charging_stop(action, 21, status));
+        CHECK(stop->result() == fms::v1::ACTION_STATUS_FINISHED);
+    }
+    CHECK(status.power().charging());
+}
+
+TEST_CASE("Operator dispatch fences the observation, order and Dispatch instance", "[operator]") {
+    fms::dispatch::v1::OperatorContext context;
+    context.set_command_id("op-first");
+    context.set_dispatch_instance("one");
+    context.set_header_id(0);
+    context.set_observation_epoch(4);
+    fms::v1::RobotStatus state;
+    auto* sample = state.mutable_observed_order()->mutable_sample();
+    sample->set_observation_epoch(4);
+    REQUIRE(operator_evidence::current(context, state, "one", true));
+    CHECK_FALSE(operator_evidence::current(context, state, "two", true));
+    SECTION("second outage") { sample->set_observation_epoch(5); }
+    SECTION("new assignment") { state.set_mission_id("M"); }
+    SECTION("newer status") { sample->set_header_id(1); }
+    SECTION("missing header") { context.clear_header_id(); }
+    CHECK_FALSE(operator_evidence::current(context, state, "one", true));
+}
+
+TEST_CASE("Only unambiguous instant action evidence can confirm an operator command", "[operator]") {
+    vda5050::State state;
+    auto& reply = state.instant_action_states.emplace_back();
+    reply.action_id = "op-first";
+    reply.action_type = "startPause";
+    REQUIRE(operator_evidence::matches(state, reply, "startPause"));
+    CHECK_FALSE(operator_evidence::matches(state, reply, "stopPause"));
+    auto other = reply;
+    other.action_id = "op-second";
+    CHECK_FALSE(operator_evidence::matches(state, other, "startPause"));
+    state.instant_action_states.push_back(state.instant_action_states.front());
+    CHECK_FALSE(operator_evidence::matches(state, state.instant_action_states.front(), "startPause"));
+}
 
 TEST_CASE("A charging stop stays bound to one live robot observation", "[charging]") {
     fms::dispatch::v1::StopChargingRequest request;

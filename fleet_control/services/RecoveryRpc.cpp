@@ -124,6 +124,7 @@ asio::awaitable<bool> close_commands(Services& services, Closure request, fms::v
 
 bool same_job(const Mission& left, const Mission& right) {
     if (left.id != right.id || left.robot_id != right.robot_id || left.created_at_ms != right.created_at_ms ||
+        left.queued_at() != right.queued_at() || left.trace.attempt_id != right.trace.attempt_id ||
         !same_request(left, right)) return false;
     for (std::size_t i = 0; i < left.steps.size(); ++i)
         if (left.steps[i].inferred_drop_mission_id != right.steps[i].inferred_drop_mission_id) return false;

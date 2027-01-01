@@ -24,7 +24,7 @@ struct MissionFilter {
 };
 
 
-// false for an already committed final. Its history was written in the same transaction.
+// A replay of a versioned document or a final returns false. Its events are already stored.
 bool save_mission(pqxx::work& tx, const dbv1::MissionRecord& mission, bool create_once = false);
 
 // События миссии (c3) — по порядку. В одной транзакции с save_mission и после неё: внешний ключ на missions.
@@ -32,6 +32,7 @@ bool save_mission(pqxx::work& tx, const dbv1::MissionRecord& mission, bool creat
 void insert_mission_events(pqxx::work& tx, const std::string& mission_id,
                            const google::protobuf::RepeatedPtrField<dbv1::MissionEvent>& events);
 
+std::optional<dbv1::MissionRecord> select_display_mission(pqxx::work& tx, const std::string& id);
 std::optional<dbv1::MissionRecord> select_mission(pqxx::work& tx, const std::string& mission_id);
 
 std::vector<dbv1::MissionRecord> select_active_missions(pqxx::work& tx);

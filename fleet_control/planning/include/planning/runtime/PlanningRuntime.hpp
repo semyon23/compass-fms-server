@@ -72,6 +72,9 @@ struct AutomaticPlanning {
 };
 
 // Параметры прошли проверку при чтении конфигурации. Часы и номер снимка задаёт владелец.
+[[nodiscard]] Search search_options(const compass_config::Traffic& traffic);
+[[nodiscard]] assignment::Policy assignment_policy(const compass_config::Missions& settings,
+                                                    snapshots::Milliseconds approach_window);
 [[nodiscard]] traffic_planning_core::BaseHorizon base_horizon(const compass_config::Traffic& traffic);
 [[nodiscard]] AutomaticPlanning movement_cycle(const compass_config::Control& control,
                                                 std::string dispatch_instance, double idle_tolerance_m,
@@ -111,6 +114,7 @@ public:
     [[nodiscard]] boost::asio::any_io_executor executor();
     [[nodiscard]] MapResult<> attach(const std::string& id, std::optional<AutomaticPlanning> automatic);
     void detach(const std::string& id);
+    void reconfigure(const compass_config::Control& config);
     void notify(const std::string& id);
 
     // На автоматической карте запросы расчёта формирует только владелец.

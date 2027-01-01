@@ -33,6 +33,17 @@ void MapStore::stop() {
     for (auto& [id, timer] : reloads_) timer.cancel();
 }
 
+fleet_control::planning::MapApplication MapStore::application(const std::string& map) const {
+    auto view = planning_.application(map);
+    if (const auto* record = find(map)) view.saved_version = record->version;
+    return view;
+}
+
+bool MapStore::active(const std::string& map) const {
+    const auto* graph = find(map);
+    return graph && planning_.network(map, graph->version);
+}
+
 MapLocation MapStore::locate(const std::string& map, const std::string& node) const {
     if (!loaded_) return std::unexpected(LocationIssue::Loading);
     if (uncertain(map)) return std::unexpected(LocationIssue::Reconciling);
@@ -73,12 +84,10 @@ void MapStore::put(const dbv1::MapRecord& record, DraftMap graph, nlohmann::json
     const auto id = graph.map_id;
     graph.version = record.version();
     if (const auto it = maps_.find(id); it != maps_.end()) {
-        const auto& original = it->second.created_at;
-        if (original.seconds() != record.created_at().seconds() || original.nanos() != record.created_at().nanos())
-            planning_.remove(id);
+        if (it->second.instance != record.map_instance_id()) planning_.remove(id);
     }
     planning_.save(id, graph.version, std::move(document));
-    maps_.insert_or_assign(id, Map{record.created_at(), std::move(graph)});
+    maps_.insert_or_assign(id, Map{record.map_instance_id(), std::move(graph)});
     access_.reconciled(id);
     if (on_map_loaded) on_map_loaded(id);
     if (on_change) on_change();
@@ -155,10 +164,9 @@ void MapStore::add_record(const dbv1::MapRecord& map) {
     auto body = nlohmann::json::parse(map.body_json(), nullptr, false);
     MapCheck check = validate_map(body);
     if (!check.errors.empty()) {
-        planning_.suspend(map.map_id());
-        maps_.erase(map.map_id());
-        access_.reconciled(map.map_id());
-        if (on_change) on_change();
+        DraftMap placeholder;
+        placeholder.map_id = map.map_id();
+        put(map, std::move(placeholder), std::move(body));
         spdlog::warn("[map_store] map {} v{} is not usable for routes: {}", map.map_id(), map.version(),
                      check.errors.front());
         return;

@@ -141,6 +141,7 @@ struct ControlSettings {
 
 [[nodiscard]] DatabaseSettings load_database(const std::filesystem::path& path);
 [[nodiscard]] DispatchSettings load_dispatch(const std::filesystem::path& path);
+[[nodiscard]] ControlSettings control_settings(const FmsConfig& config);
 [[nodiscard]] ControlSettings load_control(const std::filesystem::path& path);
 
 [[nodiscard]] FmsConfig parse_fms(std::string_view yaml);

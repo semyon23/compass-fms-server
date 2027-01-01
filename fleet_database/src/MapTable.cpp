@@ -8,7 +8,7 @@ namespace
     constexpr const char* kColumns =
         "map_id, name, version, body::text, "
         "(extract(epoch FROM created_at) * 1000)::bigint, "
-        "(extract(epoch FROM updated_at) * 1000)::bigint";
+        "(extract(epoch FROM updated_at) * 1000)::bigint, map_instance_id::text";
 
     dbv1::MapRecord row_to_map(pqxx::row_ref row)
     {
@@ -19,6 +19,7 @@ namespace
         map.set_body_json(row[3].as<std::string>());
         *map.mutable_created_at() = TimeUtil::MillisecondsToTimestamp(row[4].as<long long>());
         *map.mutable_updated_at() = TimeUtil::MillisecondsToTimestamp(row[5].as<long long>());
+        map.set_map_instance_id(row[6].as<std::string>());
         return map;
     }
 } // namespace
@@ -38,7 +39,7 @@ std::optional<dbv1::MapRecord> select_map(pqxx::work& tx, const std::string& map
         return std::nullopt;
     }
     dbv1::MapRecord map = row_to_map(rows[0]);
-    map.set_image(rows[0][6].as<std::string>());
+    map.set_image(rows[0][7].as<std::string>());
     return map;
 }
 
@@ -54,8 +55,8 @@ MapUpdateResult update_map(pqxx::work& tx, const dbv1::MapRecord& map, uint32_t 
     // Проверка версии и запись — одним запросом: между ними никто не вклинится
     auto rows = tx.exec(std::string("UPDATE maps SET name = $2, body = $3::jsonb, image = COALESCE($4, image), "
                                     "version = version + 1, updated_at = now() "
-                                    "WHERE map_id = $1 AND version = $5 RETURNING ") + kColumns,
-                        pqxx::params{map.map_id(), map.name(), map.body_json(), new_image, expected_version});
+                                    "WHERE map_id = $1 AND version = $5 AND map_instance_id::text = $6 RETURNING ") + kColumns,
+                        pqxx::params{map.map_id(), map.name(), map.body_json(), new_image, expected_version, map.map_instance_id()});
     if (!rows.empty()) {
         return {MapUpdateResult::Updated, row_to_map(rows[0])};
     }

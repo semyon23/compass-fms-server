@@ -73,11 +73,13 @@ struct StationRequirements {
     // Control разворачивает группы. Пустой список запрещает доступ, отсутствие снимает ограничение.
     std::optional<std::vector<std::string>> allowed_robot_ids;
     std::vector<std::string> allowed_robot_classes;
+    bool operator==(const StationRequirements&) const = default;
 };
 
 struct Arrival {
     std::string node_id;
     StationRequirements station;
+    bool operator==(const Arrival&) const = default;
 };
 
 enum class LoadAction { Pick, Drop };
@@ -92,6 +94,7 @@ struct MissionStep {
     std::vector<Arrival> arrivals;
     std::vector<ActionSignature> required_actions;
     std::vector<LoadOperation> load_operations;
+    bool continues_visit{}; // Same stop and approach, separate execution command.
 };
 
 struct MissionRequirements {

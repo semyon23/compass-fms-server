@@ -82,6 +82,52 @@ const snapshots::Observation* MapPlanningContext::observation(const std::string&
     return &*it->second.history.latest();
 }
 
+bool MapPlanningContext::can_change_map(const std::string& id) const {
+    if (!inventory_ready() || has_replacement()) return false;
+    const auto found = robots_.find(id);
+    if (found == robots_.end()) return !tracks_robot(id) && !state_->unreconciled.contains(id);
+    const auto& robot = found->second;
+    if (robot.pending || robot.binding || robot.move || robot.load || robot.recovery_hold ||
+        robot.retired || robot.completion || robot.awaiting_pick_state || !robot.history.latest()) return false;
+    // При обрыве связи сохраняем последнее известное место. История до обрыва должна быть полной.
+    const auto pending_recovery = recoveries_.find(id);
+    if (pending_recovery != recoveries_.end()) {
+        if (pending_recovery->second.ticket->cause != recovery::Cause::LinkLost || pending_recovery->second.staged) return false;
+    } else if (!robot.verified || state_->unreconciled.contains(id)) return false;
+    const auto& facts = robot.history.latest()->state.facts;
+    if (!facts.idle || facts.driving || facts.operating || facts.route_pending || facts.next_edge ||
+        !facts.mission_id.empty() || facts.speed_mps.value_or(0.) != 0. || facts.angular_speed.value_or(0.) != 0.)
+        return false;
+    if (std::ranges::any_of(state_->returns, [&](const auto& exit) { return exit.robot_id == id; })) return false;
+    const auto it = state_->reservations.robots.find(id);
+    if (it == state_->reservations.robots.end()) return true;
+    const auto& record = it->second;
+    return !record.route && record.committed.empty() && record.occupancy && record.occupancy->stationary;
+}
+
+bool MapPlanningContext::confirm_departure(const std::string& id) {
+    if (!can_change_map(id)) return false;
+    auto next = std::make_shared<traffic::PlanningState>(*state_);
+    next->observations.erase(id);
+    next->reservations.robots.erase(id);
+    next->commands.erase(id);
+    next->unreconciled.erase(id);
+    next->connection_losses.erase(id);
+    next->requested_base_ends.erase(id);
+    next->base_dependencies.reset();
+    std::erase_if(next->queue, [&](const auto& entry) { return entry.first.passage.robot_id == id; });
+    std::erase_if(next->flow.waiting_since, [&](const auto& entry) { return entry.first.robot_id == id; });
+    for (auto& entry : next->flow.occupied) entry.second.erase(id);
+    std::erase_if(next->flow.occupied, [](const auto& entry) { return entry.second.empty(); });
+    state_ = std::move(next);
+    robots_.erase(id);
+    recoveries_.erase(id);
+    pending_validation_.reset();
+    movements_.reset();
+    inputs_changed();
+    return true;
+}
+
 MapResult<MapPlanningContext::Robot*> MapPlanningContext::verified_robot(const std::string& id) {
     const auto it = robots_.find(id);
     if (it == robots_.end()) return std::unexpected(PlanningFailure{MapFailure::UnknownRobot, id});
@@ -132,6 +178,7 @@ MapResult<snapshots::Change> MapPlanningContext::accept_state(snapshots::LiveSta
     if (*change == snapshots::Change::Duplicate || *change == snapshots::Change::OutOfOrder) return *change;
     const bool changed = !robot.verified || robot.awaiting_pick_state || *change == snapshots::Change::Updated;
     robot.awaiting_pick_state = false;
+    if (*change == snapshots::Change::Updated) timeline_.changed(id, robot.history.latest()->state.stamp);
     if (changed) {
         ++robot.revision;
         if (robot.move && robot.verified) traffic_changed();

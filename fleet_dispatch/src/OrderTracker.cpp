@@ -62,7 +62,7 @@ void OrderTracker::on_state(const vda5050::State& state) {
     //    робот может ещё ехать — ждём, пока он закончит, иначе следующий order наткнётся на занятого робота
     for (const auto& action_state : state.action_states) {
         auto it = actions_.find(action_state.action_id);
-        if (it != actions_.end()) {
+        if (it != actions_.end() && it->second != vda5050::ActionStatus::Failed) {
             it->second = action_state.action_status;
         }
     }
