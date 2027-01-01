@@ -1,4 +1,6 @@
 #include "MissionRunner.hpp"
+#include "missions/MissionLifecycle.hpp"
+#include "missions/DispatchStatus.hpp"
 #include "missions/FinishingMove.hpp"
 #include "missions/BaseLog.hpp"
 #include "fleet/Availability.hpp"
@@ -56,11 +58,6 @@ void log_failure(std::exception_ptr error) {
     } catch (const std::exception& e) {
         spdlog::error("[runner] coroutine failed: {}", e.what());
     }
-}
-
-// "MISSION_STATE_RUNNING" → "RUNNING": имена proto-enum'ов совпадают с контрактом, без префикса
-std::string without_prefix(const std::string& name, std::string_view prefix) {
-    return name.starts_with(prefix) ? name.substr(prefix.size()) : name;
 }
 
 std::optional<int64_t> millis(const google::protobuf::Timestamp& time) {
@@ -193,7 +190,7 @@ asio::awaitable<void> MissionRunner::send(std::string mission_id, std::string st
         initial ? &*initial : nullptr, follow_up ? &*follow_up : nullptr);
     if (!built) {
         sending_.erase(mission_id);
-        finish(*mission, "FAILED", MissionError{"NO_ROUTE", why});
+        finish(*mission, MissionError{"NO_ROUTE", why});
         co_return;
     }
 
@@ -333,7 +330,7 @@ asio::awaitable<void> MissionRunner::send(std::string mission_id, std::string st
         }
         case grpc::StatusCode::INVALID_ARGUMENT:
         case grpc::StatusCode::UNIMPLEMENTED:
-            finish(*mission, "FAILED", MissionError{
+            finish(*mission, MissionError{
                 "INTERNAL", "dispatch rejected the mission: " + status.error_message()});
             break;
         default:
@@ -509,64 +506,12 @@ bool MissionRunner::update_plan(Plan& plan, const fms1::MissionStatus& status,
 
 // ==================================================================== статусы
 
-void MissionRunner::copy_status(Mission& mission, const fms1::MissionStatus& status) {
-    const auto old_state = mission.state;
-    mission.state = without_prefix(fms1::MissionState_Name(status.state()), "MISSION_STATE_");
-    // Старый RUNNING не отменяет намерение оператора.
-    // Терминальный COMPLETED/FAILED/CANCELED сохраняем как фактический итог.
-    if (old_state == "CANCELING" && !mission.finished()) {
-        mission.state = "CANCELING";
-    }
-
-    if (!mission.started_at_ms) {
-        mission.started_at_ms = millis(status.started_at());
-    }
-    if (auto finished = millis(status.finished_at())) {
-        mission.finished_at_ms = finished;
-    }
-    // current_node_id — "sN": номер шага
-    mission.current_step.reset();
-    if (status.current_node_id().starts_with('s')) {
-        mission.current_step = std::stoi(status.current_node_id().substr(1));
-    }
-
-    for (const auto& step : status.steps()) {
-        if (!step.node_id().starts_with('s')) {
-            continue;
-        }
-        const auto index = static_cast<size_t>(std::stoi(step.node_id().substr(1)));
-        if (index >= mission.step_states.size()) {
-            continue;
-        }
-        StepState& state = mission.step_states[index];
-        state.state = without_prefix(fms1::StepState_Name(step.state()), "STEP_STATE_");
-        state.started_at_ms = millis(step.started_at());
-        state.finished_at_ms = millis(step.finished_at());
-        state.waiting_for_traffic = step.has_move() && step.move().waiting_for_release();
-        state.actions = json::array();
-        for (const auto& action : step.actions()) {
-            state.actions.push_back({{"actionId", action.action_id()},
-                                     {"actionType", action.action_type()},
-                                     {"status", without_prefix(fms1::ActionStatus_Name(action.status()), "ACTION_STATUS_")}});
-        }
-
-    }
-    if (status.has_error()) {
-        mission.error = MissionError{without_prefix(fms1::MissionErrorCode_Name(status.error().code()), "MISSION_ERROR_CODE_"),
-                                     status.error().message()};
-    }
-}
-
 void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, std::uint64_t final_version) {
 
-    if (mission.finished() || status.robot_id() != mission.robot_id) {
-        return;
-    }
-
-    if (status.mission_id() != mission.id) return;
-    const bool final = status.state() == fms1::MISSION_STATE_COMPLETED ||
-                       status.state() == fms1::MISSION_STATE_FAILED ||
-                       status.state() == fms1::MISSION_STATE_CANCELED;
+    if (mission.finished()) return;
+    auto projected = dispatch_status::project(mission, status);
+    if (!projected) return;
+    const bool final = projected->finished();
     if (!final_version && (final || checkpoint_jobs_.contains(mission.id))) {
         auto last = waiting_plans_.find(mission.id);
         if (last == waiting_plans_.end() ||
@@ -641,7 +586,7 @@ void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, s
     const std::string old_state = mission.state;
 
     const auto old_step = mission.current_step;
-    copy_status(mission, status);
+    mission = std::move(*projected);
 
     // Изменение MoveProgress может не затронуть документ миссии.
     if (mission.state != "RUNNING") {
@@ -671,13 +616,12 @@ void MissionRunner::apply(Mission& mission, const fms1::MissionStatus& status, s
 }
 
 void MissionRunner::back_to_queue(Mission& mission, const std::string& why) {
-    spdlog::warn("[runner] mission {} back to the queue ({}): {}", mission.id, mission.robot_id, why);
+    const auto robot = mission.robot_id;
+    if (!mission_lifecycle::return_unstarted(mission)) return;
+    spdlog::warn("[runner] mission {} back to the queue ({}): {}", mission.id, robot, why);
     checkpoint_jobs_.erase(mission.id);
     wake_traffic(Wake::Cause::Context);
     uncertain_.erase(mission.id);
-    mission.state = "QUEUED";
-    mission.robot_id.clear();
-    mission.assigned_at_ms.reset();
 
     plans_.erase(mission.id);
     waiting_plans_.erase(mission.id);
@@ -686,17 +630,10 @@ void MissionRunner::back_to_queue(Mission& mission, const std::string& why) {
     missions_.changed(mission, why);
 }
 
-void MissionRunner::finish(Mission& mission, const std::string& state, std::optional<MissionError> error, const std::string& why) {
-    mission.state = state;
-    mission.finished_at_ms = now_ms();
+void MissionRunner::finish(Mission& mission, std::optional<MissionError> error, const std::string& why) {
+    mission_lifecycle::finish_unstarted(mission, std::move(error), now_ms());
     wake_traffic(Wake::Cause::Context);
-    mission.error = std::move(error);
-    for (auto& step : mission.step_states) {
-        if (step.state == "PENDING" || step.state == "RUNNING") {
-            step.state = "CANCELED";
-        }
-    }
-    spdlog::info("[runner] mission {} {}{}", mission.id, state, mission.error ? ": " + mission.error->message : "");
+    spdlog::info("[runner] mission {} {}{}", mission.id, mission.state, mission.error ? ": " + mission.error->message : "");
     const std::string robot_id = mission.robot_id;
     plans_.erase(mission.id);
     waiting_plans_.erase(mission.id);
@@ -1071,6 +1008,7 @@ asio::awaitable<void> MissionRunner::restore(std::string mission_id, Job job, st
     plan.last_node = plan.routes[current].front();
 
     const auto live = latest->second;
+    if (!dispatch_status::project(*mission, live)) co_return;
     update_plan(plan, live);
     if (job) {
         const auto previous = plans_.find(mission_id);
@@ -1118,8 +1056,7 @@ asio::awaitable<grpc::Status> MissionRunner::cancel(const std::string& mission_i
             next_.erase(it);
 
             if (Mission* mission = missions_.find(mission_id)) {
-                finish(
-                    *mission, "CANCELED", std::nullopt,
+                finish(*mission, std::nullopt,
                     "canceled by operator");
             }
 
@@ -1671,10 +1608,9 @@ ControlCommandJournal::Handle MissionRunner::stage_command(
 asio::awaitable<grpc::Status> MissionRunner::journaled_cancel(std::string id, std::string reason) {
     auto* mission = missions_.find(id);
     if (!mission || mission->finished()) co_return grpc::Status::OK;
-    if (mission->state != "CANCELING") {
-        mission->state = "CANCELING";
-        missions_.changed(*mission, reason);
-    }
+    const auto cancellation = mission_lifecycle::request_cancel(*mission, now_ms());
+    if (cancellation != mission_lifecycle::Cancel::AlreadyRequested) missions_.changed(*mission, reason);
+    if (cancellation == mission_lifecycle::Cancel::ClosedInQueue) co_return grpc::Status::OK;
     if (!journal_loaded_) {
         co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "command journal is loading"};
     }
@@ -1721,7 +1657,7 @@ asio::awaitable<grpc::Status> MissionRunner::journaled_cancel(std::string id, st
         }
         // Намерение отмены уже надёжно записано. AddMission не вызывался.
         queue_checkpoint(id);
-        finish(*mission, "CANCELED", std::nullopt, "canceled before dispatch send");
+        finish(*mission, std::nullopt, "canceled before dispatch send");
         co_return grpc::Status::OK;
     }
     dpv1::CancelMissionResponse response;

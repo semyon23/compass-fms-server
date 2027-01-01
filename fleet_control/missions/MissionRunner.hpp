@@ -527,11 +527,10 @@ private:
     // Миссия для dispatch. nullopt и why — маршрута нет
     std::optional<fms::v1::Mission> build(const Mission& mission, const std::string& start_node, std::string& why,
                                          const InitialRoute* initial, const routing::Route* follow_up);
-    static void copy_status(Mission& mission, const fms::v1::MissionStatus& status);
     void apply(Mission& mission, const fms::v1::MissionStatus& status, std::uint64_t final_version = 0);   // статус из dispatch → документ
     void back_to_queue(Mission& mission, const std::string& why);
     // why — причина для истории (c3): нужна, когда нет error (отмена оператором)
-    void finish(Mission& mission, const std::string& state, std::optional<MissionError> error,
+    void finish(Mission& mission, std::optional<MissionError> error,
                 const std::string& why = "");
     // Текущая миссия робота закончилась: следующую — в dispatch (completed) или обратно в очередь
     void release_next(const std::string& robot_id, bool completed, const std::string& end_node);

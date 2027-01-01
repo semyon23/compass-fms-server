@@ -4,6 +4,7 @@
 #include "StartForecast.hpp"
 #include "ReadyMissionSelection.hpp"
 #include "missions/WorkPoint.hpp"
+#include "missions/MissionLifecycle.hpp"
 #include "missions/YieldPlanner.hpp"
 
 #include <algorithm>
@@ -28,12 +29,7 @@ constexpr auto kSafetyPeriod = std::chrono::seconds(5);
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
 void fail_no_route(MissionStore& missions, Mission& mission, const std::string& message) {
-    mission.state = "FAILED";
-    mission.finished_at_ms = now_ms();
-    mission.error = MissionError{"NO_ROUTE", message};
-    for (auto& step : mission.step_states) {
-        step.state = "CANCELED";
-    }
+    mission_lifecycle::finish_unstarted(mission, MissionError{"NO_ROUTE", message}, now_ms());
     spdlog::warn("[assigner] mission {} failed: {}", mission.id, message);
     missions.changed(mission);   // завершённая уходит из памяти: mission дальше не трогаем
 }
@@ -172,9 +168,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
         const bool stale = !scoped && mission->transit_yield && !runner_.transit_yield_current(*mission);
         const auto action = yielding::review_queued(*mission, idle_at, stale);
         if (action != yielding::QueuedAction::Keep) {
-            mission->state = "CANCELED";
-            mission->finished_at_ms = now_ms();
-            mission->step_states.front().state = "CANCELED";
+            mission_lifecycle::finish_unstarted(*mission, std::nullopt, now_ms());
             missions_.changed(*mission, action == yielding::QueuedAction::TransitExpired
                 ? "transit yield expired or parking requested" : "work point already clear");
             return true;
@@ -199,6 +193,11 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
         if (!job->requested_robot_id.empty()) requested.insert(job->requested_robot_id);
     std::map<std::string, traffic::AssignmentTraffic> traffic_by_map;
     const auto assign_idle = [&](Mission& mission, Candidate candidate, const Graph& graph) {
+        const auto& robot = free.at(candidate.robot_index);
+        if (!mission_lifecycle::assign(mission, robot.robot_id, now_ms())) {
+            spdlog::warn("[assigner] stale assignment {} to {}", mission.id, robot.robot_id);
+            return false;
+        }
         if (auto wait = arrivals_.find(mission.id); wait != arrivals_.end()) {
             spdlog::info("[assigner] arrival wait ended for {} expected={} selected={}",
                          mission.id, wait->second.robot, free[candidate.robot_index].robot_id);
@@ -211,11 +210,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
             batches_.started(mission, Clock::now(), now_ms());
         // При отказе dispatch заявка может вернуться до следующего прохода.
         turns_.keep_next(mission);
-        mission.state = "ASSIGNED";
-        mission.assigned_at_ms = now_ms();
-        const auto& robot = free[candidate.robot_index];
         const auto start_node = robot.last_node_id;
-        mission.robot_id = robot.robot_id;
         free_since_.erase(robot.robot_id);
         free.erase(free.begin() + static_cast<std::ptrdiff_t>(candidate.robot_index));
 
@@ -231,6 +226,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
             initial.emplace(MissionRunner::InitialRoute{graph.version, std::move(path), detour, candidate.require_exit});
         }
         runner_.start_mission(mission, start_node, scoped, std::move(initial));
+        return true;
     };
 
     std::unordered_set<std::string> working_maps;
@@ -491,7 +487,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
                         std::iter_swap(cursor, selected);
                         selected = cursor;
                     }
-                    assign_idle(**selected, std::move(*candidate), *graph);
+                    if (!assign_idle(**selected, std::move(*candidate), *graph)) return std::nullopt;
                     ++sent;
                 }
                 if (sent) {
@@ -508,7 +504,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
                     const auto first_id = oldest.id;
                     auto second_robot = pair->second_robot;
                     if (pair->first.robot_index < second_robot) --second_robot;
-                    assign_idle(oldest, std::move(pair->first), *graph);
+                    if (!assign_idle(oldest, std::move(pair->first), *graph)) return std::nullopt;
 
                     // Сначала зафиксировали выбор старшей. Повторно проверяем
                     // вторую заявку с учётом уже записанного намерения первого.
@@ -518,7 +514,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
                         if (second->overtaken) turns_.overtaken(*tail[*second->overtaken]);
                         const auto selected = cursor + 1 + static_cast<std::ptrdiff_t>(second->offset);
                         spdlog::info("[assigner] joint assignment {} and {}", first_id, (*selected)->id);
-                        assign_idle(**selected, std::move(second->candidate), *graph);
+                        if (!assign_idle(**selected, std::move(second->candidate), *graph)) return std::nullopt;
                         std::rotate(cursor + 1, selected, selected + 1);
                         ++cursor;
                     }
@@ -532,7 +528,7 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
         if (scoped || jobs.empty()) {
             auto fixed = evaluate(oldest, kInf, false);
             if (!fixed) continue;
-            assign_idle(oldest, std::move(*fixed), *graph);
+            if (!assign_idle(oldest, std::move(*fixed), *graph)) return std::nullopt;
             if (scoped) return std::nullopt;
             continue;
         }
@@ -572,8 +568,8 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
             spdlog::info("[assigner] mission {} gets priority after an overtake with a clear approach", oldest.id);
         }
         spdlog::info("[assigner] choice {} robot={} reason={}", (*cursor)->id, pick->start.robot, reason);
-        assign_idle(**cursor, Candidate{*index, pick->seconds, std::move(pick->route),
-                                        pick->nominal_seconds, pick->clear}, *graph);
+        if (!assign_idle(**cursor, Candidate{*index, pick->seconds, std::move(pick->route),
+                                        pick->nominal_seconds, pick->clear}, *graph)) return std::nullopt;
     }
     return next_deadline;
 }

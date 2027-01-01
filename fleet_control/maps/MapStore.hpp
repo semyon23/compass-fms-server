@@ -15,6 +15,7 @@
 #include "maps/Graph.hpp"
 #include "maps/MapAccess.hpp"
 #include "maps/MapLocation.hpp"
+#include "maps/MissionStops.hpp"
 #include "services/Services.hpp"
 #include "routing/Router.hpp"
 #include "traffic/FixedRouteGate.hpp"
@@ -36,6 +37,8 @@ public:
     [[nodiscard]] auto position(const std::string& id) { return access_.position(id); }
     [[nodiscard]] bool uncertain(const std::string& id) const { return access_.uncertain(id); }
     void reconcile(std::string id);
+    [[nodiscard]] std::optional<StopIssue> check_mission(const std::string& map,
+                                                          std::span<const std::string> stops) const;
     [[nodiscard]] MapLocation locate(const std::string& map, const std::string& node) const;
     const Graph* find(const std::string& map_id) const;
     routing::Router* router(const std::string& map_id);   // поиск пути по карте; nullptr — карты нет

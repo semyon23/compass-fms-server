@@ -48,6 +48,21 @@ MapLocation MapStore::locate(const std::string& map, const std::string& node) co
     return MapPosition{point.x, point.y, point.theta};
 }
 
+std::optional<StopIssue> MapStore::check_mission(const std::string& map, std::span<const std::string> stops) const {
+    if (!loaded_ || uncertain(map)) return StopIssue{StopIssue::Reason::Unavailable};
+    const auto* graph = find(map);
+    if (!graph) return StopIssue{StopIssue::Reason::UnknownMap};
+    if (const auto* network = planning_.network(map, graph->version)) return check_stops(*network, stops);
+
+    // Для черновика сохраняем диагностику конкретного поля. Маршрут по черновику не разрешаем.
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        const auto node = graph->find_node(stops[i]);
+        if (!node) return StopIssue{StopIssue::Reason::UnknownNode, i};
+        if (graph->arrival_nodes(*node).empty()) return StopIssue{StopIssue::Reason::InvalidStop, i};
+    }
+    return StopIssue{StopIssue::Reason::Unavailable};
+}
+
 const Graph* MapStore::find(const std::string& map_id) const {
     if (uncertain(map_id)) return nullptr;
     auto it = maps_.find(map_id);

@@ -7,6 +7,24 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_subdirectory(planning)
 
+add_library(fleet_control_missions STATIC
+        missions/Mission.cpp
+        missions/MissionCatalog.cpp
+        missions/MissionLifecycle.cpp
+        missions/MissionLoads.cpp
+)
+target_include_directories(fleet_control_missions PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fleet_control_missions PUBLIC nlohmann_json::nlohmann_json)
+
+add_library(fleet_control_mission_adapters STATIC
+        missions/MissionRecords.cpp
+        missions/DispatchStatus.cpp
+        maps/MissionStops.cpp
+)
+target_link_libraries(fleet_control_mission_adapters
+        PUBLIC fleet_control_missions proto_lib traffic_planning_core::traffic_planning_core
+)
+
 add_library(fleet_control_dispatch_adapter STATIC
         fleet/PlanningInputs.cpp
         fleet/PlanningObservations.cpp
@@ -45,7 +63,6 @@ add_executable(fleet_control fc_main.cpp
         maps/MapStore.cpp
         api/MapApi.cpp
         routing/Router.cpp
-        missions/Mission.cpp
         missions/MissionStore.cpp
         missions/ExecutionRecovery.cpp
         missions/RecoveryAssessment.cpp
@@ -166,6 +183,7 @@ add_executable(fleet_control fc_main.cpp
 )
 target_include_directories(fleet_control PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fleet_control PRIVATE
+        fleet_control_mission_adapters
         fleet_control_planning_runtime
         fleet_control_planning_inputs
         http_server
@@ -192,6 +210,10 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_planning_recovery.cpp
             unit_tests/test_router.cpp
             unit_tests/test_mission.cpp
+            unit_tests/test_mission_lifecycle.cpp
+            unit_tests/test_mission_records.cpp
+            unit_tests/test_dispatch_status.cpp
+            unit_tests/test_mission_stops.cpp
             unit_tests/test_assignment_choice.cpp
             unit_tests/test_candidate_evaluation.cpp
             unit_tests/test_ready_mission_selection.cpp
@@ -272,7 +294,6 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_recovery_admission.cpp
             routing/Router.cpp
             maps/Graph.cpp
-            missions/Mission.cpp
             missions/YieldPlanner.cpp
             missions/YieldRequest.cpp
             missions/WorkPoint.cpp
@@ -338,6 +359,7 @@ if(FMS_BUILD_TESTS)
     )
     target_include_directories(fleet_control_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(fleet_control_unit PRIVATE
+            fleet_control_mission_adapters
             Catch2::Catch2WithMain
             fleet_control_planning_inputs
             vda5050

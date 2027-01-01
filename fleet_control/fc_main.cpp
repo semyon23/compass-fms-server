@@ -137,7 +137,9 @@ int main(int argc, char** argv) {
         RobotApi robot_api{services, fleet_sync, availability, maps, journal, router};
         MapApi map_api{services, maps, journal, router, &runner};
         AlarmApi alarm_api{alarm_engine, router};
-        MissionApi mission_api{services, maps, missions, runner, router};
+        MissionApi mission_api{services, missions,
+            [&maps](const auto& map, auto stops) { return maps.check_mission(map, stops); },
+            [&runner](const std::string& id) { return runner.cancel(id); }, router};
         RouteApi route_api{runner, router};
         HttpServer http_server{{asio::ip::make_address(http.listen), http.client.port}, io_context, router};
 

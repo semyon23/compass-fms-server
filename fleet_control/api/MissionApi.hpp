@@ -1,29 +1,28 @@
-#ifndef FLEETMANAGERSYSTEM_MISSIONAPI_HPP
-#define FLEETMANAGERSYSTEM_MISSIONAPI_HPP
-
 #pragma once
 
 #include <boost/asio/awaitable.hpp>
+#include <functional>
 #include <string>
+
 #include "http_server.hpp"
-#include "maps/MapStore.hpp"
-#include "missions/MissionStore.hpp"
-#include "missions/MissionRunner.hpp"
+#include "maps/MissionStops.hpp"
 #include "services/Services.hpp"
 
-// Миссии (контракт UI, раздел 7.2): создание и отмена. Читает их UI из базы (GET /missions).
+class MissionStore;
+
 class MissionApi {
 public:
-    MissionApi(Services& services, MapStore& maps, MissionStore& missions, MissionRunner& runner, ApiRouter& router);
+    using CheckStops = std::function<std::optional<StopIssue>(const std::string&, std::span<const std::string>)>;
+    using Cancel = std::function<asio::awaitable<grpc::Status>(const std::string&)>;
+    MissionApi(Services& services, MissionStore& missions, CheckStops check, Cancel cancel, ApiRouter& router);
 
 private:
     asio::awaitable<HttpResponse> create_mission(const HttpRequest& req);
+    asio::awaitable<HttpResponse> submit(const HttpRequest& req, Mission mission);
     asio::awaitable<HttpResponse> cancel_mission(const HttpRequest& req, std::string mission_id);
 
     Services& services_;
-    MapStore& maps_;
     MissionStore& missions_;
-    MissionRunner& runner_;
+    CheckStops check_stops_;
+    Cancel cancel_;
 };
-
-#endif //FLEETMANAGERSYSTEM_MISSIONAPI_HPP

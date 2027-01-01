@@ -19,6 +19,8 @@ public:
     using Report = std::function<void(const std::string&, const std::string&)>;
     PlanningMaps(PlanningRegistry& registry, Report report);
 
+    [[nodiscard]] const traffic_planning_core::TransportNetwork* network(const std::string& id,
+                                                                         std::uint32_t version) const;
     [[nodiscard]] std::optional<MapPosition> position(const std::string& id, std::uint32_t version,
                                                       const std::string& node) const;
     void save(const std::string& id, std::uint32_t version, nlohmann::json document);

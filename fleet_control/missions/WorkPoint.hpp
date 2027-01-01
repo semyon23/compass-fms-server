@@ -1,6 +1,6 @@
 #pragma once
 
-#include "missions/Mission.hpp"
+#include "missions/MissionLoads.hpp"
 #include "traffic/GrantWait.hpp"
 #include "traffic/GrantWindow.hpp"
 #include "traffic/ParkingExit.hpp"
@@ -16,12 +16,7 @@ namespace traffic { struct TransitPassage; struct DetourObservation; }
 
 namespace work_point {
 
-struct Visit {
-    std::string map;
-    std::string node;
-    std::int64_t completed_at;
-    std::optional<TransitYieldContext> transit_yield{};
-};
+using Visit = MissionVisit;
 
 // Время первого подтверждения на этой границе и в этой попытке.
 class ApproachArrival {
@@ -84,9 +79,9 @@ bool rolling_entry(const Graph& graph, const traffic::GrantWindow& window,
 bool already_served(const Mission& waiting, std::size_t step, const Visit* visit,
                     std::span<Mission* const> active = {});
 
-std::string_view pickup_load(const MissionStep& step);
-const std::string& drop_source(const MissionStep& step);
-bool supplies(const Mission& source, const Mission& pickup, std::size_t step, bool completed);
+using mission_loads::pickup_load;
+using mission_loads::drop_source;
+using mission_loads::supplies;
 bool load_fits(const Mission& mission, const fms::v1::RobotStatus& robot);
 
 bool approach_cleared(const traffic::GrantWindow& window, std::span<const std::uint32_t> arrivals,

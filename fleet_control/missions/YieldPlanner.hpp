@@ -7,8 +7,6 @@
 #include <span>
 #include <string_view>
 
-namespace work_point { struct Visit; }
-
 namespace yielding {
 
 struct Position {
@@ -32,7 +30,7 @@ struct Boundary {
 
 // Запросы читают уже полученные данные. Не обращаются к БД или роботу.
 struct Observations {
-    std::function<const work_point::Visit*(const std::string&)> last_visit;
+    std::function<const MissionVisit*(const std::string&)> last_visit;
     std::function<bool(const Mission&)> confirmed;
     std::function<bool(const std::string&)> creating;
 };

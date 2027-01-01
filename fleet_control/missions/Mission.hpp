@@ -26,6 +26,7 @@ struct StepState {
     std::optional<int64_t> finished_at_ms;
     bool waiting_for_traffic = false;
     nlohmann::json actions = nlohmann::json::array();   // [{actionId, actionType, status}] — от dispatch
+    std::uint32_t attempts = 0;
 };
 
 struct MissionError {
@@ -39,6 +40,13 @@ struct TransitYieldContext {
     std::uint32_t revision = 0;
     std::int64_t until_ms = 0;
     bool operator==(const TransitYieldContext&) const = default;
+};
+
+struct MissionVisit {
+    std::string map;
+    std::string node;
+    std::int64_t completed_at;
+    std::optional<TransitYieldContext> transit_yield{};
 };
 
 struct Mission {

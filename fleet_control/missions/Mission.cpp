@@ -2,7 +2,9 @@
 
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <format>
+#include <limits>
 #include <stdexcept>
 
 using nlohmann::json;
@@ -22,12 +24,14 @@ int64_t parse_iso(const std::string& text) {
     if (std::sscanf(text.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d.%3dZ", &year, &month, &day, &hour, &minute, &second,
                     &millis) != 7) {
         throw std::runtime_error("bad time: " + text);
-                    }
+    }
     using namespace std::chrono;
     const sys_days date = year_month_day{std::chrono::year{year}, std::chrono::month{static_cast<unsigned>(month)},
                                          std::chrono::day{static_cast<unsigned>(day)}};
     const auto point = date + hours{hour} + minutes{minute} + seconds{second} + milliseconds{millis};
-    return point.time_since_epoch().count();
+    const auto value = point.time_since_epoch().count();
+    if (iso(value) != text) throw std::invalid_argument("invalid mission timestamp " + text);
+    return value;
 }
 
 json time_or_null(const std::optional<int64_t>& ms) {
@@ -69,7 +73,7 @@ bool same_request(const Mission& a, const Mission& b) {
         a.requested_robot_id != b.requested_robot_id || a.yield_from != b.yield_from ||
         a.transit_yield != b.transit_yield || a.steps.size() != b.steps.size()) {
         return false;
-        }
+    }
     for (size_t i = 0; i < a.steps.size(); ++i) {
         if (a.steps[i].node_id != b.steps[i].node_id || a.steps[i].actions != b.steps[i].actions ||
             a.steps[i].after_drop_mission_id != b.steps[i].after_drop_mission_id) {
@@ -93,6 +97,7 @@ json mission_json(const Mission& mission) {
                                {"finishedAt", time_or_null(step.finished_at_ms)},
                                {"waitingForTraffic", step.waiting_for_traffic},
                                {"actions", step.actions}});
+        if (step.attempts) step_states.back()["attempts"] = step.attempts;
     }
     json document = {
         {"id", mission.id},
@@ -127,7 +132,11 @@ Mission mission_from_json(const json& doc) {
     mission.id = doc.at("id").get<std::string>();
     mission.name = doc.at("name").get<std::string>();
     mission.map_id = doc.at("mapId").get<std::string>();
-    mission.priority = priority_from_name(doc.at("priority").get<std::string>()).value_or(1);
+    const auto priority = priority_from_name(doc.at("priority").get<std::string>());
+    if (!priority) throw std::invalid_argument("invalid mission priority");
+    mission.priority = *priority;
+    if (!doc.at("steps").is_array() || !doc.at("stepStates").is_array())
+        throw std::invalid_argument("invalid mission steps");
     mission.requested_robot_id = string_from(doc.at("requestedRobotId"));
     mission.robot_id = string_from(doc.at("robotId"));
     mission.yield_from = doc.value("yieldFrom", std::string{});
@@ -143,7 +152,10 @@ Mission mission_from_json(const json& doc) {
     }
     mission.state = doc.at("state").get<std::string>();
     if (!doc.at("currentStep").is_null()) {
-        mission.current_step = doc.at("currentStep").get<int>();
+        const auto& index = doc.at("currentStep");
+        if (!index.is_number_integer() || index < 0 || index > std::numeric_limits<int>::max())
+            throw std::invalid_argument("invalid current step");
+        mission.current_step = index.get<int>();
     }
     for (const auto& step : doc.at("stepStates")) {
         StepState state;
@@ -152,6 +164,11 @@ Mission mission_from_json(const json& doc) {
         state.finished_at_ms = time_from(step.at("finishedAt"));
         state.waiting_for_traffic = step.at("waitingForTraffic").get<bool>();
         state.actions = step.at("actions");
+        if (const auto count = step.find("attempts"); count != step.end()) {
+            if (!count->is_number_integer() || *count < 0 || *count > std::numeric_limits<std::uint32_t>::max())
+                throw std::invalid_argument("invalid step attempts");
+            state.attempts = count->get<std::uint32_t>();
+        }
         mission.step_states.push_back(std::move(state));
     }
     if (const json& error = doc.at("error"); !error.is_null()) {
@@ -186,6 +203,8 @@ std::vector<MissionEvent> mission_events(const Mission* before, const Mission& a
         const StepState& now = after.step_states[i];
         const StepState* was = before && i < before->step_states.size() ? &before->step_states[i] : nullptr;
         const int index = static_cast<int>(i);
+        // Старые документы не хранят attempts. Первое уточнение счётчика не повторяет историю.
+        const bool new_attempt = was && was->attempts && was->attempts != now.attempts;
 
         // Действия: новый статус — событие. WAITING — ещё не начиналось, не событие
         std::vector<MissionEvent> actions;
@@ -196,7 +215,7 @@ std::vector<MissionEvent> mission_events(const Mission* before, const Mission& a
                 continue;
             }
             bool same = false;
-            if (was) {
+            if (was && !new_attempt) {
                 for (const json& old : was->actions) {
                     if (old.value("actionId", "") == id && old.value("status", "") == status) {
                         same = true;
@@ -207,13 +226,17 @@ std::vector<MissionEvent> mission_events(const Mission* before, const Mission& a
                 actions.push_back({"ACTION", robot, {{"stepIndex", index}, {"actionId", id},
                                                      {"actionType", action.value("actionType", "")},
                                                      {"status", status}}});
+                if (now.attempts) actions.back().details["attempts"] = now.attempts;
             }
         }
 
         // Шаг: новое состояние — событие. Не начинался и отменён вместе с миссией — не событие: это видно по миссии
         const std::string old_state = was ? was->state : "PENDING";
-        const bool step_changed = old_state != now.state && !(old_state == "PENDING" && now.state == "CANCELED");
-        const MissionEvent step{"STEP", robot, {{"stepIndex", index}, {"state", now.state}}};
+        const bool restarted = new_attempt && now.state == "RUNNING";
+        const bool step_changed = restarted || (old_state != now.state &&
+            !(old_state == "PENDING" && now.state == "CANCELED"));
+        MissionEvent step{"STEP", robot, {{"stepIndex", index}, {"state", now.state}}};
+        if (now.attempts) step.details["attempts"] = now.attempts;
         if (step_changed && now.state == "RUNNING") {
             steps.push_back(step);   // шаг начался — до его действий
         }

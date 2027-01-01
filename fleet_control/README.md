@@ -6,6 +6,15 @@
 
 Assigns missions to available robots and reserves the nodes and lanes they need. A robot waits when another robot holds the next section of its route. Operators use this service to create or cancel missions and see how far each robot is allowed to travel.
 
+## Mission lifecycle
+
+[MissionCatalog](missions/MissionCatalog.hpp) owns the active queue and unconfirmed writes. The [lifecycle rules](missions/MissionLifecycle.hpp) apply priorities, requested robot IDs and cancellation. The `fleet_control_missions` target has no routing, RPC or database dependency.
+
+- Reuse the same client ID for a retry. Control compares the submitted fields before checking the current map and robot registry. An identical request returns the latest document with HTTP 200. Changed content returns 409. A new request returns 201 after storage confirms creation.
+- [Mission stops](maps/MissionStops.cpp) checks permitted destinations and directed connectivity through successive station approaches. A successful check grants no movement rights.
+- A queued cancellation is final locally. After dispatch, Control keeps the binding and traffic protection while the cancellation is pending. The Dispatch checkpoint supplies the outcome. A step's optional `attempts` field counts executions of that step. The AddMission journal tracks its own command attempt separately.
+- A malformed active record prevents the mission store from becoming ready. Check the Control log and the database record together. Control retries the full load. An unconfirmed final remains visible to Control until storage confirms it. Direct database readers can still see the previous version during this interval.
+
 ## Planning boundary
 
 The [planning coordinator](planning/include/planning/PlanningCoordinator.hpp) links Control to the public APIs of both planning libraries. Its inputs are immutable snapshots. The running service still uses `MissionAssigner` and `MissionRunner` for live decisions. The coordinator has no connection to Dispatch.

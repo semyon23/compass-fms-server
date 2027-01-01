@@ -8,15 +8,21 @@ namespace fleet_control::planning {
 PlanningMaps::PlanningMaps(PlanningRegistry& registry, Report report)
     : registry_(registry), report_(std::move(report)) {}
 
+const traffic_planning_core::TransportNetwork* PlanningMaps::network(const std::string& id,
+                                                                      std::uint32_t version) const {
+    const auto found = floors_.find(id);
+    if (found == floors_.end() || !found->second.prepared || found->second.version != version) return nullptr;
+    const auto* context = registry_.find(id);
+    if (!context || context->environment().id.map_version != version) return nullptr;
+    return &context->environment().network();
+}
+
 std::optional<MapPosition> PlanningMaps::position(const std::string& id, std::uint32_t version,
                                                   const std::string& node) const {
-    const auto found = floors_.find(id);
-    if (found == floors_.end() || !found->second.prepared || found->second.version != version) return {};
-    const auto* context = registry_.find(id);
-    if (!context || context->environment().id.map_version != version) return {};
-    const auto& network = context->environment().network();
-    const auto it = network.nodes.find(node);
-    if (it == network.nodes.end() || network.stations.contains(node)) return {};
+    const auto* current = network(id, version);
+    if (!current) return {};
+    const auto it = current->nodes.find(node);
+    if (it == current->nodes.end() || current->stations.contains(node)) return {};
     const auto& point = it->second.point;
     return MapPosition{point.position.x, point.position.y, point.heading};
 }

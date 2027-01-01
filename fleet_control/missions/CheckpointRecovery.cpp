@@ -1,4 +1,6 @@
 #include "missions/MissionRunner.hpp"
+#include "missions/DispatchStatus.hpp"
+#include "missions/MissionRecords.hpp"
 #include "fleet/Availability.hpp"
 #include "missions/ExecutionRecovery.hpp"
 
@@ -234,12 +236,14 @@ asio::awaitable<void> MissionRunner::observe_checkpoint(const std::string& id, c
                               [](const auto& id, const auto& node) { return id == node.node_id(); }) &&
             std::ranges::equal(plan.edges.front(), path.edges(),
                               [](const auto& id, const auto& edge) { return id == edge.edge_id(); })) {
+            auto projected = dispatch_status::project(*m, reply.status());
+            if (!projected || projected->finished()) co_return;
             uncertain_.erase(id);
             update_plan(plan, reply.status());
             observe_extension(reply.status());
             if (m->state == "ASSIGNED" || !m->current_step || m->step_states.empty() ||
                 m->step_states.front().state != "RUNNING") {
-                copy_status(*m, reply.status());
+                *m = std::move(*projected);
                 missions_.changed(*m, "running move confirmed by robot during recovery");
             }
         }
@@ -344,10 +348,8 @@ asio::awaitable<void> MissionRunner::recover_checkpoint(std::string id, Job job,
     status = co_await services_.call<&Storage::PrepareAsyncGetMission>(*services_.control, get, durable);
     if (!current() || !status.ok()) co_return;
     const auto& record = durable.mission();
-    auto doc = mission_from_json(nlohmann::json::parse(record.body_json()));
-    if (doc.id != id || doc.robot_id.empty() || record.mission_id() != id ||
-        record.robot_id() != doc.robot_id || record.map_id() != doc.map_id || record.state() != doc.state)
-        co_return;
+    const auto doc = mission_records::decode(record);
+    if (doc.id != id || doc.robot_id.empty()) co_return;
 
     const auto local_cancel = std::ranges::find_if(commands, [&](const auto& cmd) {
         return cancel_before_send(doc, cmd, attempt);
@@ -359,7 +361,7 @@ asio::awaitable<void> MissionRunner::recover_checkpoint(std::string id, Job job,
         })) co_return;
         if (auto* active = missions_.find(id)) {
             if (active->robot_id == doc.robot_id)
-                finish(*active, "CANCELED", std::nullopt, "canceled before dispatch send");
+                finish(*active, std::nullopt, "canceled before dispatch send");
             co_return;
         }
         if (doc.state != "CANCELED") co_return;
@@ -463,6 +465,8 @@ asio::awaitable<void> MissionRunner::recover_checkpoint(std::string id, Job job,
         remember();
         co_return;
     }
+    if (active && !dispatch_status::project(*active, cp.status())) co_return;
+    if (!active && !dispatch_status::matches_final(doc, cp.status())) co_return;
     const auto& base = *decision.held;
     if (!base_manager_.restore_terminal(base, auth->steps, decision.preceding_steps_complete)) co_return;
 
@@ -475,9 +479,6 @@ asio::awaitable<void> MissionRunner::recover_checkpoint(std::string id, Job job,
         co_return; // MissionStore writes the document and events in one transaction.
     }
     if (doc.state != state) co_return;
-    Mission verified = doc;
-    copy_status(verified, cp.status());
-    if (mission_json(verified) != mission_json(doc)) co_return;
     if (!record.dispatch_final_version()) {
         // Upgrade an existing terminal document without adding duplicate history.
         db::SaveMissionRequest seal;
