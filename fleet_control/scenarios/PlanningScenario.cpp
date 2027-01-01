@@ -1,6 +1,8 @@
 #include "PlanningScenario.hpp"
 
+#include "assignment/PlanningAssignments.hpp"
 #include "fleet/PlanningObservations.hpp"
+#include "unit_tests/MissionFixture.hpp"
 
 #include <array>
 #include <chrono>
@@ -61,11 +63,11 @@ runtime::AutomaticPlanning PlanningScenario::automatic() {
         if (!result) failure_ = result.error();
         ++completed_;
     }};
-    options.missions = runtime::MissionSelection{
-        assignment_test::policy, assignment_test::proposed, [this](MapResult<assignment::Applied> result) {
+    options.missions = assignment::selection({50ms, 2, 60s, 300s}, 60s,
+        [this](MapResult<assignment::Applied> result) {
             assignments_ += result.value().bindings.size();
             ++completed_;
-        }};
+        });
     options.commands = runtime::CommandSelection{
         [this](const auto& offers) { return select(offers); },
         [this](MapResult<dispatch::Tickets> result) {
@@ -152,7 +154,15 @@ snapshots::Change PlanningScenario::publish(const api::RobotStatus& status, runt
 
 void PlanningScenario::submit() {
     publish(sample(), [](MapPlanningContext& map) { map.set_access("R6", fixture::available()).value(); });
-    update([this](MapPlanningContext& map) { map.set_queue({{job_}, {}}); });
+    update([this](MapPlanningContext& map) {
+        auto mission = mission_fixture::request(job_.mission_id, 1, job_.queued_at.time_since_epoch().count());
+        mission.steps = {{"C"}};
+        mission.step_states.resize(1);
+        if (!catalog_.accept(std::move(mission))) throw std::logic_error("Duplicate mission");
+        const auto deferred = assignment::synchronize(map, {}, catalog_,
+            [this](const auto& decisions) { return catalog_.bind(decisions); });
+        if (!deferred.empty()) throw std::logic_error("Invalid scenario mission");
+    });
     settle();
 }
 

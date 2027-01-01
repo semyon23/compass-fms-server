@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assignment/Requirements.hpp"
 #include "maps/MapLocation.hpp"
 #include "planning/MapPlanningContext.hpp"
 #include "planning/environment/MapAdapter.hpp"
@@ -23,6 +24,8 @@ public:
                                                                          std::uint32_t version) const;
     [[nodiscard]] std::optional<MapPosition> position(const std::string& id, std::uint32_t version,
                                                       const std::string& node) const;
+    std::function<void(const std::string&)> on_prepared;
+    [[nodiscard]] const requirements::Stations* stations(const traffic_planning_core::EnvironmentId& id) const;
     void save(const std::string& id, std::uint32_t version, nlohmann::json document);
     void suspend(const std::string& id);
     void remove(const std::string& id);
@@ -36,6 +39,8 @@ public:
 private:
     struct Floor {
         nlohmann::json document;
+        requirements::Stations stations;
+        std::uint64_t revision{};
         std::uint32_t version{};
         std::map<std::string, traffic_planning_core::GeometryProfile> profiles;
         std::set<std::string> waiting;

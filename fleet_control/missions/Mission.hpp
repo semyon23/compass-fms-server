@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -71,6 +72,9 @@ struct Mission {
     std::optional<int64_t> finished_at_ms;
     int64_t updated_at_ms = 0;
 
+    std::vector<std::string> required_equipment;
+    std::size_t confirmed_skips{}; // Меняется только при подтверждённом назначении конкурента.
+
     bool finished() const { return state == "COMPLETED" || state == "FAILED" || state == "CANCELED"; }
 };
 
@@ -89,6 +93,9 @@ std::vector<MissionEvent> mission_events(const Mission* before, const Mission& a
 // Приоритет: число ↔ строка контракта. Неизвестная строка — nullopt
 const char* priority_name(uint32_t priority);
 std::optional<uint32_t> priority_from_name(const std::string& name);
+
+// Проверка кодов из POST и документа Database использует одинаковые правила.
+[[nodiscard]] bool valid_equipment(const std::vector<std::string>& codes);
 
 // Тот же запрос оператора: name, карта, приоритет, робот, шаги. Для повтора POST с тем же id
 bool same_request(const Mission& a, const Mission& b);

@@ -2,6 +2,7 @@
 
 #include "DispatchDouble.hpp"
 #include "fleet/ExecutionRecovery.hpp"
+#include "missions/MissionCatalog.hpp"
 #include "planning/tests/RuntimeFixture.hpp"
 
 #include <cstddef>
@@ -36,6 +37,7 @@ public:
     MapResult<> restore(const recovery::Ticket& ticket, const api::RobotStatus& status);
 
     [[nodiscard]] snapshots::Milliseconds now() const { return control_.time.elapsed; }
+    [[nodiscard]] const Mission* submitted() const { return catalog_.latest(job_.mission_id); }
     [[nodiscard]] std::size_t assignments() const { return assignments_; }
     [[nodiscard]] std::size_t commands() const { return commands_.size(); }
     Exchange& command(std::size_t index) { return commands_.at(index); }
@@ -52,6 +54,7 @@ private:
     const mission_planning_core::MissionRequest job_ = assignment_test::request("M", "C");
     std::optional<dispatch::PreparedRequest> selected_;
     std::vector<Exchange> commands_;
+    MissionCatalog catalog_;
     std::size_t next_to_send_{};
     std::size_t next_id_{1};
     std::size_t assignments_{};

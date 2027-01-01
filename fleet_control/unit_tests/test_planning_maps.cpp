@@ -68,6 +68,33 @@ struct Catalog {
     }
 };
 
+TEST_CASE("The queue uses only the station rules of the prepared environment") {
+    Catalog catalog;
+    auto& maps = catalog.maps;
+    const auto previous = maps.context("floor")->environment().id;
+    auto body = editor_body();
+    body["stations"] = nlohmann::json::parse(R"([{
+        "id":"dock","kind":"loading","u":11,"v":12,"interactionNodeIds":["C"],
+        "compassRequirements":{"version":1,"station":{"allowedRobotIds":["R6"]}}
+    }])");
+    int updates = 0;
+    maps.on_prepared = [&](const std::string& id) {
+        ++updates;
+        const auto& target = maps.context(id)->assignment_environment();
+        const auto* rules = maps.stations(target.id);
+        REQUIRE(rules);
+        const auto& allowed = rules->at("dock").station.allowed_robot_ids;
+        REQUIRE(allowed);
+        CHECK(*allowed == std::vector<std::string>{"R6"});
+    };
+    maps.save("floor", 8, body);
+    CHECK(updates == 1);
+    CHECK_FALSE(maps.stations(previous));
+    const auto current = maps.context("floor")->environment().id;
+    maps.suspend("floor");
+    CHECK_FALSE(maps.stations(current));
+}
+
 TEST_CASE("Control and the prepared network share rotated coordinates and a world heading") {
     Catalog catalog;
     auto body = editor_body();

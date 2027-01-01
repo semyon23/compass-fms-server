@@ -41,6 +41,8 @@ target_link_libraries(fleet_control_dispatch_adapter
 )
 
 add_library(fleet_control_planning_inputs STATIC
+        assignment/PlanningAssignments.cpp
+        assignment/Requirements.cpp
         fleet/Availability.cpp
         fleet/PlanningFleet.cpp
         maps/PlanningMaps.cpp
@@ -48,6 +50,7 @@ add_library(fleet_control_planning_inputs STATIC
 )
 target_link_libraries(fleet_control_planning_inputs
         PUBLIC fleet_control_dispatch_adapter fleet_control_map_adapter
+               fleet_control_mission_adapters fleet_control_planning_runtime
         PRIVATE Boost::headers
 )
 
@@ -205,6 +208,8 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_planning_inputs.cpp
             unit_tests/test_planning_maps.cpp
             unit_tests/test_planning_fleet.cpp
+            unit_tests/test_control_assignments.cpp
+            unit_tests/test_assignment_requirements.cpp
             unit_tests/test_planning_observations.cpp
             unit_tests/test_dispatch_commands.cpp
             unit_tests/test_planning_recovery.cpp
@@ -376,8 +381,7 @@ if(FMS_BUILD_TESTS)
     )
     target_link_libraries(fleet_control_planning_scenarios PRIVATE
             Catch2::Catch2WithMain
-            fleet_control_planning_runtime
-            fleet_control_dispatch_adapter
+            fleet_control_planning_inputs
             vda5050
             nlohmann_json::nlohmann_json
     )

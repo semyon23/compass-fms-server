@@ -243,6 +243,13 @@ build_snapshots(const traffic::PlanningEnvironment& environment, const SnapshotC
         if (!ids.insert(id).second) return std::unexpected(Problem{Issue::DuplicateRobot, id});
         if (auto added = append_robot(environment, context, frame, result); !added)
             return std::unexpected(added.error());
+        auto& candidate = result.assignments.robots.back();
+        if (candidate.availability == mission::Availability::Ready && queue.busy_robots.contains(id)) {
+            candidate.availability = mission::Availability::Busy;
+            candidate.unavailability_reason = "ASSIGNED";
+            candidate.allowed_mission_types.clear();
+            candidate.start_node_id.reset();
+        }
     }
     return result;
 }

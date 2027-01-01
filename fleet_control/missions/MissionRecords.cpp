@@ -82,6 +82,7 @@ MissionCatalog restore(const dbv1::ListActiveMissionsResponse& response) {
             mission.robot_id.empty() || snapshot.find(mission.id))
             throw std::invalid_argument("invalid completed visit " + record.mission_id());
         snapshot.remember_visit(mission);
+        snapshot.remember_drop(mission);
     }
     return snapshot;
 }

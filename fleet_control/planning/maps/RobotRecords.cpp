@@ -147,8 +147,9 @@ MapResult<> MapPlanningContext::set_access(const std::string& id, snapshots::Ass
     return {};
 }
 
-void MapPlanningContext::set_queue(snapshots::MissionQueue queue) {
+void MapPlanningContext::set_queue(snapshots::MissionQueue queue, assignment::Confirm confirm) {
     queue_ = std::move(queue);
+    confirm_assignments_ = std::move(confirm);
     inputs_changed();
 }
 

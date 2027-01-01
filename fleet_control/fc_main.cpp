@@ -19,6 +19,7 @@
 #include "api/RouteApi.hpp"
 #include "api/AlarmApi.hpp"
 #include "assignment/MissionAssigner.hpp"
+#include "assignment/PlanningAssignments.hpp"
 #include "service_startup.hpp"
 #include "fleet/FleetSync.hpp"
 #include "fleet/FetchProfile.hpp"
@@ -75,7 +76,7 @@ int main(int argc, char** argv) {
         auto grpc_work = asio::make_work_guard(grpc_context);
 
         Services services{grpc_context, database_address, dispatch_address};
-        // На этапе подготовки здесь только входы карт. Нет запуска расчётов или отправки команд.
+        // Наполняем контексты карт. Запуск планировщика и отправка команд здесь ещё отключены.
         const auto report = [](const std::string& id, const std::string& issue) {
             spdlog::warn("[planning_inputs] {}: {}", id, issue);
         };
@@ -89,6 +90,17 @@ int main(int argc, char** argv) {
         MapStore maps{io_context, services, legacy.default_speed_mps, environments};
         maps.on_map_loaded = [&](const std::string& id) { fleet.map_loaded(id); };
         MissionStore missions{io_context, services};
+        const auto refresh_assignments = [&](const std::string& id) {
+            auto* owner = environments.context(id);
+            if (!owner || !missions.loaded()) return;
+            const auto* stations = environments.stations(owner->assignment_environment().id);
+            if (!stations) return;
+            const auto deferred = planning::assignment::synchronize(*owner, *stations, missions.catalog(),
+                [&missions](const auto& decisions) { return missions.bind(decisions); });
+            for (const auto& [job, reason] : deferred) report(job, reason);
+        };
+        environments.on_prepared = refresh_assignments;
+        missions.on_assignment_change = refresh_assignments;
         AvailabilityTracker availability{io_context, services,
             [&maps](const auto& map, const auto& node) { return maps.locate(map, node); },
             fleet, legacy.low_battery_percent, legacy.traffic_margin_m, config.service.monitoring.state_timeout};

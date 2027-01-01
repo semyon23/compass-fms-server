@@ -30,6 +30,8 @@ public:
 
     void start();   // загрузить незавершённые миссии из базы и начать писать изменения
     void stop();
+    [[nodiscard]] const MissionCatalog& catalog() const { return catalog_; }
+    [[nodiscard]] bool bind(const MissionCatalog::Decisions& decisions);
     bool loaded() const { return loaded_; }
     bool creating(const std::string& id) const { return creations_.pending(id) || reconciling_.contains(id); }
     bool known(const std::string& id) const { return creating(id) || catalog_.latest(id); }
@@ -54,6 +56,7 @@ public:
     const MissionVisit* last_visit(const std::string& robot) const { return catalog_.last_visit(robot); }
     // Очередь могла измениться: новая миссия, миссия закончилась. M-3c: будит распределение
     std::function<void()> on_queue_change;
+    std::function<void(const std::string&)> on_assignment_change;
 
 private:
     asio::awaitable<void> load();

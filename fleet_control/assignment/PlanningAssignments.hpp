@@ -1,0 +1,31 @@
+#pragma once
+
+#include "assignment/Requirements.hpp"
+#include "missions/MissionCatalog.hpp"
+#include "planning/runtime/PlanningRuntime.hpp"
+
+#include <functional>
+#include <map>
+
+namespace fleet_control::planning::assignment {
+
+using Deferred = std::map<std::string, std::string>;
+using Commit = std::function<bool(const MissionCatalog::Decisions&)>;
+
+struct Projection {
+    snapshots::MissionQueue queue;
+    Deferred deferred;
+};
+
+[[nodiscard]] Projection project(const traffic_planning_core::PlanningEnvironment& environment,
+                                 const requirements::Stations& stations, const MissionCatalog& catalog);
+
+// Каталог и приёмник принадлежат циклу Control. В пул передаются только значения из queue.
+[[nodiscard]] Deferred synchronize(MapPlanningContext& map, const requirements::Stations& stations,
+                                   const MissionCatalog& catalog, Commit commit);
+
+[[nodiscard]] runtime::MissionSelection
+selection(const compass_config::Missions& settings, snapshots::Milliseconds approach_window,
+          std::function<void(MapResult<Applied>)> complete);
+
+} // namespace fleet_control::planning::assignment

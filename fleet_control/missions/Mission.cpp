@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <format>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 using nlohmann::json;
@@ -68,8 +69,19 @@ std::optional<uint32_t> priority_from_name(const std::string& name) {
     return std::nullopt;
 }
 
+bool valid_equipment(const std::vector<std::string>& codes) {
+    std::set<std::string> seen;
+    for (const auto& code : codes) {
+        if (code.empty() || code.find_first_of(",\r\n") != std::string::npos ||
+            code.find_first_not_of(" \t") != 0 || code.find_last_not_of(" \t") != code.size() - 1 ||
+            !seen.insert(code).second) return false;
+    }
+    return true;
+}
+
 bool same_request(const Mission& a, const Mission& b) {
     if (a.name != b.name || a.map_id != b.map_id || a.priority != b.priority ||
+        a.required_equipment != b.required_equipment ||
         a.requested_robot_id != b.requested_robot_id || a.yield_from != b.yield_from ||
         a.transit_yield != b.transit_yield || a.steps.size() != b.steps.size()) {
         return false;
@@ -119,6 +131,8 @@ json mission_json(const Mission& mission) {
         {"updatedAt", iso(mission.updated_at_ms)},
         {"createdBy", nullptr},   // авторизации пока нет
     };
+    if (!mission.required_equipment.empty()) document["requiredEquipment"] = mission.required_equipment;
+    if (mission.confirmed_skips) document["confirmedSkips"] = mission.confirmed_skips;
     if (!mission.yield_from.empty()) document["yieldFrom"] = mission.yield_from;
     if (const auto& yield = mission.transit_yield) {
         document["transitYield"] = {{"waitingMissionId", yield->waiting_mission}, {"base", yield->base},
@@ -138,6 +152,14 @@ Mission mission_from_json(const json& doc) {
     if (!doc.at("steps").is_array() || !doc.at("stepStates").is_array())
         throw std::invalid_argument("invalid mission steps");
     mission.requested_robot_id = string_from(doc.at("requestedRobotId"));
+    mission.required_equipment = doc.value("requiredEquipment", std::vector<std::string>{});
+    if (!valid_equipment(mission.required_equipment)) throw std::invalid_argument("invalid requiredEquipment");
+    if (const auto count = doc.find("confirmedSkips"); count != doc.end()) {
+        if (!count->is_number_integer() || *count < 0 ||
+            count->get<std::uint64_t>() > std::numeric_limits<std::size_t>::max())
+            throw std::invalid_argument("invalid confirmedSkips");
+        mission.confirmed_skips = count->get<std::size_t>();
+    }
     mission.robot_id = string_from(doc.at("robotId"));
     mission.yield_from = doc.value("yieldFrom", std::string{});
     if (const auto yield = doc.find("transitYield"); yield != doc.end()) {

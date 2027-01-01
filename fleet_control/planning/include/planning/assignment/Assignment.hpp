@@ -90,5 +90,8 @@ struct Applied {
     mission_planning_core::QueueReview queue;
 };
 
+// Синхронно у владельца карты после проверки всех пар. Обработчик не попадает в рабочий поток.
+using Confirm = std::function<bool(const Applied&, snapshots::ClockSample)>;
+
 } // namespace assignment
 } // namespace fleet_control::planning

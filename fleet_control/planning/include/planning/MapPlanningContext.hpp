@@ -107,6 +107,8 @@ public:
     MapPlanningContext& operator=(const MapPlanningContext&) = delete;
 
     [[nodiscard]] const auto& environment() const { return *environment_; }
+    // До принятия новой среды выдача назначений приостановлена.
+    [[nodiscard]] const auto& assignment_environment() const { return replacement_ ? *replacement_ : *environment_; }
     [[nodiscard]] const auto& state() const { return *state_; }
     [[nodiscard]] bool running() const { return static_cast<bool>(running_); }
     [[nodiscard]] bool has_replacement() const { return static_cast<bool>(replacement_); }
@@ -164,7 +166,7 @@ public:
                                                         snapshots::Milliseconds timeout);
     [[nodiscard]] MapResult<> set_access(const std::string& robot_id, snapshots::AssignmentAccess access,
                                          std::optional<std::string> station_id = {});
-    void set_queue(snapshots::MissionQueue queue);
+    void set_queue(snapshots::MissionQueue queue, assignment::Confirm confirm = {});
     [[nodiscard]] MapResult<> record_move(snapshots::ConfirmedMove move);
     [[nodiscard]] MapResult<> confirm_stop(const traffic_planning_core::ExecutionId& execution);
     [[nodiscard]] MapResult<> begin_load_change(const std::string& robot_id, LoadChange change);
@@ -285,6 +287,7 @@ private:
     std::map<std::string, Robot> robots_;
     metrics::ObservationTracker observations_;
     snapshots::MissionQueue queue_;
+    assignment::Confirm confirm_assignments_;
     std::uint64_t sequence_{};
     std::optional<snapshots::Milliseconds> review_at_;
     std::optional<snapshots::Milliseconds> motion_at_;

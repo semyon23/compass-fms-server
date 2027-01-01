@@ -4,6 +4,7 @@
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/post.hpp>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 
@@ -62,6 +63,7 @@ asio::awaitable<grpc::Status> MissionStore::save_new(const Mission& mission) {
 
 asio::awaitable<grpc::Status> MissionStore::create(Mission mission) {
     const auto id = mission.id;
+    const auto map = mission.map_id;
     if (!loaded_ || stopped_) co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "missions unavailable"};
     if (mission.state != "QUEUED" || !mission_lifecycle::valid_active(mission))
         co_return grpc::Status{grpc::StatusCode::INVALID_ARGUMENT, "invalid new mission"};
@@ -84,6 +86,7 @@ asio::awaitable<grpc::Status> MissionStore::create(Mission mission) {
         status = grpc::Status{grpc::StatusCode::INTERNAL, e.what()};
     }
     creations_.finish(id);
+    if (status.ok() && on_assignment_change) on_assignment_change(map);
     if (status.ok() && on_queue_change) on_queue_change();
     co_return status;
 }
@@ -102,6 +105,7 @@ asio::awaitable<void> MissionStore::reconcile_creation(Mission mission) {
                 auto document = mission_records::decode(stored.mission());
                 if (!stopped_ && mission_json(document) == mission_json(mission)) {
                     const bool accepted = catalog_.accept(std::move(document));
+                    if (accepted && on_assignment_change) on_assignment_change(mission.map_id);
                     if (accepted && on_queue_change) on_queue_change();
                 }
             } catch (const std::exception& e) {
@@ -137,10 +141,24 @@ asio::awaitable<std::pair<grpc::Status, std::optional<Mission>>> MissionStore::g
     if (!status.ok()) co_return Result{status, std::nullopt};
     try {
         if (response.mission().mission_id() != id) throw std::invalid_argument("unexpected mission id");
-        co_return Result{status, mission_records::decode(response.mission())};
+        auto job = mission_records::decode(response.mission());
+        if (catalog_.remember_drop(job) && on_assignment_change) on_assignment_change(job.map_id);
+        co_return Result{status, std::move(job)};
     } catch (const std::exception& e) {
         co_return Result{grpc::Status{grpc::StatusCode::DATA_LOSS, e.what()}, std::nullopt};
     }
+}
+
+bool MissionStore::bind(const MissionCatalog::Decisions& decisions) {
+    if (!loaded_ || stopped_ || !catalog_.bind(decisions)) return false;
+    wakeup_.try_send(boost::system::error_code{});
+    // Назначенный доставщик мог разблокировать Pick. Дождаться установки всех привязок карты.
+    if (on_assignment_change) {
+        asio::post(io_context_, [this, map = decisions.map] {
+            if (!stopped_ && on_assignment_change) on_assignment_change(map);
+        });
+    }
+    return true;
 }
 
 nlohmann::json MissionStore::changed(Mission& mission, const std::string& why,
@@ -148,9 +166,12 @@ nlohmann::json MissionStore::changed(Mission& mission, const std::string& why,
     const bool finished = mission.finished();
     const auto id = mission.id;
     const auto now = finished && !dispatch_final_version ? mission.finished_at_ms.value_or(now_ms()) : now_ms();
+    const auto map = mission.map_id;
+    const auto revision = catalog_.revision(map);
     catalog_.publish(mission, now, why, dispatch_final_version);
     const auto document = mission_json(*catalog_.latest(id));
     wakeup_.try_send(boost::system::error_code{});
+    if (revision != catalog_.revision(map) && on_assignment_change) on_assignment_change(map);
     if (finished && on_queue_change) on_queue_change();
     return document;
 }
@@ -174,6 +195,11 @@ asio::awaitable<void> MissionStore::load() {
         }
         if (loaded_) {
             spdlog::info("[mission_store] {} active missions loaded", response.missions_size());
+            if (on_assignment_change) {
+                std::set<std::string> maps;
+                for (const auto* job : catalog_.active()) maps.insert(job->map_id);
+                for (const auto& map : maps) on_assignment_change(map);
+            }
             if (on_queue_change) on_queue_change();
             co_return;
         }

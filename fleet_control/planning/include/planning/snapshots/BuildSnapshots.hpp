@@ -2,6 +2,7 @@
 
 #include "planning/snapshots/ObservationHistory.hpp"
 
+#include <set>
 #include <span>
 #include <vector>
 
@@ -49,6 +50,7 @@ struct SnapshotContext {
 struct MissionQueue {
     std::vector<mission_planning_core::MissionRequest> missions;
     std::vector<mission_planning_core::PairConstraint> constraints;
+    std::set<std::string> busy_robots{}; // Назначение уже записано, State может ещё не содержать заказ.
 };
 
 struct PlanningSnapshots {

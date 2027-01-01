@@ -67,6 +67,22 @@ The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps 
 
 ### Assigning work on one map
 
+[PlanningAssignments](assignment/PlanningAssignments.cpp) projects ordinary queued work from the
+[mission catalog](missions/MissionCatalog.cpp) when the queue or prepared map changes. Control keeps
+the live sender unchanged until cutover. The isolated scenarios use the new assignment callbacks.
+Use `assignment::selection` with the validated mission settings, approach window and completion callback.
+The owner accepts the core's proposed group without sorting it again.
+
+- Check all steps, their action keys and the [station and approach requirements](assignment/Requirements.cpp).
+  Exclude a dead-end approach if the next stop cannot be reached. A missing Drop source holds that job.
+  A confirmed source excludes its robot from that Pick. Assignment alone cannot release cargo or a station.
+- A busy robot stays in the traffic snapshot even if its State still reports idle. Recheck the catalog
+  revision, mission identities, requested robots and current bindings before committing the group.
+  A stale group changes no binding or skip counter. Successful updates enter the existing write queue.
+  Database writes are asynchronous and individual. They do not form a transaction across missions.
+- The active API rejects new equipment and load constraints while the legacy sender is in use.
+  Keep the UI capability disabled until the complete request and execution path enforces these constraints.
+
 1. The owner checks `needs_assignment()` after queue or readiness changes. Call `begin_assignment` with the snapshot settings and an [assignment policy](planning/include/planning/assignment/Assignment.hpp). Supply a positive approach window. This window limits predicted travel and waiting. The separate 50 ms default limits computation across both planners.
 2. On the worker, call [PlanningCoordinator::assign](planning/assignment/Selection.cpp) with the returned task. The mission planner filters candidates and chooses pairs. The [route evaluator](../traffic_planning_core/include/traffic_planning_core/RouteEvaluation.hpp) shares reservations and reverse distances within this calculation. SIPP checks selected approaches against current traffic. Each check preserves the target station and its permitted entrance. A route estimate cannot grant a base.
 3. Return the review to the owner. Pass [apply_assignments](planning/assignment/Application.cpp) only the proposed pairs to bind in memory. An empty list accepts none. The owner checks task identity, environment, queue, freshness and readiness before changing any binding. Only applied pairs affect queue history. Keep the returned bindings for joint traffic planning. A new idle observation cannot cancel an assignment. Use `release_assignment` with its original snapshot ID after confirmed completion or cancellation.

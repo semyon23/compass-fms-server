@@ -156,8 +156,13 @@ MapPlanningContext::apply_assignments(assignment::Review review, snapshots::Cloc
         return changes;
     }
 
-    for (auto& binding : changes->bindings) {
-        binding.approach_window = task->policy_.approach_window;
+    for (auto& binding : changes->bindings) binding.approach_window = task->policy_.approach_window;
+    if (confirm_assignments_ && !confirm_assignments_(*changes, now)) {
+        inputs_changed();
+        return outdated;
+    }
+
+    for (const auto& binding : changes->bindings) {
         const auto& pair = binding.assignment.candidate;
         auto& robot = robots_.at(pair.robot_id);
         robot.binding = binding;

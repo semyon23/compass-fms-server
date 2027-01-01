@@ -1,5 +1,6 @@
 #include "missions/MissionCatalog.hpp"
 #include "missions/MissionLifecycle.hpp"
+#include "missions/MissionLoads.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -7,7 +8,55 @@
 bool MissionCatalog::accept(Mission mission) {
     if (!mission_lifecycle::valid_active(mission) || latest(mission.id)) return false;
     const auto id = mission.id;
+    ++revisions_[mission.map_id];
     active_.emplace(id, Entry{mission, std::move(mission)});
+    return true;
+}
+
+std::uint64_t MissionCatalog::revision(const std::string& map) const {
+    const auto found = revisions_.find(map);
+    return found == revisions_.end() ? 0 : found->second;
+}
+
+std::vector<const Mission*> MissionCatalog::queued_on(const std::string& map) const {
+    std::vector<const Mission*> jobs;
+    for (const auto& [id, entry] : active_) {
+        const auto& job = entry.current;
+        if (job.map_id == map && job.state == "QUEUED" && job.yield_from.empty())
+            jobs.push_back(&job);
+    }
+    return jobs;
+}
+
+bool MissionCatalog::bind(const Decisions& decisions) {
+    if (decisions.assignments.empty() || decisions.revision != revision(decisions.map)) return false;
+    auto busy = busy_robots();
+    std::map<std::string, Mission> prepared;
+    const auto stage = [&](const auto& change) -> Mission* {
+        const auto* job = find(change.mission);
+        if (!job || job->map_id != decisions.map || job->created_at_ms != change.created_at ||
+            job->state != "QUEUED" || !job->yield_from.empty() || decisions.at < job->created_at_ms)
+            return nullptr;
+        auto [it, inserted] = prepared.try_emplace(job->id, *job);
+        return inserted ? &it->second : nullptr;
+    };
+    for (const auto& pair : decisions.assignments) {
+        auto* job = stage(pair);
+        if (!job || !busy.insert(pair.robot).second ||
+            !mission_lifecycle::assign(*job, pair.robot, decisions.at)) return false;
+    }
+    for (const auto& skip : decisions.skips) {
+        auto* job = stage(skip);
+        if (!job || !skip.count || skip.count < job->confirmed_skips) return false;
+        job->confirmed_skips = skip.count;
+    }
+
+    // Сначала проверяем всю группу на копиях. До конца публикации цикл Control не отдаёт управление.
+    for (auto& [id, job] : prepared) {
+        auto& current = active_.at(id).current;
+        current = std::move(job);
+        publish(current, decisions.at, {}, 0);
+    }
     return true;
 }
 
@@ -47,6 +96,26 @@ std::set<std::string> MissionCatalog::busy_robots() const {
     return robots;
 }
 
+const Mission* MissionCatalog::drop_source(const std::string& id) const {
+    if (const auto* job = latest(id)) return job;
+    const auto found = drops_.find(id);
+    return found == drops_.end() ? nullptr : &found->second;
+}
+
+bool MissionCatalog::needs_drop(const std::string& id) const {
+    for (const auto& [key, entry] : active_)
+        for (const auto& step : entry.current.steps)
+            if (mission_loads::drop_source(step) == id) return true;
+    return false;
+}
+
+bool MissionCatalog::remember_drop(const Mission& source) {
+    if (!source.finished() || drops_.contains(source.id) || !needs_drop(source.id)) return false;
+    drops_.emplace(source.id, source);
+    ++revisions_[source.map_id];
+    return true;
+}
+
 void MissionCatalog::remember_visit(const Mission& mission) {
     if (mission.state != "COMPLETED" || !mission.finished_at_ms || mission.robot_id.empty() || mission.steps.empty())
         return;
@@ -65,6 +134,9 @@ void MissionCatalog::publish(Mission& mission, std::int64_t now, const std::stri
                              std::uint64_t final_version) {
     const auto id = mission.id;
     auto& previous = active_.at(id).published;
+    if (mission.state == "QUEUED" || previous.state == "QUEUED" || mission.finished() ||
+        previous.robot_id != mission.robot_id)
+        ++revisions_[mission.map_id];
     mission.updated_at_ms = now;
     auto& write = pending_[id];
     write.mission = mission;
@@ -74,6 +146,11 @@ void MissionCatalog::publish(Mission& mission, std::int64_t now, const std::stri
     if (mission.finished()) {
         if (final_version) remember_visit(mission);
         active_.erase(id);
+        remember_drop(write.mission);
+        for (const auto& step : write.mission.steps) {
+            const auto& source = mission_loads::drop_source(step);
+            if (!source.empty() && !needs_drop(source)) drops_.erase(source);
+        }
     } else {
         previous = mission;
     }
@@ -86,5 +163,8 @@ const std::map<std::string, MissionCatalog::Write>& MissionCatalog::begin_batch(
 }
 
 void MissionCatalog::acknowledge(const std::string& id) {
-    writing_.erase(id);
+    if (const auto sent = writing_.find(id); sent != writing_.end()) {
+        remember_drop(sent->second.mission);
+        writing_.erase(sent);
+    }
 }

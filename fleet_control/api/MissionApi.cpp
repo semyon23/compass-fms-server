@@ -110,6 +110,14 @@ Mission read_mission(const json& body, FieldErrors& errors) {
     mission.map_id = string_field(body, "mapId", errors);
     require(mission.map_id, "mapId", errors);
     mission.requested_robot_id = string_field(body, "requestedRobotId", errors);
+    if (const auto equipment = body.find("requiredEquipment"); equipment != body.end()) {
+        if (equipment->is_array()) {
+            for (const auto& item : *equipment)
+                mission.required_equipment.push_back(item.is_string() ? item.get<std::string>() : std::string{});
+        }
+        if (!equipment->is_array() || !valid_equipment(mission.required_equipment))
+            errors["requiredEquipment"] = "expected unique non-empty equipment codes";
+    }
     if (auto priority = body.find("priority"); priority != body.end() && !priority->is_null()) {
         auto value = priority->is_string() ? priority_from_name(priority->get<std::string>()) : std::nullopt;
         if (value) {
@@ -175,6 +183,17 @@ asio::awaitable<HttpResponse> MissionApi::create_mission(const HttpRequest& req)
 }
 
 asio::awaitable<HttpResponse> MissionApi::submit(const HttpRequest& req, Mission mission) {
+    // До переключения исполнитель не умеет гарантировать расширенные условия подбора.
+    if (!mission.required_equipment.empty())
+        co_return invalid_input(req, {{"requiredEquipment", "active assignment service does not support equipment constraints"}});
+    for (std::size_t i = 0; i < mission.steps.size(); ++i) {
+        const auto& actions = mission.steps[i].actions;
+        for (std::size_t j = 0; j < actions.size(); ++j) {
+            if (actions[j].contains("loadRequirements"))
+                co_return invalid_input(req, {{std::format("steps[{}].actions[{}].loadRequirements", i, j),
+                                               "active assignment service does not support load constraints"}});
+        }
+    }
     if (!mission.requested_robot_id.empty()) {
         dbv1::GetRobotRequest get;
         get.set_robot_id(mission.requested_robot_id);

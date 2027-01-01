@@ -73,6 +73,14 @@ void PlanningMaps::remove(const std::string& id) {
     report_(id, "removed map still has unresolved obligations");
 }
 
+const requirements::Stations* PlanningMaps::stations(const traffic_planning_core::EnvironmentId& id) const {
+    const auto entry = floors_.find(id.map_id);
+    if (entry == floors_.end()) return nullptr;
+    const auto& floor = entry->second;
+    if (!floor.prepared || floor.version != id.map_version || floor.revision != id.revision) return nullptr;
+    return &floor.stations;
+}
+
 void PlanningMaps::save(const std::string& id, std::uint32_t version, nlohmann::json document) {
     auto& floor = floors_[id];
     if (floor.retired || version < floor.version) {
@@ -118,8 +126,11 @@ void PlanningMaps::prepare(const std::string& id, Floor& floor) {
         return;
     }
     floor.profiles_changed = false;
+    floor.stations = requirements::read_stations(floor.document);
+    floor.revision = revision_;
     floor.prepared = true;
     refresh(id, floor);
+    if (on_prepared) on_prepared(id);
 }
 
 } // namespace fleet_control::planning

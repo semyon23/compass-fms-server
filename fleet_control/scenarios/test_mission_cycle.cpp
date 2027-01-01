@@ -21,6 +21,9 @@ constexpr auto travel_time = 4s; // 4 м при ограничении 1 м/с. 
 
 wire::AddMissionResponse start(PlanningScenario& trip) {
     trip.submit();
+    REQUIRE(trip.submitted());
+    CHECK(trip.submitted()->state == "ASSIGNED");
+    CHECK(trip.submitted()->robot_id == "R6");
     REQUIRE(trip.assignments() == 1);
     REQUIRE(trip.commands() == 1);
     trip.update([&](MapPlanningContext& map) {

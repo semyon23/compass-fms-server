@@ -176,8 +176,10 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
 
     settings.sequence = sequence_ + 1;
     auto queue = queue_;
-    if (!recoveries_.empty())
-        std::erase_if(queue.constraints, [&](const auto& rule) { return recovering(rule.robot_id); });
+    // Запрет пары может относиться к роботу, который ещё не появился на этой карте.
+    std::erase_if(queue.constraints, [&](const auto& rule) {
+        return recovering(rule.robot_id) || !robots_.contains(rule.robot_id);
+    });
     auto inputs = snapshots::build_snapshots(*target, settings, frames, std::move(queue));
     if (!inputs) return std::unexpected(PlanningFailure{inputs.error().issue, inputs.error().robot_id});
     for (auto& robot : inputs->traffic.robots) {

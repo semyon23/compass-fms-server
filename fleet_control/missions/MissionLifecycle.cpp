@@ -88,6 +88,7 @@ ActionCheck check_action(const nlohmann::json& action) {
 
 bool valid_active(const Mission& mission) {
     if (mission.id.empty() || mission.map_id.empty() || mission.name.empty() || mission.priority > 3 ||
+        !valid_equipment(mission.required_equipment) ||
         mission.finished_at_ms || mission.steps.empty() || mission.step_states.size() != mission.steps.size())
         return false;
     if (mission.current_step && (*mission.current_step < 0 ||

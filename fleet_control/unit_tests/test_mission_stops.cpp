@@ -23,6 +23,8 @@ TEST_CASE("Two reachable pairs do not imply a continuous mission through a stati
     const auto& network = map.network();
     CHECK_FALSE(check_stops(network, std::vector<std::string>{"A", "S"}));
     CHECK_FALSE(check_stops(network, std::vector<std::string>{"S", "B"}));
+    const auto viable = mission_arrivals(network, std::vector<std::string>{"S", "B"}).value();
+    CHECK(viable.front() == std::vector<std::string>{"Y"});
     const auto issue = check_stops(network, std::vector<std::string>{"A", "S", "B"});
     REQUIRE(issue);
     CHECK(issue->reason == StopIssue::Reason::Disconnected);
