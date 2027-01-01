@@ -1,4 +1,5 @@
 #include "Graph.hpp"
+#include "planning/environment/MapCoordinates.hpp"
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -167,16 +168,17 @@ std::vector<uint32_t> Graph::arrival_nodes(uint32_t node) const {
 Graph build_graph(const std::string& map_id, uint32_t version, const json& body) {
     Graph graph{map_id, version, {}, {}, {}};
     const json& meta = body.at("meta");
-    const double resolution = meta.at("resolution").get<double>();
-    const double origin_x = meta.at("origin").at(0).get<double>();
-    const double origin_y = meta.at("origin").at(1).get<double>();
-    const double height = body.at("height").get<double>();
+    const auto& origin = meta.at("origin");
+    const fleet_control::planning::environment::MapCoordinates coordinates{
+        body.at("height").get<double>(), meta.at("resolution").get<double>(),
+        origin.at(0).get<double>(), origin.at(1).get<double>(), origin.size() == 3 ? origin.at(2).get<double>() : 0.};
 
     auto add_node = [&](const json& item, bool station) {
         GraphNode node;
         node.id = item.at("id").get<std::string>();
-        node.x = origin_x + item.at("u").get<double>() * resolution;
-        node.y = origin_y + (height - item.at("v").get<double>()) * resolution;   // ось v картинки — вниз
+        const auto [x, y] = coordinates.world(item.at("u").get<double>(), item.at("v").get<double>());
+        node.x = x;
+        node.y = y;
         if (const json* theta = field(item, "theta"); theta && theta->is_number()) {
             node.theta = theta->get<double>();
         }

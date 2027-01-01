@@ -64,6 +64,37 @@ MapPlanningContext* PlanningRegistry::find(std::string_view id) {
     return it == maps_.end() ? nullptr : it->second.get();
 }
 
+bool PlanningRegistry::remove_empty(std::string_view id) {
+    auto* map = find(id);
+    if (!map) return true;
+    if (map->running() || !map->robots_.empty() || !map->queue_.missions.empty() ||
+        !map->recoveries_.empty() || !map->state_->reservations.robots.empty() ||
+        !map->state_->unreconciled.empty() || !map->state_->connection_losses.empty()) return false;
+    maps_.erase(maps_.find(id));
+    return true;
+}
+
+void MapPlanningContext::set_inputs_available(bool available) {
+    if (inputs_available_ == available) return;
+    inputs_available_ = available;
+    pending_validation_.reset();
+    inputs_changed();
+}
+
+MapResult<> MapPlanningContext::publish_environment(traffic::PlanningEnvironment prepared) {
+    auto staged = stage(std::move(prepared));
+    if (!staged) return staged;
+    // До первого снимка нет результата ядра для переноса. Даже тогда нельзя потерять
+    // исполнение, которое уже успел сообщить Dispatch.
+    if (sequence_ || !recoveries_.empty() || !state_->reservations.robots.empty() ||
+        !state_->unreconciled.empty() || !state_->connection_losses.empty()) return {};
+    for (const auto& [id, robot] : robots_) {
+        if (robot.move || robot.pending || robot.retired || robot.load || robot.binding) return {};
+    }
+    environment_ = std::move(replacement_);
+    return {};
+}
+
 MapPlanningContext::MapPlanningContext(traffic::PlanningEnvironment prepared, std::optional<traffic::BaseHorizon> horizon)
     : environment_(std::make_shared<const traffic::PlanningEnvironment>(std::move(prepared))), horizon_(horizon),
       state_(std::make_shared<const traffic::PlanningState>()) {}
@@ -105,6 +136,7 @@ MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::Snapshot
 
 MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::SnapshotContext settings,
                                                    dispatch::Mode mode) {
+    if (!inputs_available_) return std::unexpected(PlanningFailure{MapFailure::IncompleteInputs});
     if (running_) return std::unexpected(PlanningFailure{MapFailure::Running});
     if (sequence_ == std::numeric_limits<std::uint64_t>::max())
         return std::unexpected(PlanningFailure{MapFailure::SequenceExhausted});
@@ -247,7 +279,7 @@ MapResult<> MapPlanningContext::finish(MapReview review, Milliseconds now) {
     const auto work = std::move(running_);
     if (dirty_) {
         // Устаревший снимок целиком не применяем. Разрешена одна проверка его независимых предложений.
-        if (!recovery_ready() && !replacement_ && !work->previous_version && work->prior == state_ && review.movements &&
+        if (inputs_available_ && !recovery_ready() && !replacement_ && !work->previous_version && work->prior == state_ && review.movements &&
             !review.movements->decisions->dependencies().empty())
             pending_validation_ = review.movements->decisions;
         return outdated;

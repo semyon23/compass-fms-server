@@ -57,7 +57,7 @@ private:
     void evaluate(const std::string& robot_id);
     void want(const AlarmCondition& condition, const std::string& robot_id);   // условие есть сейчас
     void raise(const AlarmCondition& condition, const std::string& robot_id);
-    void clear(const std::string& alarm_id, const std::string& why);
+    void clear(std::string alarm_id, const std::string& why);
     void acknowledge(fms::database::v1::AlarmRecord& alarm, const std::string& by);
     void save(const fms::database::v1::AlarmRecord& alarm, const std::string& event_type, const std::string& why = "");
     asio::awaitable<void> load();
@@ -70,7 +70,7 @@ private:
     Services& services_;
     double low_battery_percent_;
     bool loaded_ = false;
-    bool dispatch_connected_ = true;   // пока FleetSync не сказал обратного
+    bool dispatch_connected_ = false;
     std::map<std::string, std::optional<fms::v1::RobotStatus>> robots_;   // последний статус каждого робота
     std::optional<std::set<std::string>> known_robots_;
     std::map<std::string, fms::database::v1::AlarmRecord> open_;        // alarm_id → открытая

@@ -26,6 +26,14 @@ constexpr const char* kSeverityByRank[] = {"WARNING", "ERROR", "CRITICAL"};
 
 }  // namespace
 
+bool update_robot_error(fms::database::v1::AlarmRecord& alarm, const AlarmCondition& condition) {
+    if (condition.code != "ROBOT_ERROR" || alarm.key() != condition.key ||
+        (alarm.severity() == condition.severity && alarm.detail() == condition.detail)) return false;
+    alarm.set_severity(condition.severity);
+    alarm.set_detail(condition.detail);
+    return true;
+}
+
 std::vector<AlarmCondition> robot_alarm_conditions(const std::string& robot_id, const fms1::RobotStatus* status,
                                                    double low_battery_percent) {
     const auto connection = status ? status->connection() : fms1::CONNECTION_STATE_UNKNOWN;

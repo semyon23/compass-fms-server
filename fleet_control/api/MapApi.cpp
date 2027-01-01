@@ -7,6 +7,8 @@
 #include "api_json.hpp"
 #include <format>
 #include "routing/Router.hpp"
+#include "maps/Connectivity.hpp"
+#include "planning/environment/MapAdapter.hpp"
 #include "missions/MissionRunner.hpp"
 
 namespace dbv1 = fms::database::v1;
@@ -15,6 +17,20 @@ using Registry = dbv1::RobotRegistry::Stub;
 using nlohmann::json;
 
 namespace {
+
+struct EditGuard {
+    MissionRunner* runner;
+    std::string map;
+
+    ~EditGuard() {
+        if (runner) runner->end_map_edit(map);
+    }
+};
+
+HttpResponse map_busy(const HttpRequest& req) {
+    return error_response(req, http::status::conflict, "TRAFFIC_ACTIVE",
+                          "map is in use, being edited or awaiting reconciliation");
+}
 
 constexpr const char* kRecordFields[] = {"id", "name", "version", "pgmDataUrl", "createdAt", "updatedAt", "zoneSet"};
 constexpr const char* kLists[] = {"waypoints", "edges", "stations", "zones", "assignedRobots"};
@@ -53,58 +69,11 @@ HttpResponse maps_loading(const HttpRequest& req) {
     return error_response(req, http::status::service_unavailable, "UNAVAILABLE", "maps are loading, try again later");
 }
 
-// Первые несколько id через запятую: длинный список в ответе оператору не нужен
-std::string first_ids(const std::vector<std::string>& ids) {
-    std::string text;
-    for (size_t i = 0; i < ids.size() && i < 5; ++i) {
-        text += (i ? ", " : "") + ids[i];
-    }
-    return ids.size() > 5 ? text + ", …" : text;
-}
-
-// Проверки на целом графе. Основная часть склада — самая большая сильно связная компонента:
-// в ней из любого узла можно доехать до любого
-std::vector<std::string> graph_warnings(const Graph& graph, const routing::Router& router) {
-    std::vector<std::string> warnings;
-    if (router.component_count() <= 1) {
-        return warnings;
-    }
-    std::vector<uint32_t> sizes(router.component_count(), 0);
-    for (uint32_t n = 0; n < graph.nodes.size(); ++n) {
-        if (graph.nodes[n].has_edges) {
-            ++sizes[router.component(n)];
-        }
-    }
-    const auto main = static_cast<uint32_t>(std::ranges::max_element(sizes) - sizes.begin());
-    if (sizes[main] == 0) {
-        return warnings;   // рёбер нет вообще — нет и основной части; про изолированные узлы уже есть предупреждения
-    }
-    // Узлы без рёбер не считаем: про них уже есть предупреждение «isolated»
-    std::vector<std::string> cut_off;
-    for (uint32_t n = 0; n < graph.nodes.size(); ++n) {
-        if (graph.nodes[n].has_edges && router.component(n) != main) {
-            cut_off.push_back(graph.nodes[n].id);
-        }
-    }
-    if (!cut_off.empty()) {
-        warnings.push_back(std::format(
-            "{} nodes are not connected both ways with the rest of the map, robots can get stuck there "
-            "or cannot reach them: {}", cut_off.size(), first_ids(cut_off)));
-    }
-
-    // Станции без рёбер: подъезд — через узлы взаимодействия. Станции с рёбрами уже в списке выше
-    for (uint32_t n = 0; n < graph.nodes.size(); ++n) {
-        const GraphNode& node = graph.nodes[n];
-        if (!node.station || node.has_edges || node.interaction_nodes.empty()) {
-            continue;
-        }
-        bool reachable = std::ranges::any_of(node.interaction_nodes,
-                                             [&](uint32_t i) { return router.component(i) == main; });
-        if (!reachable) {
-            warnings.push_back(std::format("station {} cannot be reached from the main part of the map", node.id));
-        }
-    }
-    return warnings;
+std::vector<std::string> map_warnings(const Graph& graph, const json& document, std::uint64_t version) {
+    namespace environment = fleet_control::planning::environment;
+    const auto candidate = environment::prepare_map({graph.map_id, version, 0}, document);
+    if (!candidate) return environment::draft_warnings(graph);
+    return environment::connectivity_warnings(candidate->network());
 }
 
 HttpResponse confirmation_required(const HttpRequest& req, const std::vector<std::string>& warnings) {
@@ -169,11 +138,13 @@ asio::awaitable<HttpResponse> MapApi::create_map(const HttpRequest& req) {
     // Граф и Router — до записи в базу: что не построилось, то и не сохранилось
     Graph graph = build_graph(map_id, 0, document);
     routing::Router router(graph, maps_.default_speed());
-    std::vector<std::string> warnings = graph_warnings(graph, router);
+    auto warnings = map_warnings(graph, document, 1);
     if (!warnings.empty() && query_param(req, "force") != "true") {
         co_return confirmation_required(req, warnings);
     }
 
+    auto lease = maps_.edit(map_id);
+    if (!lease) co_return map_busy(req);
     dbv1::CreateMapRequest create;
 
     create.mutable_map()->set_map_id(map_id);
@@ -183,12 +154,12 @@ asio::awaitable<HttpResponse> MapApi::create_map(const HttpRequest& req) {
     dbv1::CreateMapResponse created;
     grpc::Status status = co_await services_.call<&Control::PrepareAsyncCreateMap>(*services_.control, create, created);
     if (!status.ok()) {
+        if (status.error_code() != grpc::StatusCode::ALREADY_EXISTS) maps_.reconcile(map_id);
         co_return grpc_error(req, status);   // ALREADY_EXISTS → 409
     }
 
-    graph.version = created.map().version();
     spdlog::info("[map_api] map {} created: {} nodes, {} edges", map_id, graph.nodes.size(), graph.edges.size());
-    maps_.put(std::move(graph), std::move(router));
+    maps_.put(created.map(), std::move(graph), std::move(router), std::move(document));
 
     journal_.add("SYSTEM", {"MAP_SAVED", {{"mapId", map_id}, {"version", created.map().version()},
                                           {"forced", query_param(req, "force") == "true"}}});
@@ -201,25 +172,9 @@ asio::awaitable<HttpResponse> MapApi::create_map(const HttpRequest& req) {
 
 asio::awaitable<HttpResponse> MapApi::update_map(const HttpRequest& req, std::string map_id) {
 
-    if (runner_ && !runner_->try_map_edit(map_id)) {
-        co_return error_response(
-            req,
-            http::status::conflict,
-            "TRAFFIC_ACTIVE",
-            "map has protected routes or "
-            "traffic reconciliation is pending");
-    }
-
-    struct Unlock {
-        MissionRunner* runner;
-        std::string map;
-
-        ~Unlock() {
-            if (runner) {
-                runner->end_map_edit(map);
-            }
-        }
-    } unlock{runner_, map_id};
+    auto lease = maps_.edit(map_id);
+    if (!lease || (runner_ && !runner_->try_map_edit(map_id))) co_return map_busy(req);
+    EditGuard unlock{runner_, map_id};
 
     if (!maps_.loaded()) {
         co_return maps_loading(req);
@@ -270,7 +225,7 @@ asio::awaitable<HttpResponse> MapApi::update_map(const HttpRequest& req, std::st
     }
     Graph graph = build_graph(map_id, 0, document);
     routing::Router router(graph, maps_.default_speed());
-    std::vector<std::string> warnings = graph_warnings(graph, router);
+    auto warnings = map_warnings(graph, document, std::uint64_t{expected_version} + 1);
     auto losing = co_await robots_losing_node(map_id, graph);
     auto& [robots_status, robot_warnings] = losing;
     if (!robots_status.ok()) {
@@ -292,6 +247,7 @@ asio::awaitable<HttpResponse> MapApi::update_map(const HttpRequest& req, std::st
     }
     dbv1::UpdateMapResponse updated;
     status = co_await services_.call<&Control::PrepareAsyncUpdateMap>(*services_.control, update, updated);
+    if (!status.ok()) maps_.reconcile(map_id);
     if (status.error_code() == grpc::StatusCode::ABORTED) {
         co_return co_await conflict_with_current(req, map_id);   // сохранили, пока мы ждали ответа базы
     }
@@ -299,8 +255,7 @@ asio::awaitable<HttpResponse> MapApi::update_map(const HttpRequest& req, std::st
         co_return grpc_error(req, status);
     }
 
-    graph.version = updated.map().version();
-    maps_.put(std::move(graph), std::move(router));
+    maps_.put(updated.map(), std::move(graph), std::move(router), std::move(document));
 
     journal_.add("SYSTEM", {"MAP_SAVED", {{"mapId", map_id}, {"version", updated.map().version()},
                                       {"forced", query_param(req, "force") == "true"}}});
@@ -327,25 +282,9 @@ asio::awaitable<HttpResponse> MapApi::conflict_with_current(const HttpRequest& r
 
 asio::awaitable<HttpResponse> MapApi::delete_map(const HttpRequest& req, std::string map_id) {
 
-    if (runner_ && !runner_->try_map_edit(map_id)) {
-        co_return error_response(
-            req,
-            http::status::conflict,
-            "TRAFFIC_ACTIVE",
-            "map has protected routes or "
-            "traffic reconciliation is pending");
-    }
-
-    struct Unlock {
-        MissionRunner* runner;
-        std::string map;
-
-        ~Unlock() {
-            if (runner) {
-                runner->end_map_edit(map);
-            }
-        }
-    } unlock{runner_, map_id};
+    auto lease = maps_.edit(map_id);
+    if (!lease || (runner_ && !runner_->try_map_edit(map_id))) co_return map_busy(req);
+    EditGuard unlock{runner_, map_id};
 
     if (!maps_.loaded()) {
         co_return maps_loading(req);
@@ -378,6 +317,7 @@ asio::awaitable<HttpResponse> MapApi::delete_map(const HttpRequest& req, std::st
     dbv1::DeleteMapResponse removed;
     status = co_await services_.call<&Control::PrepareAsyncDeleteMap>(*services_.control, remove, removed);
     if (!status.ok()) {
+        maps_.reconcile(map_id);
         co_return grpc_error(req, status);   // NOT_FOUND → 404
     }
     maps_.remove(map_id);

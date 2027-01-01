@@ -95,6 +95,10 @@ void AlarmEngine::keep_only(const std::set<std::string>& robot_ids) {
 
 void AlarmEngine::set_dispatch_connected(bool connected) {
     dispatch_connected_ = connected;
+    if (!connected) {
+        robots_.clear();
+        std::erase_if(waiting_, [](const auto& entry) { return !entry.second.robot_id.empty(); });
+    }
     if (!loaded_) return;
     if (!connected) {
         want({kServiceDownKey, "SERVICE_DOWN", "CRITICAL", "Service down",
@@ -105,7 +109,8 @@ void AlarmEngine::set_dispatch_connected(bool connected) {
     if (auto it = active_by_key_.find(kServiceDownKey); it != active_by_key_.end()) {
         clear(it->second, "connection restored");
     }
-    // Статусы роботов придут снимком из dispatch — on_robot пересчитает
+    // FleetSync передаёт первый снимок до сообщения о восстановлении соединения.
+    for (const auto& [robot_id, status] : robots_) evaluate(robot_id);
 }
 
 std::optional<dbv1::AlarmRecord> AlarmEngine::ack(const std::string& alarm_id, const std::string& by) {
@@ -175,8 +180,10 @@ void AlarmEngine::evaluate(const std::string& robot_id) {
 }
 
 void AlarmEngine::want(const AlarmCondition& condition, const std::string& robot_id) {
-    if (active_by_key_.contains(condition.key)) {
-        return;   // уже горит
+    if (const auto active = active_by_key_.find(condition.key); active != active_by_key_.end()) {
+        auto& alarm = open_.at(active->second);
+        if (update_robot_error(alarm, condition)) save(alarm, "");
+        return;
     }
     if (condition.delay_ms == 0) {
         raise(condition, robot_id);
@@ -205,7 +212,7 @@ void AlarmEngine::raise(const AlarmCondition& condition, const std::string& robo
     save(alarm, "RAISED");
 }
 
-void AlarmEngine::clear(const std::string& alarm_id, const std::string& why) {
+void AlarmEngine::clear(std::string alarm_id, const std::string& why) {
     auto it = open_.find(alarm_id);
     if (it == open_.end() || !it->second.active()) return;
     dbv1::AlarmRecord& alarm = it->second;
@@ -269,7 +276,6 @@ asio::awaitable<void> AlarmEngine::load() {
 
             // Пока грузили, статусы уже шли — теперь их можно сверить с тревогами
             set_dispatch_connected(dispatch_connected_);
-            for (const auto& [robot_id, robot_status] : robots_) evaluate(robot_id);
             co_return;
         }
         if (!warned) {

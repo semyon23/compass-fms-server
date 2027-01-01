@@ -5,6 +5,8 @@
 
 namespace fleet_control::planning::robot {
 
+[[nodiscard]] std::optional<Revision> factsheet_revision(const google::protobuf::Timestamp& stamp);
+
 [[nodiscard]] std::expected<RobotProfile, RobotIssue>
 profile_from_record(const fms::database::v1::RobotSpec& robot,
                     const fms::database::v1::GetFactsheetResponse& record);

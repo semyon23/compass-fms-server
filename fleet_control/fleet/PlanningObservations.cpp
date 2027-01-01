@@ -82,6 +82,19 @@ const fms::v1::StepStatus* running_step(const fms::v1::MissionStatus& status) {
 
 } // namespace
 
+bool older_reading(const fms::v1::RobotStatus& next, const fms::v1::RobotStatus& previous) {
+    // Потеря связи и локализации действуют сразу, в том числе со старой копией State.
+    if (next.connection() != fms::v1::CONNECTION_STATE_ONLINE || !next.localized()) return false;
+    if (!next.observed_order().has_sample() || !previous.observed_order().has_sample()) return false;
+    const auto& a = next.observed_order().sample();
+    const auto& b = previous.observed_order().sample();
+    if (a.observation_epoch() != b.observation_epoch()) return a.observation_epoch() < b.observation_epoch();
+    if (a.header_id() < b.header_id()) return true;
+    if (!next.has_last_state_at() || !previous.has_last_state_at()) return false;
+    const auto time = received_at(next.last_state_at());
+    return time && time < received_at(previous.last_state_at());
+}
+
 std::expected<LiveState, ReadFailure>
 read_live_state(std::string dispatch_instance, const robot::RobotProfile& profile,
                 const fms::v1::RobotStatus& status) {

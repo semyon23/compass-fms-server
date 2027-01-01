@@ -27,6 +27,17 @@ The [robot adapter](planning/include/planning/robot/RobotAdapter.hpp) separates 
 - Measured load dimensions and positions take precedence. For incomplete observations, protect all matching passport configurations and use their lowest speed limit. If the angle is unknown, the protected square covers every rotation about the reported center.
 - With no load observation, an exhaustive set of known configurations can protect the robot during traffic planning. Assignment remains unavailable. An unbounded load returns an error. Keep existing reservations and block dependent grants until the uncertainty is resolved.
 
+### Live map and fleet inputs
+
+[PlanningMaps](maps/PlanningMaps.cpp) keeps the editor document for each Database version.
+[PlanningFleet](fleet/PlanningFleet.cpp) matches each registration with a live Dispatch State and its passport.
+These adapters run on the Control event loop. They populate the map contexts without starting a second command sender.
+
+- A changed map or passport invalidates outstanding calculations. Once a calculation has started, the map owner must check the replacement against the protected route before it can activate the new environment.
+- A missing robot location blocks all maps until Control can identify the affected map. Unknown cargo dimensions on a known map block that map when neither State nor the passport can bound the load.
+- A lost map write reply suspends the map until Database confirms the stored version or deletion. A position request holds its map through both RPCs. The editor checks directed connectivity, including the return path from a station. Position requests and the active route graph use the same [image transformation](planning/environment/MapCoordinates.hpp) as the planner, including the yaw of the map origin.
+- Removing a robot from the registry cannot release its last known position. A replacement registration with the same ID and a change of map both require reconciliation if the former robot still occupies the map.
+
 ### Planning snapshots
 
 1. [Read the live status](fleet/PlanningObservations.cpp) with the Dispatch instance from the stream and the matching robot profile. The State carries the passport timestamp at reception. A later passport change requires a new State. A stored status cannot confirm progress.

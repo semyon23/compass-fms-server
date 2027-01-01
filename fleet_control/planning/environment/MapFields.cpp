@@ -64,25 +64,26 @@ double positive(const Field& field) {
     return value;
 }
 
-} // namespace
-
-MapFrame::MapFrame(const Field& body) {
+MapCoordinates coordinates(const Field& body) {
     positive(body.member("width"));
-    height_ = positive(body.member("height"));
+    const auto height = positive(body.member("height"));
     const auto meta = body.member("meta");
-    resolution_ = positive(meta.member("resolution"));
+    const auto resolution = positive(meta.member("resolution"));
     const auto origin = meta.member("origin");
     if (origin.count() != 2 && origin.count() != 3) origin.reject();
-    origin_ = {origin.item(0).number(), origin.item(1).number()};
-    const auto angle = origin.count() == 3 ? origin.item(2).number() : 0.;
-    cosine_ = std::cos(angle);
-    sine_ = std::sin(angle);
+    return {height, resolution, origin.item(0).number(), origin.item(1).number(),
+            origin.count() == 3 ? origin.item(2).number() : 0.};
 }
 
+} // namespace
+
+MapFrame::MapFrame(const Field& body) : coordinates_(coordinates(body)) {}
+
 traffic::Point MapFrame::position(const Field& point) const {
-    const double x = point.member("u").number() * resolution_;
-    const double y = (height_ - point.member("v").number()) * resolution_;
-    return {origin_.x + (cosine_ * x - sine_ * y), origin_.y + (sine_ * x + cosine_ * y)};
+    const auto u = point.member("u").number();
+    const auto v = point.member("v").number();
+    const auto [x, y] = coordinates_.world(u, v);
+    return {x, y};
 }
 
 std::vector<std::string> actions(const Field& object) {

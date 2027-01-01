@@ -4,6 +4,14 @@
 #include <limits>
 #include <cmath>
 
+bool stopped_on_node(const fms::v1::RobotStatus& status, const Graph& graph, const std::string& node) {
+    if (status.pose().map_id() != graph.map_id || status.last_node_id() != node) return false;
+    const auto index = graph.find_node(node);
+    if (!index) return false;
+    const auto& point = graph.nodes[*index];
+    return stopped_at(status, {point.x, point.y, point.theta});
+}
+
 namespace traffic {
 
 bool MoveObservation::matches() const {

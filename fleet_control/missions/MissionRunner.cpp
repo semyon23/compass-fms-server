@@ -10,6 +10,7 @@
 #include "missions/DecisionCapture.hpp"
 #include "missions/PassHistory.hpp"
 
+#include <cmath>
 #include <limits>
 #include <ranges>
 

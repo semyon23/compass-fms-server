@@ -141,6 +141,12 @@ TEST_CASE("Cancellation releases only rights which could not have reached the tr
         map.stage(prepare(updated)).value();
         fails_with(map.take_command(ticket, 2s), MapFailure::OutdatedResult);
     }
+    SECTION("losing the inputs invalidates a ticket even if the same map becomes available again") {
+        map.set_inputs_available(false);
+        fails_with(map.take_command(ticket, 2s), MapFailure::OutdatedResult);
+        map.set_inputs_available(true);
+        fails_with(map.take_command(ticket, 2s), MapFailure::OutdatedResult);
+    }
     SECTION("after handoff a timeout cannot become a cancellation") {
         map.take_command(ticket, 2s).value();
         fails_with(map.report_command(ticket, Delivery::CancelledBeforeSend, 2s), MapFailure::InvalidCommand);

@@ -7,6 +7,10 @@
 
 namespace fleet_control::planning::snapshots {
 
+// Статус может меняться без нового State. Одинаковый header сохраняет право
+// передать изменение связи или паспорта. Давность самого наблюдения не обновится.
+[[nodiscard]] bool older_reading(const fms::v1::RobotStatus& next, const fms::v1::RobotStatus& previous);
+
 using ReadFailure = std::variant<Problem, robot::RobotIssue>;
 
 [[nodiscard]] std::expected<LiveState, ReadFailure>

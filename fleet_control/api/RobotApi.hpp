@@ -10,6 +10,8 @@
 #include "http_server.hpp"
 #include "journal/Journal.hpp"
 
+class MapStore;
+
 class RobotApi {
 public:
     RobotApi(Services& services, FleetSync& sync, AvailabilityTracker& availability, MapStore& maps, Journal& journal, ApiRouter& router);

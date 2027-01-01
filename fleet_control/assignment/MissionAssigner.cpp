@@ -163,6 +163,8 @@ auto MissionAssigner::assign() -> std::optional<Clock::time_point> {
     free_since_.swap(observed);
     std::unordered_set<std::string> leaving;
     std::erase_if(queue, [&](Mission* mission) {
+        // Потерянный ответ записи ещё не означает, что карту удалили.
+        if (maps_.uncertain(mission->map_id)) return true;
         if (mission->yield_from.empty()) return false;
         const auto free_robot = std::ranges::find(free, mission->requested_robot_id, &AvailabilityTracker::IdleRobot::robot_id);
         std::optional<yielding::Position> idle_at;

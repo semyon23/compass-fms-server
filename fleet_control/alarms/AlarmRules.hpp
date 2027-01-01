@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "fms_types.pb.h"
+#include "fleet_database.pb.h"
 
 // Тревога, которую требует текущее состояние (M-5, контракт 8). Одна активная на key
 struct AlarmCondition {
@@ -18,6 +19,9 @@ struct AlarmCondition {
     int delay_ms = 0;       // поднять, только если держится столько (обрыв связи на секунду — не тревога)
     std::string mission_id;
 };
+
+// Обновляем существующую тревогу с тем же ключом без повторного RAISED.
+[[nodiscard]] bool update_robot_error(fms::database::v1::AlarmRecord& alarm, const AlarmCondition& condition);
 
 // Какие тревоги робота должны гореть сейчас. status == nullptr — от робота ещё ничего не было.
 // Нет связи — только ROBOT_OFFLINE: остальное по устаревшему state не поднимаем (подавление по причине).

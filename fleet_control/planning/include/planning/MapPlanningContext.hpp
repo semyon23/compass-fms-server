@@ -26,7 +26,7 @@ enum class MapFailure {
     WrongExecution, PendingCommand, PendingLoad, UnconfirmedStop, UnconfirmedLoad, AwaitingLoadState,
     IncompatibleRoute, UnverifiedProtection, ConflictingProtection, InvalidAssignmentPolicy,
     AlreadyAssigned, WrongAssignment, InvalidCommand, AlreadyHandedOff, JournalRequired,
-    RecoveryRequired, StaleRecovery
+    RecoveryRequired, StaleRecovery, IncompleteInputs
 };
 
 struct PlanningFailure {
@@ -110,10 +110,14 @@ public:
     [[nodiscard]] const auto& state() const { return *state_; }
     [[nodiscard]] bool running() const { return static_cast<bool>(running_); }
     [[nodiscard]] bool has_replacement() const { return static_cast<bool>(replacement_); }
-    [[nodiscard]] bool can_replace() const { return replacement_ && recoveries_.empty(); }
+    [[nodiscard]] bool can_replace() const { return inputs_available_ && replacement_ && recoveries_.empty(); }
+    [[nodiscard]] bool inputs_available() const { return inputs_available_; }
+    // Реестр, документ карты и наблюдения должны быть согласованы до нового расчёта.
+    void set_inputs_available(bool available);
+    [[nodiscard]] MapResult<> publish_environment(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] bool needs_review() const { return dirty_ || traffic_pending_; }
     [[nodiscard]] bool needs_assignment() const {
-        return assignment_pending_ && !queue_.missions.empty() && !replacement_ && !running_ &&
+        return inputs_available_ && assignment_pending_ && !queue_.missions.empty() && !replacement_ && !running_ &&
                !recovery_ready() && state_->unreconciled.empty();
     }
     [[nodiscard]] auto review_at() const { return review_at_; }
@@ -126,7 +130,9 @@ public:
         return movements_ && current(movements_->result().source) ? movements_ : nullptr;
     }
 
-    [[nodiscard]] bool needs_validation() const { return pending_validation_ && !replacement_ && !running_ && !recovery_ready(); }
+    [[nodiscard]] bool needs_validation() const {
+        return inputs_available_ && pending_validation_ && !replacement_ && !running_ && !recovery_ready();
+    }
     [[nodiscard]] auto validated_movements() const { return validated_; }
     [[nodiscard]] MapResult<Calculation> begin_validation(snapshots::SnapshotContext settings,
                                                          dispatch::Mode mode = dispatch::Mode::Observe);
@@ -151,6 +157,9 @@ public:
     [[nodiscard]] bool recovering(const std::string& id) const { return recoveries_.contains(id); }
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
+    [[nodiscard]] bool tracks_robot(const std::string& id) const {
+        return robots_.contains(id) || recoveries_.contains(id) || state_->reservations.robots.contains(id);
+    }
     [[nodiscard]] MapResult<snapshots::Change> observe(snapshots::LiveState state, snapshots::ClockSample now,
                                                         snapshots::Milliseconds timeout);
     [[nodiscard]] MapResult<> set_access(const std::string& robot_id, snapshots::AssignmentAccess access,
@@ -292,6 +301,7 @@ private:
     std::shared_ptr<const movement::Review> movements_;
     std::shared_ptr<const traffic_planning_core::DecisionBatch> pending_validation_;
     std::shared_ptr<const traffic_planning_core::DecisionValidation> validated_;
+    bool inputs_available_{true};
     bool dirty_{true};
     bool traffic_pending_{};
     bool assignment_pending_{};
@@ -338,6 +348,7 @@ public:
 
     [[nodiscard]] MapResult<> add(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] MapPlanningContext* find(std::string_view map_id);
+    [[nodiscard]] bool remove_empty(std::string_view map_id);
 
 private:
     std::optional<traffic_planning_core::BaseHorizon> horizon_;

@@ -8,9 +8,12 @@
 #include <google/protobuf/util/time_util.h>
 
 #include "fleet/Availability.hpp"
+#include "fleet/PlanningFleet.hpp"
+#include "fleet/PlanningObservations.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace dbv1 = fms::database::v1;
 using Registry = dbv1::RobotRegistry::Stub;
@@ -27,11 +30,13 @@ std::string describe(const dbv1::RobotAvailability& availability) {
 
 }  // namespace
 
-AvailabilityTracker::AvailabilityTracker(asio::io_context& io_context, Services& services, const MapStore& maps,
+AvailabilityTracker::AvailabilityTracker(asio::io_context& io_context, Services& services, Locate locate,
+                                         fleet_control::planning::PlanningFleet& planning,
                                          double low_battery_percent, double traffic_margin, std::chrono::milliseconds state_timeout)
     : io_context_(io_context),
       services_(services),
-      maps_(maps),
+      locate_(std::move(locate)),
+      planning_(planning),
       low_battery_percent_(low_battery_percent),
       traffic_margin_(traffic_margin),
       state_timeout_(state_timeout),
@@ -59,10 +64,13 @@ void AvailabilityTracker::stop() {
 
 void AvailabilityTracker::on_status(const fms::v1::RobotStatus& status) {
     Robot& robot = robots_[status.robot_id()];
+    if (robot.status_from_stream && robot.traffic_epoch == traffic_epoch_ && robot.status &&
+        fleet_control::planning::snapshots::older_reading(status, *robot.status)) return;
     const std::optional<fms::v1::RobotStatus> before = robot.status;
     robot.status = status;
     robot.status_from_stream = true;
     robot.traffic_epoch = traffic_epoch_;
+    planning_.status(status);
     if (on_status_change && !robot.deleting) {
         on_status_change(status.robot_id(), before ? &*before : nullptr, status);
     }
@@ -71,6 +79,8 @@ void AvailabilityTracker::on_status(const fms::v1::RobotStatus& status) {
 
 void AvailabilityTracker::on_robot(const dbv1::RobotRecord& record) {
     const std::string& robot_id = record.spec().robot_id();
+    ++roster_revision_;
+    planning_.registered(record.spec());
     Robot& robot = robots_[robot_id];
     robot.deleting = record.spec().lifecycle() == dbv1::ROBOT_LIFECYCLE_PENDING_DELETE;
     if (!robot.status_from_stream && record.has_status()) {
@@ -80,12 +90,23 @@ void AvailabilityTracker::on_robot(const dbv1::RobotRecord& record) {
 }
 
 void AvailabilityTracker::set_deleting(const std::string& robot_id) {
+    ++roster_revision_;
+    planning_.exclude(robot_id);
     robots_[robot_id].deleting = true;
     update(robot_id);
     if (on_robot_removed) on_robot_removed(robot_id);   // M-5: тревоги удаляемого — снять и подтвердить
 }
 
+void AvailabilityTracker::set_traffic_registry_ready(bool ready) {
+    planning_.registry_ready(ready);
+    if (traffic_registry_ready_ == ready) return;
+    traffic_registry_ready_ = ready;
+    if (on_traffic_epoch) on_traffic_epoch();
+}
+
 void AvailabilityTracker::set_traffic_instance(const std::string& instance) {
+    ++roster_revision_;
+    planning_.open_stream(instance);
     traffic_instance_ = instance;
     robot_epoch_ = 0;
     ++traffic_epoch_;
@@ -116,6 +137,7 @@ void AvailabilityTracker::recompute_all() {
 }
 
 void AvailabilityTracker::keep_only(const std::set<std::string>& robot_ids) {
+    planning_.keep_only(robot_ids);
     std::erase_if(robots_, [&](const auto& item) { return !robot_ids.contains(item.first); });
     std::erase_if(current_, [&](const auto& item) { return !robot_ids.contains(item.first); });
     std::erase_if(pending_, [&](const auto& item) { return !robot_ids.contains(item.first); });
@@ -123,6 +145,8 @@ void AvailabilityTracker::keep_only(const std::set<std::string>& robot_ids) {
 }
 
 void AvailabilityTracker::remove(const std::string& robot_id) {
+    ++roster_revision_;
+    planning_.exclude(robot_id);
     robots_.erase(robot_id);
     current_.erase(robot_id);
     pending_.erase(robot_id);   // в базе робота уже нет или вот-вот не будет — писать нечего
@@ -159,9 +183,14 @@ void AvailabilityTracker::update(const std::string& robot_id) {
         reason->set_code("DISPATCH_UNAVAILABLE");
         reason->set_message("fms has no connection to fleet_dispatch");
     } else {
-        availability = availability_of(robot.status ? &*robot.status : nullptr, low_battery_percent_, maps_);
+        const auto* status = robot.status ? &*robot.status : nullptr;
+        const MapLocation position = status && status->has_pose()
+            ? locate_(status->pose().map_id(), status->last_node_id())
+            : MapLocation{std::unexpected(LocationIssue::UnknownMap)};
+        availability = availability_of(status, low_battery_percent_, position);
     }
 
+    planning_.availability(robot_id, availability);
     auto it = current_.find(robot_id);
     if (it != current_.end() && google::protobuf::util::MessageDifferencer::Equals(it->second, availability)) {
         return;   // не изменилась — писать нечего
@@ -286,9 +315,8 @@ std::vector<traffic::TrafficOccupant> AvailabilityTracker::traffic_occupants() c
             }
 
             item.node = status.last_node_id();
-            const auto* graph = maps_.find(item.map);
-            item.stationary = live && status.observed_order().idle() &&
-                              graph && stopped_on_node(status, *graph, item.node);
+            const auto point = locate_(item.map, item.node);
+            item.stationary = live && status.observed_order().idle() && point && stopped_at(status, *point);
             item.has_mission = !status.mission_id().empty();
         }
 

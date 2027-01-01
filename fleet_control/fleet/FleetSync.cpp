@@ -110,10 +110,12 @@ asio::awaitable<void> FleetSync::sync_loop() {
 }
 
 asio::awaitable<void> FleetSync::sync() {
+    const auto revision = availability_.roster_revision();
     dbv1::ListRobotsRequest request;
     request.set_include_deleting(true);
     dbv1::ListRobotsResponse response;
     grpc::Status status = co_await services_.call<&Registry::PrepareAsyncListRobots>(*services_.registry, request, response);
+    if (stopped_ || !connected_ || revision != availability_.roster_revision()) co_return;
     if (!status.ok()) {
         availability_.set_traffic_registry_ready(false);
         if (database_ok_) {
@@ -132,6 +134,14 @@ asio::awaitable<void> FleetSync::sync() {
         const auto& spec = record.spec();
         in_database.insert(spec.robot_id());
         availability_.on_robot(record);   // C-4b: lifecycle и статус из базы
+    }
+    // Применяем список целиком до первого ожидания. Иначе keep_only может удалить
+    // регистрацию, появившуюся во время запроса к Dispatch.
+    availability_.keep_only(in_database);
+    const auto applied = availability_.roster_revision();
+    for (const auto& record : response.robots()) {
+        if (stopped_ || !connected_ || applied != availability_.roster_revision()) co_return;
+        const auto& spec = record.spec();
         if (spec.lifecycle() == dbv1::ROBOT_LIFECYCLE_PENDING_DELETE) {
             spdlog::info("[fleet_sync] finishing delete of robot {}", spec.robot_id());
             co_await finish_delete(spec.robot_id());
@@ -140,8 +150,8 @@ asio::awaitable<void> FleetSync::sync() {
             co_await add_to_dispatch(spec);
         }
     }
-    availability_.keep_only(in_database);
-    availability_.set_traffic_registry_ready(connected_);
+    if (!stopped_ && connected_ && applied == availability_.roster_revision())
+        availability_.set_traffic_registry_ready(true);
 }
 
 // ==================================================================== общие шаги

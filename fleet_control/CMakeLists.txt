@@ -22,13 +22,23 @@ target_link_libraries(fleet_control_dispatch_adapter
         PRIVATE nlohmann_json::nlohmann_json vda5050
 )
 
+add_library(fleet_control_planning_inputs STATIC
+        fleet/Availability.cpp
+        fleet/PlanningFleet.cpp
+        maps/PlanningMaps.cpp
+        maps/Connectivity.cpp
+)
+target_link_libraries(fleet_control_planning_inputs
+        PUBLIC fleet_control_dispatch_adapter fleet_control_map_adapter
+        PRIVATE Boost::headers
+)
+
 add_executable(fleet_control fc_main.cpp
         services/Services.cpp
         api/HealthApi.cpp
         api/RobotApi.cpp
         fleet/FleetSync.cpp
         fleet/FetchProfile.cpp
-        fleet/Availability.cpp
         fleet/AvailabilityTracker.cpp
         api/ApiCommon.cpp
         maps/Graph.cpp
@@ -157,8 +167,7 @@ add_executable(fleet_control fc_main.cpp
 target_include_directories(fleet_control PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fleet_control PRIVATE
         fleet_control_planning_runtime
-        fleet_control_map_adapter
-        fleet_control_dispatch_adapter
+        fleet_control_planning_inputs
         http_server
         api_json
         compass_config::compass_config
@@ -176,6 +185,8 @@ if(FMS_BUILD_TESTS)
 
     add_executable(fleet_control_unit
             unit_tests/test_planning_inputs.cpp
+            unit_tests/test_planning_maps.cpp
+            unit_tests/test_planning_fleet.cpp
             unit_tests/test_planning_observations.cpp
             unit_tests/test_dispatch_commands.cpp
             unit_tests/test_planning_recovery.cpp
@@ -328,7 +339,7 @@ if(FMS_BUILD_TESTS)
     target_include_directories(fleet_control_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(fleet_control_unit PRIVATE
             Catch2::Catch2WithMain
-            fleet_control_dispatch_adapter
+            fleet_control_planning_inputs
             vda5050
             Boost::headers
             nlohmann_json::nlohmann_json

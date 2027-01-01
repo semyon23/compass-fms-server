@@ -167,6 +167,7 @@ asio::awaitable<HttpResponse> MissionApi::create_mission(const HttpRequest& req)
 
     // ---- 2. Шаги на карте: узлы есть, между соседними шагами есть путь.
     // До первого co_await: пока ждём базу, карту могут сохранить, и graph станет недействительным
+    if (maps_.uncertain(mission.map_id)) co_return not_ready(req);
     const Graph* graph = maps_.find(mission.map_id);
     if (!graph) {
         co_return invalid_input(req, {{"mapId", "map " + mission.map_id + " not found"}});

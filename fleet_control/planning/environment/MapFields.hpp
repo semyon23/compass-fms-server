@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MapCoordinates.hpp"
 #include "planning/environment/MapAdapter.hpp"
 
 #include <nlohmann/json.hpp>
@@ -38,11 +39,7 @@ public:
     [[nodiscard]] traffic::Point position(const Field& point) const;
 
 private:
-    traffic::Point origin_;
-    double height_;
-    double resolution_;
-    double cosine_;
-    double sine_;
+    MapCoordinates coordinates_;
 };
 
 std::vector<std::string> actions(const Field& object);

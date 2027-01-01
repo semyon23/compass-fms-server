@@ -1,13 +1,16 @@
 #include "Availability.hpp"
-#include "maps/MapStore.hpp"
+#include <cmath>
 #include <format>
+#include <string_view>
+#include <utility>
 
 namespace dbv1 = fms::database::v1;
 namespace fms1 = fms::v1;
 
-// Дальше этого от узла — робот не на узле, а между узлами (остановился посреди ребра после отмены).
-// С запасом на погрешность локализации; у VDA-роботов точность остановки — сантиметры
-// Shared with traffic recovery and allocation.
+bool stopped_at(const fms1::RobotStatus& status, const MapPosition& point) {
+    return !status.driving() && status.localized() && status.has_pose() &&
+           std::hypot(status.pose().x() - point.x, status.pose().y() - point.y) <= kOnNodeTolerance;
+}
 
 namespace {
 
@@ -22,10 +25,37 @@ std::string short_name(const std::string& name, std::string_view prefix) {
     return name.starts_with(prefix) ? name.substr(prefix.size()) : name;
 }
 
+void check_location(dbv1::RobotAvailability& availability, const fms1::RobotStatus& status,
+                    const MapLocation& position) {
+    const auto& node = status.last_node_id();
+    if (!status.has_pose() || (!position && position.error() == LocationIssue::Loading)) {
+        if (node.empty())
+            add_reason(availability, "NOT_ON_GRAPH", "robot is not on a graph node, set its position first");
+        return;
+    }
+    const auto& map = status.pose().map_id();
+    if (!position && position.error() == LocationIssue::Reconciling) {
+        add_reason(availability, "MAP_UPDATING", "waiting for the stored version of map " + map);
+    } else if (!position && position.error() == LocationIssue::UnknownMap) {
+        add_reason(availability, "UNKNOWN_MAP",
+                   map.empty() ? "robot reports no mapId" : "robot map " + map + " is not in fms: create the map with this id");
+    } else if (node.empty() || !position) {
+        add_reason(availability, "NOT_ON_GRAPH",
+                   "robot is not on a node of map " + map + ", set its position first");
+    } else {
+        const double away = std::hypot(status.pose().x() - position->x, status.pose().y() - position->y);
+        if (!std::isfinite(away) || away > kOnNodeTolerance)
+            add_reason(availability, "NOT_ON_GRAPH",
+                       std::format("robot is {:.1f} m away from node {}: it stopped between nodes, "
+                                   "drive it to a node or set its position", away, node));
+    }
+}
+
 }  // namespace
 
 // Правила по порядку; первое сработавшее задаёт state (таблица — в README, раздел Availability)
-dbv1::RobotAvailability availability_of(const fms::v1::RobotStatus* status, double low_battery_percent, const MapStore& maps) {
+dbv1::RobotAvailability availability_of(const fms1::RobotStatus* status, double low_battery_percent,
+                                       const MapLocation& position) {
     dbv1::RobotAvailability availability;
 
     // Связь с роботом
@@ -86,32 +116,7 @@ dbv1::RobotAvailability availability_of(const fms::v1::RobotStatus* status, doub
     if (!status->localized()) {
         add_reason(availability, "NOT_LOCALIZED", "robot is not localized");
     }
-    // M-2. На графе: карта робота (pose.mapId) есть в fms, lastNodeId — её узел,
-    // и робот стоит у этого узла, а не посреди ребра. Пока карты не загружены — только «стоит на каком-то узле».
-    const std::string& last_node = status->last_node_id();
-    if (maps.loaded() && status->has_pose()) {
-        const std::string& map_id = status->pose().map_id();
-        const Graph* graph = maps.find(map_id);
-        if (!graph) {
-            add_reason(availability, "UNKNOWN_MAP",
-                       map_id.empty() ? "robot reports no mapId"
-                                      : "robot map " + map_id + " is not in fms: create the map with this id");
-        } else if (last_node.empty() || !graph->find_node(last_node)) {
-            add_reason(availability, "NOT_ON_GRAPH",
-                       "robot is not on a node of map " + map_id + ", set its position first");
-        } else {
-            const GraphNode& node = graph->nodes[*graph->find_node(last_node)];
-            const double away = std::hypot(status->pose().x() - node.x, status->pose().y() - node.y);
-            if (away > kOnNodeTolerance) {
-                add_reason(availability, "NOT_ON_GRAPH",
-                           std::format("robot is {:.1f} m away from node {}: it stopped between nodes, "
-                                       "drive it to a node or set its position", away, last_node));
-            }
-        }
-    } else if (last_node.empty()) {
-        add_reason(availability, "NOT_ON_GRAPH", "robot is not on a graph node, set its position first");
-    }
-
+    check_location(availability, *status, position);
 
     const auto& power = status->power();
     if (!power.charging() && power.state_of_charge() < low_battery_percent) {

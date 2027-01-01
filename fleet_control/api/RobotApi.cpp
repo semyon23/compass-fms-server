@@ -1,4 +1,5 @@
 #include "RobotApi.hpp"
+#include "maps/MapStore.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -93,14 +94,13 @@ asio::awaitable<HttpResponse> RobotApi::create_robot(const HttpRequest& req) {
     }
     spdlog::info("[robot_api] robot {} registered ({} / {})", spec.robot_id(), spec.manufacturer(), spec.serial_number());
 
-    co_await sync_.add_to_dispatch(created.spec());;
     dbv1::RobotRecord record;
     *record.mutable_spec() = created.spec();
     availability_.on_robot(record);   // C-4b: availability есть сразу — по контракту она не null
     journal_.add("ROBOT", {"REGISTERED", {{"manufacturer", spec.manufacturer()}, {"serialNumber", spec.serial_number()}}},
                  spec.robot_id());
 
-    *record.mutable_spec() = created.spec();
+    co_await sync_.add_to_dispatch(created.spec());
     co_return json_response(req, http::status::created, robot_json(record).dump());
 }
 
@@ -243,15 +243,23 @@ asio::awaitable<HttpResponse> RobotApi::set_position(const HttpRequest& req, std
         co_return invalid_input(req, errors);
     }
 
-    const Graph* graph = maps_.find(map_id);
-    if (!graph) {
+    // С момента чтения узла до ответа InitializePosition нельзя заменить или
+    // удалить карту. Повторно созданная карта тоже может иметь версию 1.
+    auto lease = maps_.position(map_id);
+    if (!lease) {
+        co_return error_response(req, http::status::conflict, "TRAFFIC_ACTIVE",
+                                 "map is being edited or awaiting reconciliation");
+    }
+    const auto location = maps_.locate(map_id, node_id);
+    if (!location && location.error() == LocationIssue::Loading)
+        co_return error_response(req, http::status::service_unavailable, "UNAVAILABLE", "maps are loading");
+    if (!location && location.error() != LocationIssue::UnknownNode) {
         co_return error_response(req, http::status::not_found, "NOT_FOUND", "map " + map_id + " not found");
     }
-    auto index = graph->find_node(node_id);
-    if (!index) {
+    if (!location) {
         co_return invalid_input(req, {{"nodeId", "no node " + node_id + " on map " + map_id}});
     }
-    const GraphNode node = graph->nodes[*index];   // копия: пока ждём gRPC, карту могут сохранить и граф заменится
+    const auto& node = *location;
 
     dbv1::GetRobotRequest get;
     get.set_robot_id(robot_id);

@@ -3,16 +3,16 @@
 #include <google/protobuf/util/time_util.h>
 
 namespace fleet_control::planning::robot {
-namespace {
 
-using google::protobuf::util::TimeUtil;
-
-std::optional<Revision> revision(const google::protobuf::Timestamp& stamp) {
+std::optional<Revision> factsheet_revision(const google::protobuf::Timestamp& stamp) {
+    using google::protobuf::util::TimeUtil;
     // Dispatch и таблица robot_factsheets хранят время одного сохранения с точностью до мс.
     if (stamp.seconds() < 0 || stamp.seconds() > TimeUtil::kTimestampMaxSeconds ||
         stamp.nanos() < 0 || stamp.nanos() >= 1'000'000'000 || stamp.nanos() % 1'000'000 != 0) return {};
     return Revision{std::chrono::milliseconds{TimeUtil::TimestampToMilliseconds(stamp)}};
 }
+
+namespace {
 
 ObservedLoad observed_load(const fms::v1::Load& source) {
     ObservedLoad load;
@@ -42,7 +42,7 @@ ObservedLoad observed_load(const fms::v1::Load& source) {
 std::expected<RobotProfile, RobotIssue>
 profile_from_record(const fms::database::v1::RobotSpec& robot,
                     const fms::database::v1::GetFactsheetResponse& record) {
-    const auto at = revision(record.received_at());
+    const auto at = factsheet_revision(record.received_at());
     if (!record.has_received_at() || !at)
         return std::unexpected(RobotIssue{RobotError::MissingFactsheet, robot.robot_id(), "received_at"});
     return read_profile({robot.robot_id(), robot.manufacturer(), robot.serial_number(), *at},
@@ -51,7 +51,7 @@ profile_from_record(const fms::database::v1::RobotSpec& robot,
 
 std::expected<RobotInputs, RobotIssue>
 inputs_from_status(const RobotProfile& profile, const fms::v1::RobotStatus& status) {
-    const auto at = revision(status.factsheet_received_at());
+    const auto at = factsheet_revision(status.factsheet_received_at());
     if (!status.has_factsheet_received_at() || !at)
         return std::unexpected(RobotIssue{RobotError::MissingFactsheet, status.robot_id(), "factsheet_received_at"});
     RobotObservation observation{status.robot_id(), *at, {}, {}};

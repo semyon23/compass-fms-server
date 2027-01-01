@@ -7,17 +7,24 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <chrono>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
-#include "maps/MapStore.hpp"
+#include <vector>
+#include "maps/MapLocation.hpp"
 #include "services/Services.hpp"
-#include "traffic/FixedRouteGate.hpp"
+#include "traffic/TrafficOccupant.hpp"
+
+namespace fleet_control::planning { class PlanningFleet; }
 
 class AvailabilityTracker {
 public:
-    AvailabilityTracker(asio::io_context& io_context, Services& services, const MapStore& maps,
+    using Locate = std::function<MapLocation(const std::string&, const std::string&)>;
+    AvailabilityTracker(asio::io_context& io_context, Services& services, Locate locate,
+                        fleet_control::planning::PlanningFleet& planning,
                         double low_battery_percent, double traffic_margin, std::chrono::milliseconds state_timeout);
 
     void start();
@@ -42,11 +49,8 @@ public:
         return !status.power().charging() && status.power().state_of_charge() >= low_battery_percent_;
     }
 
-    void set_traffic_registry_ready(bool ready) {
-        if (traffic_registry_ready_ == ready) return;
-        traffic_registry_ready_ = ready;
-        if (on_traffic_epoch) on_traffic_epoch();
-    }
+    void set_traffic_registry_ready(bool ready);
+    [[nodiscard]] std::uint64_t roster_revision() const { return roster_revision_; }
 
     std::function<void()> on_traffic_epoch;
     const std::string& traffic_instance() const { return traffic_instance_; }
@@ -85,7 +89,9 @@ private:
 
     asio::io_context& io_context_;
     Services& services_;
-    const MapStore& maps_;
+    Locate locate_;
+    fleet_control::planning::PlanningFleet& planning_;
+    std::uint64_t roster_revision_{};
     double low_battery_percent_;
     double traffic_margin_;
     const std::chrono::milliseconds state_timeout_;

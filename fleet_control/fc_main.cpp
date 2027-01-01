@@ -1,8 +1,13 @@
 #include <agrpc/asio_grpc.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/signal_set.hpp>
+#include <chrono>
 #include <cstdlib>
+#include <exception>
+#include <expected>
 #include <string>
+#include <utility>
 
 #include "alarms/AlarmEngine.hpp"
 #include "journal/Journal.hpp"
@@ -16,12 +21,39 @@
 #include "assignment/MissionAssigner.hpp"
 #include "service_startup.hpp"
 #include "fleet/FleetSync.hpp"
+#include "fleet/FetchProfile.hpp"
+#include "fleet/PlanningFleet.hpp"
 #include "http_server.hpp"
 #include "maps/MapStore.hpp"
 #include "missions/MissionStore.hpp"
 #include "missions/MissionRunner.hpp"
 #include "services/Services.hpp"
 #include "spdlog/spdlog.h"
+
+namespace {
+
+namespace planning = fleet_control::planning;
+
+planning::snapshots::ClockSample sample_clocks() {
+    using namespace std::chrono;
+    return {time_point_cast<milliseconds>(system_clock::now()),
+            duration_cast<milliseconds>(steady_clock::now().time_since_epoch())};
+}
+
+void read_passport(asio::io_context& io, Services& services, planning::PlanningFleet& fleet,
+                   planning::ProfileRequest request) {
+    auto lookup = planning::robot::fetch_profile(services, request.spec);
+    asio::co_spawn(io, std::move(lookup),
+        [&fleet, request = std::move(request)](std::exception_ptr error, planning::ProfileResult result) {
+            if (error) {
+                result = std::unexpected(planning::robot::RobotIssue{
+                    planning::robot::RobotError::RegistryUnavailable, request.spec.robot_id(), "GetFactsheet"});
+            }
+            fleet.profile_received(request, std::move(result));
+        });
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     try {
@@ -43,10 +75,23 @@ int main(int argc, char** argv) {
         auto grpc_work = asio::make_work_guard(grpc_context);
 
         Services services{grpc_context, database_address, dispatch_address};
-        MapStore maps{io_context, services, legacy.default_speed_mps};
+        // На этапе подготовки здесь только входы карт. Нет запуска расчётов или отправки команд.
+        const auto report = [](const std::string& id, const std::string& issue) {
+            spdlog::warn("[planning_inputs] {}: {}", id, issue);
+        };
+        planning::PlanningRegistry registry{traffic_planning_core::BaseHorizon{
+            config.service.traffic.base_length_m, config.service.traffic.base_extension_threshold_m}};
+        planning::PlanningMaps environments{registry, report};
+        planning::PlanningFleet fleet{environments, config.service.monitoring.state_timeout, sample_clocks,
+            [&](planning::ProfileRequest request) {
+                read_passport(io_context, services, fleet, std::move(request));
+            }, report};
+        MapStore maps{io_context, services, legacy.default_speed_mps, environments};
+        maps.on_map_loaded = [&](const std::string& id) { fleet.map_loaded(id); };
         MissionStore missions{io_context, services};
-        AvailabilityTracker availability{io_context, services, maps, legacy.low_battery_percent,
-                                         legacy.traffic_margin_m, config.service.monitoring.state_timeout};
+        AvailabilityTracker availability{io_context, services,
+            [&maps](const auto& map, const auto& node) { return maps.locate(map, node); },
+            fleet, legacy.low_battery_percent, legacy.traffic_margin_m, config.service.monitoring.state_timeout};
         Journal journal{io_context, services};
         AlarmEngine alarm_engine{io_context, services, legacy.low_battery_percent};
 
@@ -113,6 +158,7 @@ int main(int argc, char** argv) {
             assigner.stop();
             runner.stop();
             fleet_sync.stop();
+            fleet.open_stream({});
             maps.stop();
             missions.stop();
             availability.stop();

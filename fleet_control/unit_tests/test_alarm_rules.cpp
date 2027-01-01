@@ -104,3 +104,26 @@ TEST_CASE("тревоги: на связи, но state ещё не было — 
     status.mutable_power()->set_state_of_charge(0);
     CHECK(robot_alarm_conditions("amr1", &status, 15).empty());
 }
+
+TEST_CASE("A severity change updates the same active robot error without duplicating it") {
+    auto status = online();
+    add_error(status, "DRIVE", fms1::ERROR_LEVEL_WARNING);
+    const auto warning = robot_alarm_conditions("amr1", &status, 15).at(0);
+    fms::database::v1::AlarmRecord alarm;
+    alarm.set_alarm_id("A1");
+    alarm.set_active(true);
+    alarm.set_key(warning.key);
+    alarm.set_severity(warning.severity);
+    alarm.set_detail(warning.detail);
+    CHECK_FALSE(update_robot_error(alarm, warning));
+
+    status.mutable_errors(0)->set_level(fms1::ERROR_LEVEL_FATAL);
+    const auto fatal = robot_alarm_conditions("amr1", &status, 15).at(0);
+    REQUIRE(update_robot_error(alarm, fatal));
+    CHECK(alarm.alarm_id() == "A1");
+    CHECK(alarm.active());
+    CHECK(alarm.severity() == "CRITICAL");
+    CHECK_FALSE(update_robot_error(alarm, fatal));
+    status.clear_errors();
+    CHECK(robot_alarm_conditions("amr1", &status, 15).empty());
+}
