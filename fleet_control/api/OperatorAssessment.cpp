@@ -6,6 +6,7 @@
 
 #include <google/protobuf/util/time_util.h>
 #include <nlohmann/json.hpp>
+#include <chrono>
 #include <format>
 
 namespace fleet_control::planning::api {
@@ -69,6 +70,15 @@ OperatorApi::Assessment OperatorApi::assess(const std::string& robot) const {
         facts.busy = robot_map::busy(*status) || !status->observed_order().idle() || sample.vx() != 0. ||
                      sample.vy() != 0. || sample.omega() != 0. || !missions_.operator_available(robot) ||
                      (context && context->binding(robot));
+        if (context && facts.recovering && status->last_node_id().empty() && context->inputs_available() &&
+            fleet_.traffic_inventory_ready() && !snapshots::motion_blocked_except_pause(*status)) {
+            using google::protobuf::util::TimeUtil;
+            const snapshots::StateStamp stamp{{result.dispatch, sample.observation_epoch()}, sample.header_id(),
+                snapshots::WallTime{snapshots::Milliseconds{TimeUtil::TimestampToMilliseconds(status->last_state_at())}},
+                result.registration};
+            facts.initial_position = context->initial_position_ready(
+                robot, stamp, std::chrono::floor<snapshots::Milliseconds>(std::chrono::system_clock::now()));
+        }
         facts.safe_to_resume = context && context->inputs_available() && review.verified &&
                                fleet_.permits_motion(robot, result.map) && !snapshots::motion_blocked_except_pause(*status) &&
                                matches_planning(*context, *status, result.dispatch, missions_);

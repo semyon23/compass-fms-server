@@ -1,5 +1,6 @@
 #include "planning/MapPlanningContext.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -87,6 +88,32 @@ bool matches_command(const dispatch::Reservation& ticket, const recovery::Execut
 }
 
 } // namespace
+
+bool MapPlanningContext::stage_initial_position(const recovery::Ticket& ticket, const recovery::Evidence& evidence,
+                                                snapshots::ClockSample now, snapshots::Milliseconds state_timeout,
+                                                snapshots::WallTime inventory_expires_at) {
+    if (!ticket || ticket->previous || !std::holds_alternative<recovery::Parked>(evidence.authority)) return false;
+    const auto& id = ticket->loss.robot_id;
+    const auto slot = recoveries_.find(id);
+    if (slot == recoveries_.end() || slot->second.ticket != ticket || slot->second.mismatch ||
+        slot->second.staged || robots_.contains(id)) return false;
+    const auto reserved = state_->reservations.robots.find(id);
+    if (reserved != state_->reservations.robots.end() && (reserved->second.occupancy || reserved->second.route || !reserved->second.committed.empty()))
+        return false;
+
+    const auto& [stamp, facts, inputs] = evidence.state;
+    const auto age = now.wall - stamp.received_at;
+    if (stamp.registration.empty() || inputs.motion.robot_id != id || !valid_session(*ticket, stamp, nullptr) ||
+        stamp.received_at < snapshots::WallTime{} || age < snapshots::Milliseconds::zero() || age >= state_timeout ||
+        now.elapsed - age < ticket->loss.at || inventory_expires_at <= now.wall ||
+        facts.map_id != environment_->id.map_id || !facts.node_id.empty() || !facts.order_id.empty() || facts.node_sequence != 0 ||
+        !stationary(facts) || facts.interrupted || facts.charging || facts.extension_requested ||
+        !slot->second.remember(stamp)) return false;
+
+    slot->second.initial_position = Recovery::InitialPosition{
+        stamp, std::min(stamp.received_at + state_timeout, inventory_expires_at)};
+    return true;
+}
 
 MapResult<MapPlanningContext::RestoredRobot>
 MapPlanningContext::restore_robot(const recovery::Request& request, recovery::Evidence evidence,

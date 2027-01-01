@@ -17,6 +17,7 @@ struct OperatorFacts {
     bool paused{};
     bool busy{};
     bool safe_to_resume{};
+    bool initial_position{};
 };
 
 struct OperatorDecision {
@@ -44,8 +45,9 @@ inline OperatorDecision decide_operator_actions(const OperatorFacts& facts) {
         decision.stage = "MISMATCH";
         decision.resume = decision.position = "RECOVERY_MISMATCH";
     } else if (facts.recovering || !facts.synchronized) {
-        decision.stage = "RECONCILING";
-        decision.resume = decision.position = "RECOVERY_PENDING";
+        decision.stage = facts.initial_position ? "POSITION_REQUIRED" : "RECONCILING";
+        decision.resume = facts.initial_position ? "POSITION_REQUIRED" : "RECOVERY_PENDING";
+        if (!facts.initial_position) decision.position = "RECOVERY_PENDING";
     } else {
         decision.stage = facts.localized ? "READY" : "POSITION_REQUIRED";
         if (!facts.localized) decision.resume = "POSITION_REQUIRED";

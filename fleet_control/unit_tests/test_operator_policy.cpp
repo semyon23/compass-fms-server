@@ -34,6 +34,30 @@ TEST_CASE("Initialization may restore localization only for a free robot") {
     CHECK(decide_operator_actions(facts).position == "ROBOT_BUSY");
 }
 
+TEST_CASE("Verified initial positioning does not authorize resuming during recovery") {
+    auto facts = ready();
+    facts.localized = false;
+    facts.recovering = true;
+    facts.synchronized = false;
+    facts.initial_position = true;
+    const auto decision = decide_operator_actions(facts);
+    CHECK(decision.stage == "POSITION_REQUIRED");
+    CHECK(decision.position.empty());
+    CHECK(decision.resume == "POSITION_REQUIRED");
+    SECTION("uncertain execution") {
+        facts.mismatch = true;
+        CHECK(decide_operator_actions(facts).position == "RECOVERY_MISMATCH");
+    }
+    SECTION("robot occupied") {
+        facts.busy = true;
+        CHECK(decide_operator_actions(facts).position == "ROBOT_BUSY");
+    }
+    SECTION("stale state") {
+        facts.fresh = false;
+        CHECK(decide_operator_actions(facts).position == "STATE_REQUIRED");
+    }
+}
+
 TEST_CASE("Pausing is independent of route admission and resuming requires safety checks") {
     auto facts = ready();
     facts.busy = true;

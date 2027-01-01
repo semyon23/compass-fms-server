@@ -35,6 +35,39 @@ void verify(MapPlanningContext& map) {
     CHECK_FALSE(map.command_offers());
 }
 
+TEST_CASE("Only a stationary robot without history can receive initial position during recovery") {
+    PlanningRegistry registry;
+    auto& map = add(registry);
+    bool had_occupancy = false;
+    SECTION("new registration") {}
+    SECTION("robot had a confirmed position before losing its link") {
+        park(map);
+        review(map);
+        had_occupancy = true;
+    }
+    const auto loss = interrupt(map);
+    auto state = response();
+    state.stamp.registration = "registered";
+    state.facts.node_id.clear();
+    state.facts.order_id.clear();
+    const auto now = after_break().clock;
+    const auto expires = now.wall + 300ms;
+    const recovery::Evidence parked{state, recovery::Parked{}};
+
+    CHECK(map.stage_initial_position(loss, parked, now, 500ms, expires) == !had_occupancy);
+    CHECK(map.initial_position_ready("R6", state.stamp, now.wall) == !had_occupancy);
+    CHECK(map.recovering("R6"));
+    CHECK_FALSE(map.can_resume(loss));
+    CHECK_FALSE(map.observation("R6"));
+    CHECK_FALSE(map.initial_position_ready("R6", state.stamp, expires));
+
+    auto newer = state.stamp;
+    ++newer.header_id;
+    CHECK_FALSE(map.initial_position_ready("R6", newer, now.wall));
+    map.recovery_mismatch(loss);
+    CHECK_FALSE(map.initial_position_ready("R6", state.stamp, now.wall));
+}
+
 TEST_CASE("A loss fences the running worker before the next map calculation") {
     PlanningRegistry registry;
     auto& map = add(registry);

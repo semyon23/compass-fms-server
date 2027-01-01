@@ -138,6 +138,7 @@ MapResult<> MapPlanningContext::stage_recovery(const recovery::Ticket& ticket, r
     const auto slot = recoveries_.find(id);
     if (slot == recoveries_.end() || slot->second.ticket != ticket)
         return std::unexpected(PlanningFailure{MapFailure::StaleRecovery, id});
+    slot->second.initial_position.reset();
     auto& staged = slot->second.staged;
     if (evidence.state.robot.motion.robot_id != id || !slot->second.remember(evidence.state.stamp))
         return std::unexpected(PlanningFailure{MapFailure::StaleRecovery, id});
@@ -167,10 +168,28 @@ MapResult<> MapPlanningContext::stage_recovery(const recovery::Ticket& ticket, r
     return {};
 }
 
+void MapPlanningContext::clear_initial_position(const recovery::Ticket& ticket) {
+    if (!ticket) return;
+    const auto it = recoveries_.find(ticket->loss.robot_id);
+    if (it != recoveries_.end() && it->second.ticket == ticket) it->second.initial_position.reset();
+}
+
+bool MapPlanningContext::initial_position_ready(const std::string& robot, const snapshots::StateStamp& stamp,
+                                                snapshots::WallTime now) const {
+    const auto it = recoveries_.find(robot);
+    if (it == recoveries_.end() || !it->second.initial_position || inventory_missing_ || has_replacement()) return false;
+    const auto& proof = *it->second.initial_position;
+    const auto& saved = proof.state;
+    return saved.session == stamp.session && saved.header_id == stamp.header_id &&
+           saved.received_at == stamp.received_at && saved.registration == stamp.registration &&
+           now >= saved.received_at && now < proof.expires_at;
+}
+
 void MapPlanningContext::recovery_mismatch(const recovery::Ticket& ticket) {
     if (!ticket) return;
     auto it = recoveries_.find(ticket->loss.robot_id);
     if (it == recoveries_.end() || it->second.ticket != ticket) return;
+    it->second.initial_position.reset();
     it->second.mismatch = true;
     if (it->second.staged) {
         it->second.staged.reset();

@@ -1,5 +1,6 @@
 #include "fleet/RecoveryCycle.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -147,10 +148,12 @@ void RecoveryCycle::refresh(MapPlanningContext& map) {
 
 void RecoveryCycle::State::receive(MapPlanningContext& map, SnapshotResult snapshot) {
     if (!snapshot) {
+        for (const auto& [id, slot] : slots) map.clear_initial_position(slot->ticket);
         owner.report({}, snapshot.error());
         return;
     }
     if (map.dispatch_instance() != snapshot->inventory.instance_id()) {
+        for (const auto& [id, slot] : slots) map.clear_initial_position(slot->ticket);
         owner.report({}, RecoveryFault::ChangedSnapshot);
         return;
     }
@@ -201,6 +204,7 @@ void RecoveryCycle::State::verify(MapPlanningContext& map, Slot& slot) {
     const auto& id = slot.ticket->loss.robot_id;
     const auto& read = *slot.read;
     const auto deny = [&](RecoveryFault reason) {
+        map.clear_initial_position(slot.ticket);
         if (reason == RecoveryFault::InvalidJournal || reason == RecoveryFault::MissingMission ||
             reason == RecoveryFault::ConflictingAssignment || reason == RecoveryFault::UnconfirmedExecution)
             map.recovery_mismatch(slot.ticket);
@@ -221,7 +225,8 @@ void RecoveryCycle::State::verify(MapPlanningContext& map, Slot& slot) {
     }
     std::optional<RecoveryInput> input;
     if (read.document) input = owner.input(*read.document, map.environment());
-    if (owner.clock().elapsed - slot.read_at > owner.timeout) {
+    const auto now = owner.clock();
+    if (now.elapsed - slot.read_at > owner.timeout) {
         deny(RecoveryFault::ChangedSnapshot);
         return;
     }
@@ -231,9 +236,15 @@ void RecoveryCycle::State::verify(MapPlanningContext& map, Slot& slot) {
         deny(checked.error());
         return;
     }
+    // Preserve the interruption and its traffic protection until a State confirms a node.
+    const auto& restricted = slot.inventory->live_restrictions().robots();
+    const auto inventory_expiry = now.wall + std::chrono::seconds(3) - (now.elapsed - read_started);
+    if (!*expected && std::ranges::contains(slot.inventory->robots(), id) && !std::ranges::contains(restricted, id) &&
+        map.stage_initial_position(slot.ticket, checked->evidence, now, owner.timeout, inventory_expiry)) return;
+
     const auto* execution = std::get_if<recovery::Execution>(&checked->evidence.authority);
     const bool held = execution && execution->held();
-    auto result = map.stage_recovery(slot.ticket, std::move(checked->evidence), owner.clock(), owner.timeout);
+    auto result = map.stage_recovery(slot.ticket, std::move(checked->evidence), now, owner.timeout);
     if (!result) {
         deny(RecoveryFault::StaleState);
         return;

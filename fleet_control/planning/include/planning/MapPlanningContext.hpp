@@ -197,6 +197,12 @@ public:
         bool protected_execution{};
         bool verified{};
     };
+    [[nodiscard]] bool stage_initial_position(const recovery::Ticket& ticket, const recovery::Evidence& evidence,
+                                               snapshots::ClockSample now, snapshots::Milliseconds state_timeout,
+                                               snapshots::WallTime inventory_expires_at);
+    void clear_initial_position(const recovery::Ticket& ticket);
+    [[nodiscard]] bool initial_position_ready(const std::string& robot, const snapshots::StateStamp& stamp,
+                                               snapshots::WallTime now) const;
     void recovery_mismatch(const recovery::Ticket& ticket);
     [[nodiscard]] RobotReview robot_review(const std::string& id) const;
     [[nodiscard]] bool recovering(const std::string& id) const { return recoveries_.contains(id); }
@@ -332,6 +338,11 @@ private:
         bool mismatch{};
         std::optional<snapshots::StateStamp> newest{};
         std::uint64_t checkpoint_version{};
+        struct InitialPosition {
+            snapshots::StateStamp state;
+            snapshots::WallTime expires_at;
+        };
+        std::optional<InitialPosition> initial_position{};
         [[nodiscard]] bool remember(const snapshots::StateStamp& stamp);
     };
     std::map<std::string, Recovery> recoveries_;
