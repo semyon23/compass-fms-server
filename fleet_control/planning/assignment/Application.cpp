@@ -12,7 +12,8 @@ using snapshots::Milliseconds;
 
 bool same_inputs(const snapshots::SnapshotContext& a, const snapshots::SnapshotContext& b) {
     return a.dispatch_instance == b.dispatch_instance && a.state_timeout == b.state_timeout &&
-           a.idle_tolerance_m == b.idle_tolerance_m && a.minimum_robot_gap_m == b.minimum_robot_gap_m;
+           a.idle_tolerance_m == b.idle_tolerance_m && a.minimum_robot_gap_m == b.minimum_robot_gap_m &&
+           a.start_position_tolerance_m == b.start_position_tolerance_m;
 }
 
 bool crossed_wait_threshold(const mission::AssignmentSnapshot& snapshot, mission::QueueTime now,

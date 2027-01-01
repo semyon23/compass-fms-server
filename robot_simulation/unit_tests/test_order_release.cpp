@@ -1,6 +1,51 @@
 #include "include/vda/OrderManager.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <numbers>
+
+TEST_CASE("simulator: a new order checks the reported pose against the first node only", "[simulator-order-release]") {
+    using namespace vda5050;
+    State state;
+    state.operating_mode = OperatingMode::Automatic;
+    state.last_node_id = "A";
+    state.mobile_robot_position = MobileRobotPosition{.x = .30, .map_id = "map_1", .localized = true};
+    Order accepted;
+    OrderManager manager(state, accepted, .02);
+    Order incoming;
+    incoming.header.timestamp = make_timestamp();
+    incoming.header.manufacturer = "ktc";
+    incoming.header.serial_number = "amr901";
+    incoming.order_id = "new";
+    incoming.nodes = {
+        {.node_id = "A", .sequence_id = 0, .released = true, .node_position = NodePosition{.map_id = "map_1"}},
+        {.node_id = "B", .sequence_id = 2, .released = true, .node_position = NodePosition{.x = 2., .map_id = "map_1"}},
+    };
+    incoming.edges = {{.edge_id = "ab", .sequence_id = 1, .released = true}};
+    auto& tolerance = incoming.nodes.front().node_position->allowed_deviation_xy;
+    tolerance = AllowedDeviationXY{.30, .30, 0.};
+    auto& pose = *state.mobile_robot_position;
+    bool accept = false;
+    SECTION("inclusive boundary") { accept = true; }
+    SECTION("outside the circle despite matching lastNodeId") { pose.y = .001; }
+    SECTION("smaller configured radius") { tolerance = AllowedDeviationXY{.20, .20, 0.}; }
+    SECTION("short axis of a rotated ellipse") { tolerance = AllowedDeviationXY{.30, .05, std::numbers::pi / 2.}; }
+    SECTION("missing tolerance uses drive accuracy") { tolerance.reset(); pose.x = .015; accept = true; }
+    SECTION("no implicit half metre") { tolerance.reset(); }
+    SECTION("explicit zero") { tolerance = AllowedDeviationXY{}; pose.x = .0005; }
+    SECTION("wrong map") { pose.map_id = "other"; }
+    SECTION("unlocalized") { pose.localized = false; }
+    const double x = pose.x;
+    manager.update(json(incoming).dump());
+    CHECK(state.mobile_robot_position->x == x);
+    if (accept) {
+        CHECK(state.order_id == incoming.order_id);
+        CHECK(state.errors.empty());
+    } else {
+        CHECK(state.order_id.empty());
+        REQUIRE(state.errors.size() == 1);
+        CHECK(state.errors.front().error_type == error_type::kStartNodeOutOfRange);
+    }
+}
 
 TEST_CASE("simulator: rejects a released node behind a closed edge", "[simulator-order-release]") {
     vda5050::State state;
@@ -9,7 +54,7 @@ TEST_CASE("simulator: rejects a released node behind a closed edge", "[simulator
         .map_id = "map_1", .localized = true
     };
     vda5050::Order accepted;
-    OrderManager manager(state, accepted);
+    OrderManager manager(state, accepted, .02);
 
     vda5050::Order incoming;
     incoming.header.timestamp = vda5050::make_timestamp();

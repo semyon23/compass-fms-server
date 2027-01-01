@@ -18,6 +18,9 @@ TEST_CASE("Control keeps the base thresholds independent of review frequency and
     CHECK(cycle.settings.state_timeout == 4s);
     CHECK(cycle.settings.minimum_robot_gap_m == .35);
     CHECK(cycle.settings.idle_tolerance_m == .2);
+    CHECK(cycle.settings.start_position_tolerance_m == .30);
+    control.traffic.start_position_tolerance_m = .07;
+    CHECK(movement_cycle(control, "dispatch", .2, [](MapResult<>) {}).settings.start_position_tolerance_m == .07);
     CHECK(cycle.search == Search{256, 1500ms, 4});
     CHECK(base_horizon(control.traffic) == traffic::BaseHorizon{11., 3.});
     control.traffic.planning_review_interval = 1s;

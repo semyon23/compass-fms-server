@@ -1,8 +1,32 @@
 #include "traffic_planning_core/model/TransportNetwork.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <numbers>
 
 namespace traffic_planning_core {
+
+bool PositionTolerance::contains(Point center, Point position) const {
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(angle) || a < 0. || b < 0.) return false;
+    const double x = position.x - center.x, y = position.y - center.y;
+    if (a == 0. || b == 0.) return x == 0. && y == 0.;
+    if (a == b) return std::hypot(x, y) <= a;
+    const double c = std::cos(angle), s = std::sin(angle);
+    return std::hypot((c * x + s * y) / a, (c * y - s * x) / b) <= 1.;
+}
+
+PositionTolerance Node::start_tolerance(double radius_m) const {
+    if (!position_tolerance) return {radius_m, radius_m};
+    // В Order помещается один эллипс. Ограничиваем обе полуоси и сохраняем более узкую ось карты.
+    auto result = *position_tolerance;
+    result.a = std::min(radius_m, result.a);
+    result.b = std::min(radius_m, result.b);
+    if (result.b > result.a) {
+        std::swap(result.a, result.b);
+        result.angle = std::remainder(result.angle + std::numbers::pi / 2., std::numbers::pi);
+    }
+    return result;
+}
 
 bool TransportNetwork::is_crossing_path(const NetworkNode& node, std::size_t index) const {
     const auto& link = transitions.at(index);

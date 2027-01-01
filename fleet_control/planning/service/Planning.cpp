@@ -120,7 +120,8 @@ std::expected<Result, assignment::Failure> Search::run(assignment::Policy policy
     const auto began = now();
     const auto expired = [&] { return std::chrono::duration_cast<Milliseconds>(now() - began) >= policy.time_limit; };
     const mission::PlanningOptions options{policy.protection_after_skips, policy.protection_after_wait, expired};
-    traffic::RoutingWindow window{start + policy.approach_window, traffic::StopContext{}, frame.settings.idle_tolerance_m};
+    traffic::RoutingWindow window{start + policy.approach_window, traffic::StopContext{},
+                                  frame.settings.idle_tolerance_m, frame.settings.start_position_tolerance_m};
     Claims claims = input_.claims;
     Result result{frame.source, {}, input_.waiting};
     for (const auto& [id, need] : input_.needs) result.waiting[id] = Reason::WaitingForSpace;

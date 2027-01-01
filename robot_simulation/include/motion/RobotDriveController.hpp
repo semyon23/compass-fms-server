@@ -22,7 +22,7 @@ public:
     using NodeReachedCallback = std::function<void(const std::string& node_id)>;
 
     RobotDriveController() = default;
-    explicit RobotDriveController(const MotionConfig config);
+    explicit RobotDriveController(MotionConfig config, const InitialStateConfig& initial = {});
 
     void set_path(std::vector<DriveWaypoint> wps);
     void append_path(std::vector<DriveWaypoint> wps);   // order update: дописать base

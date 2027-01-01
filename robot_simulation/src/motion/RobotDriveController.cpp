@@ -4,7 +4,9 @@
 #include <cmath>
 #include <numbers>
 
-RobotDriveController::RobotDriveController(const MotionConfig config) : config_(config) {}
+RobotDriveController::RobotDriveController(MotionConfig config, const InitialStateConfig& initial) : config_(config) {
+    set_pose(initial.x, initial.y, initial.theta);
+}
 
 void RobotDriveController::set_path(std::vector<DriveWaypoint> wps){
     path_.assign(wps.begin(), wps.end());

@@ -11,8 +11,8 @@ namespace {
     };
 }
 
-OrderManager::OrderManager(vda5050::State& State, vda5050::Order& Order) : State_{State}, Order_{Order}{
-};
+OrderManager::OrderManager(vda5050::State& State, vda5050::Order& Order, double stopping_accuracy_m)
+    : State_{State}, Order_{Order}, stopping_accuracy_m_{stopping_accuracy_m} {}
 
 void OrderManager::cancel(){
     order_canceled = true;
@@ -206,18 +206,16 @@ bool OrderManager::is_start_node_in_range(const vda5050::Node& node) const{
     const double dx = pos.x - np.x;
     const double dy = pos.y - np.y;
 
-    if (!np.allowed_deviation_xy){
-        return std::hypot(dx, dy) <= 0.5;
-    }
-    // Переводим смещение в систему координат эллипса.
+    // Control передаёт допуск старта в Order. Без него доступна только точность остановки привода.
+    if (!np.allowed_deviation_xy) return std::hypot(dx, dy) <= stopping_accuracy_m_;
     const auto& e = *np.allowed_deviation_xy;
-    if (e.a <= 0.0 || e.b <= 0.0){
-        return std::hypot(dx, dy) <= 1e-3;
-    }
+    if (!std::isfinite(e.a) || !std::isfinite(e.b) || !std::isfinite(e.theta) || e.a < 0. || e.b < 0.) return false;
+    if (e.a == 0. || e.b == 0.) return dx == 0. && dy == 0.;
+    if (e.a == e.b) return std::hypot(dx, dy) <= e.a;
     const double c = std::cos(e.theta), s = std::sin(e.theta);
     const double u = c * dx + s * dy;
     const double v = -s * dx + c * dy;
-    return (u * u) / (e.a * e.a) + (v * v) / (e.b * e.b) <= 1.0;
+    return std::hypot(u / e.a, v / e.b) <= 1.;
 }
 
 void OrderManager::append_states(const vda5050::Order& order, std::size_t first_node_index){

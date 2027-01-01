@@ -25,6 +25,7 @@ TEST_CASE("Server example supplies separate listener and client settings") {
 TEST_CASE("Typed settings separate base admission, assignment and command monitoring") {
     const auto control = load_fms(FMS_EXAMPLE).control;
     CHECK(control.traffic.base_length_m == 8);
+    CHECK(control.traffic.start_position_tolerance_m == 0.30);
     CHECK(control.traffic.base_extension_threshold_m == 4);
     CHECK(control.traffic.pbs_max_branches == 256);
     CHECK_FALSE(control.traffic.planning_threads);
@@ -57,6 +58,17 @@ TEST_CASE("Round trip preserves overrides and legitimate zero thresholds") {
     CHECK(restored.control.automation.clear_path);
     CHECK(restored.control.missions.protection_after_skips == 0);
     CHECK(serialize_fms(restored) == saved);
+}
+
+TEST_CASE("Existing deployments inherit the start radius and preserve explicit overrides") {
+    auto text = fixtures::read(FMS_EXAMPLE);
+    fixtures::replace(text, "start_position_tolerance_m: 0.30", "");
+    auto config = parse_fms(text);
+    CHECK(config.control.traffic.start_position_tolerance_m == 0.30);
+    for (double radius : {0., 0.12}) {
+        config.control.traffic.start_position_tolerance_m = radius;
+        CHECK(parse_fms(serialize_fms(config)).control.traffic.start_position_tolerance_m == radius);
+    }
 }
 
 TEST_CASE("Omitted automatic actions default to disabled") {
@@ -97,6 +109,8 @@ TEST_CASE("Strict YAML checks types, keys, section shape and field relationships
              {"revision: 1", "revision: 1\nrevision: 2"}, {"revision: 1", "revision: -1"},
              {"logging:", "logging: []\nignored:"}, {"mqtt:", "mqtx:"},
              {"base_length_m: 8.0", "base_length_m: 0"}, {"base_length_m: 8.0", "base_length_m: .nan"},
+             {"start_position_tolerance_m: 0.30", "start_position_tolerance_m: -0.01"},
+             {"start_position_tolerance_m: 0.30", "start_position_tolerance_m: .inf"},
              {"base_extension_threshold_m: 4.0", "base_extension_threshold_m: 8.1"},
              {"pbs_max_branches: 256", "pbs_max_branches: 2.5"}, {"planning_threads: auto", "planning_threads: 0"},
              {"port: 1883", "port: 65536"}, {"port: 1883", "port: 0"}, {"port: 1883", "port: \"1883\""},

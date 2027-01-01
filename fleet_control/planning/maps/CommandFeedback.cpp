@@ -34,9 +34,7 @@ bool stopped(const traffic::TransportNetwork& graph, const dispatch::Command& co
     if (!facts.idle || facts.driving || facts.operating || facts.interrupted || facts.route_pending ||
         facts.next_edge || !facts.mission_id.empty() || facts.node_id != reply.node ||
         facts.speed_mps.value_or(0.) != 0. || facts.angular_speed.value_or(0.) != 0.) return false;
-    const auto point = graph.nodes.at(reply.node).point.position;
-    if (std::hypot(facts.position.x - point.x, facts.position.y - point.y) > command.next.position_tolerance_m)
-        return false;
+    if (!command.next.at_node(reply.visit, graph.nodes.at(reply.node).point, facts.position)) return false;
     if (reply.result == RobotReply::Result::Rejected) return facts.order_id != command.next.id.order_id;
     return facts.order_id == command.next.id.order_id && facts.order_update == command.order_update &&
            facts.node_sequence % 2 == 0 && facts.node_sequence / 2 == reply.visit;

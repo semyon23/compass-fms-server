@@ -70,7 +70,7 @@ prepare_start(const Offers& offers, const Mission& job, const robot::RobotProfil
             // Полный первый путь берётся только из подтверждённого предложения карты.
             move->add_nodes()->set_node_id(legs->front().arrival);
         } else {
-            auto forecast = route::future(*offers.environment, legs->at(i));
+            auto forecast = route::future(*offers.environment, legs->at(i), start.next.start_position_tolerance_m);
             if (!forecast) return std::unexpected(forecast.error());
             *move = std::move(*forecast);
         }

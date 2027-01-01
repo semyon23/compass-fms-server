@@ -119,6 +119,9 @@ TEST_CASE("FMS settings validate the complete batch before writing any field") {
     const auto blocked = request(router, R"({"expectedVersion":1,"changes":{"minimum_robot_gap_m":7,"auto_parking":true}})");
     CHECK(blocked.result() == http::status::conflict);
     CHECK(json::parse(blocked.body()).at("code") == "MAINTENANCE_REQUIRED");
+    const auto start = request(router, R"({"expectedVersion":1,"changes":{"start_position_tolerance_m":0.5}})");
+    CHECK(start.result() == http::status::conflict);
+    CHECK(json::parse(start.body()).at("code") == "MAINTENANCE_REQUIRED");
     const auto current = compass_config::load_fms(site.file);
     CHECK(current.revision == 1);
     CHECK_FALSE(current.control.automation.auto_parking);

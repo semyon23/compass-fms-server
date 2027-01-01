@@ -98,7 +98,8 @@ continuation(const traffic::PlanningEnvironment& environment, const traffic::Rob
 
 std::expected<Command, Issue>
 prepare(const traffic::PlanningEnvironment& environment, const traffic::RobotPlan& plan,
-        const assignment::Binding& binding, const snapshots::RobotFrame& robot, double start_tolerance_m) {
+        const assignment::Binding& binding, const snapshots::RobotFrame& robot, double execution_tolerance_m,
+        std::optional<double> start_position_tolerance_m) {
     const auto pair = binding.destination();
     const auto& seen = robot.observation.state;
     if (!pair || binding.source.environment != environment.id || plan.robot_id != pair->robot_id ||
@@ -115,9 +116,15 @@ prepare(const traffic::PlanningEnvironment& environment, const traffic::RobotPla
     if (!valid_limits(plan)) return std::unexpected(Issue::MissingSpeed);
 
     auto path = plan.decision == traffic::Decision::Start
-        ? start(environment.id, plan, robot, start_tolerance_m)
+        ? start(environment.id, plan, robot, execution_tolerance_m)
         : continuation(environment, plan, robot);
     if (!path) return std::unexpected(path.error());
+    if (plan.decision == traffic::Decision::Start && start_position_tolerance_m) {
+        path->start_position_tolerance_m = start_position_tolerance_m;
+        const auto& node = environment.network().nodes.at(plan.origin).point;
+        if (!std::isfinite(*start_position_tolerance_m) || !path->at_node(0, node, seen.facts.position))
+            return std::unexpected(Issue::WrongExecution);
+    }
     path->edges = plan.edges;
     path->base_end = plan.base_end;
     path->station_visits.insert(plan.stations.begin(), plan.stations.end());

@@ -13,6 +13,7 @@ struct PositionTolerance {
     double a{};
     double b{};
     double angle{};
+    [[nodiscard]] bool contains(Point center, Point position) const;
     bool operator==(const PositionTolerance&) const = default;
 };
 
@@ -37,6 +38,7 @@ struct Node {
     std::optional<PositionTolerance> position_tolerance{};
     std::optional<double> heading_tolerance{};
     std::vector<std::string> actions{};
+    [[nodiscard]] PositionTolerance start_tolerance(double radius_m) const;
     bool operator==(const Node&) const = default;
 };
 

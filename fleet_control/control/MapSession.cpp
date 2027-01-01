@@ -19,7 +19,8 @@ namespace fleet_control::planning {
 namespace {
 using namespace std::chrono_literals;
 constexpr auto approach_window = 60s;
-constexpr double idle_tolerance_m = 0.1;
+// Для наблюдения уже выданного пути. Стартовый радиус берётся отдельно из настроек FMS.
+constexpr double execution_tolerance_m = 0.1;
 }
 
 MapSession::MapSession(ControlInputs inputs, std::string id)
@@ -32,7 +33,7 @@ MapSession::MapSession(ControlInputs inputs, std::string id)
               [this](const auto& command) { return start_input(command); }))),
       reader_(dispatch::recovery_transport(inputs.services, inputs.io)),
       recovery_(dispatch::recovery_owner(inputs.runtime, id_, inputs.maps, inputs.missions, inputs.clock,
-          {inputs.config.service.monitoring.state_timeout, approach_window, idle_tolerance_m},
+          {inputs.config.service.monitoring.state_timeout, approach_window, execution_tolerance_m},
           [id = id_](const std::string& robot, dispatch::RecoveryFault fault) {
               spdlog::warn("[recovery] map={} robot={} fault={}", id, robot, static_cast<int>(fault));
           }), reader_, commands_) {
@@ -53,7 +54,7 @@ void MapSession::reconfigure() {
 void MapSession::attach() {
     context().require_inventory(true);
     const auto& config = inputs_.config.service;
-    auto cycle = runtime::movement_cycle(config, {}, idle_tolerance_m, [this](MapResult<> result) {
+    auto cycle = runtime::movement_cycle(config, {}, execution_tolerance_m, [this](MapResult<> result) {
         if (result) reviewed();
         else if (!inputs_.trace_missions.empty()) spdlog::debug("[movement] deferred map={}", id_);
     });

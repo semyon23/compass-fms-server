@@ -62,6 +62,11 @@ public:
         decode(node, path_ + key, value);
     }
 
+    template<class T>
+    void optional_field(const char* key, T& value) {
+        if (node_[key]) field(key, value);
+    }
+
     void flag(const char* key, bool& value) {
         if (node_[key]) field(key, value);
         else value = false;
@@ -121,6 +126,9 @@ public:
         else out_ << value.count();
     }
 
+    template<class T>
+    void optional_field(const char* key, const T& value) { field(key, value); }
+
     void flag(const char* key, bool value) { field(key, value); }
 
     template<class Fn>
@@ -159,6 +167,7 @@ void control(auto& fields, auto& config) {
         traffic.field("pbs_max_branches", t.pbs_max_branches);
         traffic.field("route_switch_margin_ms", t.route_switch_margin);
         traffic.field("minimum_robot_gap_m", t.minimum_robot_gap_m);
+        traffic.optional_field("start_position_tolerance_m", t.start_position_tolerance_m);
         traffic.field("max_priority_passes", t.max_priority_passes);
         traffic.field("planning_review_interval_ms", t.planning_review_interval);
         traffic.field("planning_threads", t.planning_threads);

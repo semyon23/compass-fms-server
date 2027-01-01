@@ -10,6 +10,76 @@ using namespace std::chrono_literals;
 
 const AdmissionOptions short_base{.horizon = BaseHorizon{2., 1., 200ms}};
 
+TEST_CASE("A new order uses the measured start without enlarging later stops", "[stop][admission]") {
+    SippFixture fleet(straight());
+    start_from_rest(fleet, "B");
+    auto& job = fleet.snapshot.movements.front();
+    job.timing->idle_position_tolerance_m = .10;
+    job.timing->start_position_tolerance_m = .30;
+    fleet.robot().stationary->position = {.30, 0.};
+    SECTION("inclusive boundary, real occupancy, separate destination envelope") {
+        const auto result = select_base(fleet);
+        const auto& plan = result.plans.at(0);
+        REQUIRE(plan.decision == Decision::Start);
+        REQUIRE(plan.base_end == 1);
+        const auto& current = result.reservations.robots.at("R1").occupancy;
+        REQUIRE(current);
+        CHECK(current->space.area.project(0).maximum == Catch::Approx(.70));
+        CHECK(plan.required.back().area.project(0).maximum == Catch::Approx(4.50));
+    }
+    SECTION("outside the circle despite both coordinates being within 30 cm") {
+        fleet.robot().stationary->position.y = .001;
+        CHECK(fleet.planner.evaluate_route({fleet.environment, fleet.snapshot, fleet.state}, job)
+              == std::unexpected(PlanningError::InvalidArrival));
+        CHECK(choice(fleet).required.empty());
+    }
+    SECTION("stale State cannot authorize the start") {
+        fleet.snapshot.now += 1s;
+        CHECK(choice(fleet).required.empty());
+    }
+    SECTION("zero requires the exact center") {
+        job.timing->start_position_tolerance_m = 0.;
+        CHECK(choice(fleet).required.empty());
+        fleet.robot().stationary->position = {};
+        CHECK(choice(fleet).decision == Decision::Start);
+    }
+}
+
+TEST_CASE("A start radius never widens the map ellipse or shifts the corridor", "[stop][admission]") {
+    auto map = straight();
+    SECTION("rotated ellipse keeps its short axis and caps its long axis") {
+        map.nodes.front().position_tolerance = PositionTolerance{.05, .6, 0.};
+        const auto& start = map.nodes.front();
+        const auto area = start.start_tolerance(.30);
+        CHECK(area.contains(start.position, {0., .29}));
+        CHECK_FALSE(area.contains(start.position, {0., .31}));
+        CHECK_FALSE(area.contains(start.position, {.06, 0.}));
+    }
+    SECTION("corridor measured from the centre of the robot") {
+        map.edges.front().corridor = EdgeCorridor{.12, .40, CorridorReference::Center};
+    }
+    SECTION("corridor measured from the contour") {
+        map.edges.front().corridor = EdgeCorridor{.42, .65, CorridorReference::Contour};
+    }
+    SippFixture fleet(map);
+    start_from_rest(fleet, "B");
+    fleet.snapshot.movements.front().timing->start_position_tolerance_m = .30;
+    REQUIRE(choice(fleet).decision == Decision::Start);
+    fleet.robot().stationary->position = {.06, .20};
+    CHECK(choice(fleet).required.empty());
+}
+
+TEST_CASE("The wider radius belongs only to visit zero of the recorded order", "[stop][admission]") {
+    ExecutionState order;
+    order.position_tolerance_m = .10;
+    order.start_position_tolerance_m = .30;
+    const Node node{"A", {0., 0.}};
+    CHECK(order.at_node(0, node, {.29, 0.}));
+    CHECK_FALSE(order.at_node(1, node, {.29, 0.}));
+    order.start_position_tolerance_m.reset();
+    CHECK_FALSE(order.at_node(0, node, {.29, 0.}));
+}
+
 TEST_CASE("A base cannot end where an accepted arrival would overlap a parked robot", "[stop][admission]") {
     for (bool loaded : {false, true}) {
         CAPTURE(loaded);

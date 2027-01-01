@@ -46,9 +46,15 @@ double zone_limit(const SearchSpace& space, const OccupiedArea& area) {
     return speed;
 }
 
-bool fits_corridor(const OccupiedArea& area, Point origin, double direction, const EdgeCorridor& corridor,
-                   double deviation) {
-    if (corridor.reference == CorridorReference::Center) return deviation <= std::min(corridor.left, corridor.right);
+bool fits_corridor(const OccupiedArea& area, Point origin, Point measured, double direction,
+                   const EdgeCorridor& corridor, double deviation) {
+    // Ось коридора закреплена на карте даже при смещении старта по State.
+    if (corridor.reference == CorridorReference::Center) {
+        const auto offset = (measured.y - origin.y) * std::cos(direction) -
+                            (measured.x - origin.x) * std::sin(direction);
+        return std::max(offset, 0.) + deviation <= corridor.left &&
+               std::max(-offset, 0.) + deviation <= corridor.right;
+    }
     const auto normal = direction + std::numbers::pi / 2;
     const auto bounds = area.project(normal);
     const auto center = origin.x * std::cos(normal) + origin.y * std::sin(normal);
@@ -120,7 +126,8 @@ public:
             }
             auto part = sweep(*space_.footprint, {pose_, segment.end, rotation});
             if (!part) return std::unexpected(PlanningError::InvalidGeometry);
-            if (edge.corridor && !fits_corridor(*part, pose_.position, segment.direction,
+            const auto origin = i ? path[i - 1].end : from.point.position;
+            if (edge.corridor && !fits_corridor(*part, origin, pose_.position, segment.direction,
                                                 *edge.corridor, space_.footprint->deviation_m())) {
                 return std::unexpected(PlanningError::NoRoute);
             }

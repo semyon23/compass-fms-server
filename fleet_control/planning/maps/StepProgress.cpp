@@ -34,8 +34,8 @@ MapResult<> MapPlanningContext::synchronize_step(const assignment::Binding& bind
 
     auto next = *robot.binding;
     next.step = binding.step;
-    const auto& position = environment_->network().nodes.at(move.confirmed_node).point.position;
-    if (std::hypot(facts.position.x - position.x, facts.position.y - position.y) > move.issued.position_tolerance_m ||
+    const auto& node = environment_->network().nodes.at(move.confirmed_node).point;
+    if (!move.issued.at_node(move.confirmed_visit, node, facts.position) ||
         seen.sequence <= robot.move_sequence || facts.operating || facts.driving ||
         facts.speed_mps.value_or(0.) != 0. || facts.angular_speed.value_or(0.) != 0. ||
         !next.follows(*robot.binding, before, move) || !may_move(next)) return invalid;

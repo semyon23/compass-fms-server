@@ -216,7 +216,8 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     inputs->traffic.retired = std::move(retired);
     MapCalculation work{target, state_, std::move(*inputs)};
     work.command_mode = mode;
-    work.start_tolerance_m = settings.idle_tolerance_m;
+    work.execution_tolerance_m = settings.idle_tolerance_m;
+    work.start_position_tolerance_m = settings.start_position_tolerance_m;
     work.state_timeout = settings.state_timeout;
     const bool reconciled = !inventory_missing_ && state_->unreconciled.empty();
     if (horizon_ && reconciled && (purpose == Purpose::Traffic || purpose == Purpose::Validation))

@@ -39,12 +39,14 @@ Json metadata(const Command& command) {
     const auto& path = command.next;
     Json stations = Json::array();
     for (const auto& [visit, id] : path.station_visits) stations.push_back({visit, id});
-    return {{"schema", schema}, {"environment_revision", path.id.environment.revision},
+    Json result{{"schema", schema}, {"environment_revision", path.id.environment.revision},
             {"assignment", binding.source.sequence}, {"target", pair.target_id}, {"arrival", pair.arrival_node_id},
             {"window_ms", binding.approach_window.count()}, {"order", path.id.order_id},
             {"update", command.order_update}, {"step_index", binding.step.index}, {"step_attempt", binding.step.attempt},
             {"confirmed_visit", command.previous ? command.previous->confirmed_visit : 0},
             {"tolerance_m", path.position_tolerance_m}, {"stations", std::move(stations)}};
+    if (path.start_position_tolerance_m) result["start_position_tolerance_m"] = *path.start_position_tolerance_m;
+    return result;
 }
 
 bool number(const Json& value, std::uint64_t maximum) {
@@ -86,6 +88,12 @@ bool read_metadata(const Entry& entry, const traffic::PlanningEnvironment& envir
     grant.step_index = current.index;
     path.position_tolerance_m = json.at("tolerance_m").get<double>();
     if (!std::isfinite(path.position_tolerance_m) || path.position_tolerance_m < 0.) return false;
+    if (const auto it = json.find("start_position_tolerance_m"); it != json.end()) {
+        if (!it->is_number()) return false;
+        const auto radius = it->get<double>();
+        if (!std::isfinite(radius) || radius < 0.) return false;
+        path.start_position_tolerance_m = radius;
+    }
     path.surroundings.emplace();
     for (const auto& station : json.at("stations")) {
         if (!station.is_array() || station.size() != 2 || !number(station.at(0), UINT32_MAX) ||
@@ -162,6 +170,7 @@ bool extend(const Record& row, const journal::Grant& previous, journal::Grant& n
         !request.has_released_nodes() || request.released_nodes() <= previous.issued.route.base_end + 1 ||
         next.confirmed_before < previous.confirmed_before || next.confirmed_before > previous.issued.route.base_end ||
         next.issued.route.position_tolerance_m != previous.issued.route.position_tolerance_m ||
+        next.issued.route.start_position_tolerance_m != previous.issued.route.start_position_tolerance_m ||
         previous.issued.order_update == UINT32_MAX || next.issued.order_update != previous.issued.order_update + 1)
         return false;
     next.effective = previous.effective;
@@ -243,6 +252,7 @@ bool journal::select_step(History& history, const traffic::PlanningEnvironment& 
         binding.step = {index, attempt, path.nodes(path.nodes_size() - 1).node_id()};
         if (!binding.destination()) return false;
         const auto tolerance = active.issued.route.position_tolerance_m;
+        const auto start_radius = active.issued.route.start_position_tolerance_m;
         active.issued = {};
         active.step_index = index;
         active.confirmed_before = 0;
@@ -252,6 +262,7 @@ bool journal::select_step(History& history, const traffic::PlanningEnvironment& 
         next.id = {environment.id, active.effective.robot_id(), binding.step.order(binding.mission.mission_id),
                    item.id(), 0};
         next.position_tolerance_m = tolerance;
+        next.start_position_tolerance_m = start_radius;
         next.surroundings.emplace();
         const auto& from = binding.mission.requirements.steps.at(index - 1).target_id;
         if (environment.network().stations.contains(from)) next.station_visits.emplace(0, from);
@@ -313,7 +324,8 @@ journal::replay(const traffic::PlanningEnvironment& environment, const mission_p
             return invalid;
         }
         if (start) {
-            if (!initial(row, history) || !route::valid_chain(environment, history.binding, history.latest.effective))
+            if (!initial(row, history) || !route::valid_chain(environment, history.binding, history.latest.effective,
+                                                              history.latest.issued.route.start_position_tolerance_m))
                 return invalid;
         } else if (!extend(row, *history.previous, history.latest)) return invalid;
         if (!read_path(environment, history.binding, history.latest)) return invalid;

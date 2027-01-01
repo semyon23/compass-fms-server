@@ -50,6 +50,7 @@ struct Traffic {
     std::uint32_t max_priority_passes{};
     std::chrono::milliseconds planning_review_interval{};
     std::optional<std::uint32_t> planning_threads; // nullopt means auto.
+    double start_position_tolerance_m{0.30};
 };
 
 struct Missions {

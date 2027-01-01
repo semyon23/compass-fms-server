@@ -27,8 +27,9 @@ MapPlanningContext& three_legs(PlanningRegistry& registry) {
     return *registry.find("floor");
 }
 
-std::shared_ptr<const dispatch::Offers> calculate_steps(MapPlanningContext& map) {
-    const auto work = map.begin(fixture::context, dispatch::Mode::Prepare).value();
+std::shared_ptr<const dispatch::Offers> calculate_steps(MapPlanningContext& map,
+                                                       snapshots::SnapshotContext settings = fixture::context) {
+    const auto work = map.begin(settings, dispatch::Mode::Prepare).value();
     map.finish(work->assess({256}), 2s).value();
     return map.command_offers();
 }
@@ -116,8 +117,8 @@ struct Journey {
         progress->set_waiting_for_release(item.move().released_nodes() == 1);
     }
 
-    void start(bool retry = false) {
-        const auto offers = calculate_steps(map);
+    void start(bool retry = false, snapshots::SnapshotContext settings = fixture::context) {
+        const auto offers = calculate_steps(map, settings);
         REQUIRE(offers);
         auto prepared = dispatch::prepare_start(*offers, job, profile, rt::unloaded(), 7, {256}).value();
         if (retry) {
@@ -209,6 +210,25 @@ struct Journey {
         REQUIRE(prepared.reconcile(map, ticket, live, 2s).value() == dispatch::Handling::Accepted);
     }
 };
+
+TEST_CASE("Each new Order keeps its start radius through extension and journal replay") {
+    Journey trip;
+    auto settings = fixture::context;
+    settings.start_position_tolerance_m = .30;
+    trip.start(false, settings);
+    for (const auto& step : trip.accepted.mission().nodes()) {
+        const auto& route = step.move();
+        REQUIRE(route.nodes_size() == 2);
+        CHECK(route.nodes(0).allowed_deviation_xy() == .30);
+        CHECK_FALSE(route.nodes(1).has_allowed_deviation_xy());
+    }
+    trip.advance(1);
+    trip.extend(1);
+    const auto history = dispatch::journal::replay(trip.map.environment(), trip.request_data, trip.rows);
+    REQUIRE(history);
+    CHECK(history->latest.issued.route.start_position_tolerance_m == .30);
+    CHECK(history->latest.issued.route.position_tolerance_m == .10);
+}
 
 TEST_CASE("One Add and two independent revisions carry a mission from s0 through s2") {
     Journey trip;

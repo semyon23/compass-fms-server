@@ -48,8 +48,7 @@ bool terminal_stop(const traffic::TransportNetwork& graph, const snapshots::Moti
     }
     const auto node = graph.nodes.find(facts.node_id);
     if (node == graph.nodes.end()) return false;
-    const auto position = node->second.point.position;
-    return std::hypot(facts.position.x - position.x, facts.position.y - position.y) <= route.position_tolerance_m;
+    return route.at_node(move.confirmed_visit, node->second.point, facts.position);
 }
 
 bool matches_execution(const recovery::Request& request, const recovery::Execution& proof) {

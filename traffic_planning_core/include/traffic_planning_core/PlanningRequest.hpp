@@ -17,6 +17,7 @@ struct RoutingWindow {
     Milliseconds latest_arrival{}; // Включительно, по монотонной шкале снимка.
     std::optional<StopContext> idle_surroundings{}; // Для робота без исполняемого пути.
     double idle_position_tolerance_m{}; // Допуск будущего исполнения при старте со стоянки.
+    std::optional<double> start_position_tolerance_m{}; // Только первый узел нового заказа.
     bool operator==(const RoutingWindow&) const = default;
 };
 

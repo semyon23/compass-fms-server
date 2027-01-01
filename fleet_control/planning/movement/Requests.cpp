@@ -126,6 +126,7 @@ void MapPlanningContext::prepare_movements(MapCalculation& work, const snapshots
         if (!robot.move) {
             window.idle_surroundings.emplace();
             window.idle_position_tolerance_m = settings.idle_tolerance_m;
+            window.start_position_tolerance_m = settings.start_position_tolerance_m;
         }
         auto& batch = robot.move ? requests : starts;
         batch.push_back({pair.mission_id, id, pair.target_id, std::move(window),

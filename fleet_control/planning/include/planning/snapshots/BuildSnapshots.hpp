@@ -45,6 +45,7 @@ struct SnapshotContext {
     Milliseconds state_timeout{};
     double idle_tolerance_m{};
     double minimum_robot_gap_m{};
+    std::optional<double> start_position_tolerance_m{};
 };
 
 struct MissionQueue {

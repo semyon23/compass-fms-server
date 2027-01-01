@@ -118,6 +118,7 @@ private:
         field("pbs_max_branches", t.pbs_max_branches, NextPlan, control, "branches", 1, uint_max);
         field("route_switch_margin_ms", t.route_switch_margin, NextPlan, control, "ms", 0, uint_max);
         field("minimum_robot_gap_m", t.minimum_robot_gap_m, Maintenance, control, "m", 0);
+        field("start_position_tolerance_m", t.start_position_tolerance_m, Maintenance, control, "m", 0);
         field("max_priority_passes", t.max_priority_passes, NextPlan, control, "passes", 1, uint_max);
         field("planning_review_interval_ms", t.planning_review_interval, NextCycle, control, "ms", 1, uint_max);
         field("planning_threads", t.planning_threads, Restart, control, "threads", 1, std::max(1u, std::thread::hardware_concurrency()));

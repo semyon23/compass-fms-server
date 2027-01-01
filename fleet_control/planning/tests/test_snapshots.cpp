@@ -270,6 +270,25 @@ TEST_CASE("A base request must match the issued execution and exact visit") {
     CHECK(pair.error().robot_id == "R6");
 }
 
+TEST_CASE("Start radius accepts the measured pose only inside the confirmed node") {
+    const auto map = floor_map();
+    Observation seen{reading(), 1, 1900ms};
+    auto settings = context;
+    settings.start_position_tolerance_m = .30;
+    auto& facts = seen.state.facts;
+    facts.position = {.30, 0.};
+    const auto accepted = build(map, {seen, available()}, settings);
+    REQUIRE(accepted);
+    REQUIRE(accepted->traffic.robots.front().stationary);
+    CHECK(accepted->traffic.robots.front().stationary->position == facts.position);
+    facts.position.y = .001;
+    const auto outside = build(map, {seen, available()}, settings);
+    REQUIRE_FALSE(outside);
+    CHECK(outside.error().issue == Issue::UnverifiedStop);
+    facts.position = {4., 0.}; // Точно на B, но State подтверждает A.
+    CHECK_FALSE(build(map, {seen, available()}, settings));
+}
+
 TEST_CASE("Unconfirmed movement cannot turn into a stationary start") {
     const auto map = floor_map();
     Observation seen{reading(), 1, 1900ms};

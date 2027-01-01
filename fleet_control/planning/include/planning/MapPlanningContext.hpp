@@ -75,7 +75,8 @@ struct MapCalculation {
     snapshots::PlanningSnapshots inputs;
     movement::Holds holds;
     dispatch::Mode command_mode{dispatch::Mode::Observe};
-    double start_tolerance_m{};
+    double execution_tolerance_m{};
+    std::optional<double> start_position_tolerance_m{};
     snapshots::Milliseconds state_timeout{};
     std::optional<traffic_planning_core::AdmissionOptions> admission{};
     std::shared_ptr<const traffic_planning_core::DecisionBatch> to_validate{};

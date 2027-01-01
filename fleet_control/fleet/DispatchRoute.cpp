@@ -40,14 +40,16 @@ bool matches_load(const api::Action& action, const mission::LoadOperation& opera
            agrees("lhd", load.position.value_or(""), false);
 }
 
-api::RouteNode node(const traffic::Node& point, const std::string& map) {
+api::RouteNode node(const traffic::Node& point, const std::string& map,
+                    std::optional<double> start_radius = {}) {
     api::RouteNode output;
     output.set_node_id(point.id);
     output.set_map_id(map);
     output.set_x(point.position.x);
     output.set_y(point.position.y);
     if (point.heading) output.set_theta(*point.heading);
-    if (const auto& tolerance = point.position_tolerance) {
+    const auto tolerance = start_radius ? std::optional{point.start_tolerance(*start_radius)} : point.position_tolerance;
+    if (tolerance) {
         // VDA задаёт первой большую полуось. Перестановка осей поворачивает её на четверть оборота.
         const bool swap = tolerance->b > tolerance->a;
         output.set_allowed_deviation_xy(swap ? tolerance->b : tolerance->a);
@@ -153,7 +155,7 @@ bool consistent_steps(const api::Mission& mission, const api::MissionStatus& sta
 }
 
 bool valid_chain(const traffic::PlanningEnvironment& environment, const assignment::Binding& binding,
-                 const api::Mission& submitted) {
+                 const api::Mission& submitted, std::optional<double> start_position_tolerance_m) {
     const auto& steps = binding.mission.requirements.steps;
     if (steps.empty() || submitted.nodes_size() != std::ssize(steps) ||
         submitted.mission_id() != binding.mission.mission_id ||
@@ -180,6 +182,7 @@ bool valid_chain(const traffic::PlanningEnvironment& environment, const assignme
             !valid_actions(goal, stop)) return false;
 
         traffic::ExecutionState proposed;
+        proposed.start_position_tolerance_m = start_position_tolerance_m;
         proposed.origin = move.nodes(0).node_id();
         proposed.base_end = move.released_nodes() - 1;
         for (const auto& road : move.edges()) {
@@ -213,12 +216,12 @@ bool valid_actions(const api::RouteNode& goal, const mission::MissionStep& step)
 }
 
 std::expected<api::MoveStep, Issue> future(const traffic::PlanningEnvironment& environment,
-                                            const assignment::Leg& leg) {
+                                            const assignment::Leg& leg, std::optional<double> start_position_tolerance_m) {
     if (leg.limits_mps.size() != leg.edges.size()) return std::unexpected(Issue::MissingSpeed);
     api::MoveStep step;
     const auto& origin = environment.network().nodes.at(leg.origin).point;
     if (!origin.actions.empty()) return std::unexpected(Issue::UnsupportedAction);
-    *step.add_nodes() = node(origin, environment.id.map_id);
+    *step.add_nodes() = node(origin, environment.id.map_id, start_position_tolerance_m);
     const auto added = append(environment, leg.edges, 0, step, [&](auto index) { return leg.limits_mps[index]; });
     if (!added) return std::unexpected(added.error());
     step.set_released_nodes(1);
@@ -229,7 +232,7 @@ std::expected<api::MoveStep, Issue> build(const traffic::PlanningEnvironment& en
     api::MoveStep step;
     const auto& origin = environment.network().nodes.at(command.next.origin).point;
     if (!origin.actions.empty()) return std::unexpected(Issue::UnsupportedAction);
-    *step.add_nodes() = node(origin, environment.id.map_id);
+    *step.add_nodes() = node(origin, environment.id.map_id, command.next.start_position_tolerance_m);
     const auto added = append(environment, command.next.edges, 0, step, [&](auto i) { return speed_at(command, i); });
     if (!added) return std::unexpected(added.error());
     step.set_released_nodes(command.released_nodes());
@@ -264,7 +267,8 @@ std::expected<void, Issue> check_recorded(const traffic::PlanningEnvironment& en
         if (found == graph.nodes.end()) return std::unexpected(Issue::WrongRoute);
         auto actual = current.nodes(i);
         if (i == current.edges_size()) actual.clear_actions();
-        if (!MessageDifferencer::Equals(actual, node(found->second.point, environment.id.map_id)))
+        const auto start_radius = i == 0 ? prior.start_position_tolerance_m : std::nullopt;
+        if (!MessageDifferencer::Equals(actual, node(found->second.point, environment.id.map_id, start_radius)))
             return std::unexpected(Issue::WrongRoute);
         if (i == current.edges_size()) break;
 

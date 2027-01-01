@@ -139,6 +139,8 @@ void traffic(const Traffic& t) {
     require(t.pbs_max_branches > 0, "fleet_control.traffic.pbs_max_branches");
     require(t.route_switch_margin >= 0ms, "fleet_control.traffic.route_switch_margin_ms");
     require(std::isfinite(t.minimum_robot_gap_m) && t.minimum_robot_gap_m >= 0, "fleet_control.traffic.minimum_robot_gap_m");
+    require(std::isfinite(t.start_position_tolerance_m) && t.start_position_tolerance_m >= 0,
+            "fleet_control.traffic.start_position_tolerance_m");
     require(t.max_priority_passes > 0, "fleet_control.traffic.max_priority_passes");
     require(t.planning_review_interval > 0ms, "fleet_control.traffic.planning_review_interval_ms");
     require(t.planning_threads != 0, "fleet_control.traffic.planning_threads");

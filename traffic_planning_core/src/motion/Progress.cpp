@@ -5,6 +5,16 @@
 #include <cmath>
 #include <set>
 
+namespace traffic_planning_core {
+
+bool ExecutionState::at_node(std::size_t visit, const Node& node, Point position) const {
+    if (visit == 0 && start_position_tolerance_m)
+        return node.start_tolerance(*start_position_tolerance_m).contains(node.position, position);
+    return std::hypot(position.x - node.position.x, position.y - node.position.y) <= position_tolerance_m;
+}
+
+} // namespace traffic_planning_core
+
 namespace traffic_planning_core::motion {
 namespace {
 
@@ -14,6 +24,7 @@ bool nonnegative(double value) {
 
 bool valid_limits(const ExecutionState& execution) {
     if (execution.max_observation_age.count() < 0 || !nonnegative(execution.position_tolerance_m)) return false;
+    if (execution.start_position_tolerance_m && !nonnegative(*execution.start_position_tolerance_m)) return false;
     const auto& issued = execution.issued_speed_limits_mps;
     if (!issued.empty() && issued.size() != execution.base_end) return false;
     for (const auto& limit : issued) {
@@ -81,9 +92,8 @@ std::optional<double> progress_on_route(const AssessmentInput& input, const Moti
         return std::nullopt;
     }
     if (!sample.edge_id) {
-        const auto position = graph.nodes.at(node).point.position;
-        if (sample.position && std::hypot(sample.position->x - position.x, sample.position->y - position.y) >
-                               execution.position_tolerance_m) return std::nullopt;
+        if (sample.position && !execution.at_node(sample.visit, graph.nodes.at(node).point, *sample.position))
+            return std::nullopt;
         return 0.;
     }
     if (!sample.position || sample.visit >= execution.edges.size() ||

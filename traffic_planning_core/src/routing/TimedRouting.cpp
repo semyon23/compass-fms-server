@@ -48,7 +48,8 @@ std::expected<TimedStart, PlanningError> origin(const PlanningRequest& request, 
     for (std::size_t i = 0; i < snapshot.executions.size(); ++i) {
         const auto& execution = snapshot.executions[i];
         if (execution.id.robot_id == robot.robot_id) {
-            if (candidate.timing->idle_surroundings || candidate.timing->idle_position_tolerance_m != 0.) {
+            if (candidate.timing->idle_surroundings || candidate.timing->idle_position_tolerance_m != 0. ||
+                candidate.timing->start_position_tolerance_m) {
                 return std::unexpected(PlanningError::InvalidExecution);
             }
             return departure(execution, estimates[i], records, robot, request.environment.network());
@@ -62,8 +63,10 @@ std::expected<TimedStart, PlanningError> origin(const PlanningRequest& request, 
         return std::unexpected(PlanningError::InvalidExecution);
     }
     const auto& node = request.environment.network().nodes.at(robot.node_id).point;
-    // Стоянка вне узла не задаёт траекторию возврата на граф.
-    if (robot.stationary->position != node.position) return std::unexpected(PlanningError::InvalidArrival);
+    const auto radius = candidate.timing->start_position_tolerance_m.value_or(candidate.timing->idle_position_tolerance_m);
+    if (!std::isfinite(radius) || radius < 0.) return std::unexpected(PlanningError::InvalidMotionLimits);
+    if (!node.start_tolerance(radius).contains(node.position, robot.stationary->position))
+        return std::unexpected(PlanningError::InvalidArrival);
     return TimedStart{robot.node_id, {robot.stationary->position, *robot.geometry->heading_rad},
                       robot.incoming_edge_id, 0, snapshot.now, *context, records.occupancy->space.area,
                       candidate.timing->idle_position_tolerance_m};

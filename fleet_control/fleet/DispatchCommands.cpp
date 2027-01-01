@@ -109,7 +109,8 @@ PreparedRequest::start(const Offers& offers, std::string_view robot, wire::AddMi
     if (!first) return std::unexpected(first.error());
     auto status = compose(*prototype.mutable_mission(), command, std::move(*first));
     if (!status) return std::unexpected(status.error());
-    if (!route::valid_chain(*offers.environment, command.binding, prototype.mission()))
+    if (!route::valid_chain(*offers.environment, command.binding, prototype.mission(),
+                            command.next.start_position_tolerance_m))
         return std::unexpected(Issue::WrongRoute);
     const auto attempt = prototype.attempt();
     auto effective = prototype.mission().nodes(0).move();
@@ -126,7 +127,8 @@ PreparedRequest::update(const Offers& offers, std::string_view robot, const wire
     const auto* step = running_step(command, current, expected_add_attempt);
     if (!step) return std::unexpected(Issue::WrongExecution);
     if (command.binding.mission.requirements.steps.size() > 1 &&
-        !route::valid_chain(*offers.environment, command.binding, current.mission()))
+        !route::valid_chain(*offers.environment, command.binding, current.mission(),
+                            command.next.start_position_tolerance_m))
         return std::unexpected(Issue::WrongRoute);
     const auto checked = route::check_current(*offers.environment, command, *step);
     if (!checked) return std::unexpected(checked.error());

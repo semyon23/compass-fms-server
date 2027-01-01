@@ -47,6 +47,7 @@ AutomaticPlanning movement_cycle(const compass_config::Control& control, std::st
     settings.dispatch_instance = std::move(dispatch_instance);
     settings.state_timeout = control.monitoring.state_timeout;
     settings.idle_tolerance_m = idle_tolerance_m;
+    settings.start_position_tolerance_m = traffic.start_position_tolerance_m;
     settings.minimum_robot_gap_m = traffic.minimum_robot_gap_m;
     return {std::move(settings), search_options(traffic), std::move(assessed)};
 }

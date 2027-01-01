@@ -9,7 +9,7 @@
 
 class OrderManager {
 public:
-    OrderManager(vda5050::State& State, vda5050::Order& Order);
+    OrderManager(vda5050::State& State, vda5050::Order& Order, double stopping_accuracy_m);
 
     void update(const std::string& json_order);
 
@@ -33,6 +33,7 @@ private:
     std::optional<Rejection> validate_capabilities(const vda5050::Order& order) const;
     vda5050::State& State_;
     vda5050::Order& Order_;
+    const double stopping_accuracy_m_;
     vda5050::Order Last_received_order;
 
     void reject(const Rejection& r, const vda5050::Order* order);

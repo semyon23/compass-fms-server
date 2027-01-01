@@ -15,6 +15,16 @@ void drive_to_stop(RobotDriveController& drive) {
 }
 } // namespace
 
+TEST_CASE("simulator: first idle tick preserves the configured pose without initializePosition", "[simulator-arrival]") {
+    const InitialStateConfig initial{.x = 47.63637475013731, .y = -20.9464141368866, .theta = 0.12};
+    RobotDriveController drive(MotionConfig{}, initial);
+    drive.update_position(.1);
+    CHECK(drive.x() == initial.x);
+    CHECK(drive.y() == initial.y);
+    CHECK(std::abs(drive.theta() - initial.theta) < 1e-12);
+    CHECK_FALSE(drive.is_moving());
+}
+
 TEST_CASE("simulator: reaches n024 from the stalled pose", "[simulator-arrival]") {
     const MotionConfig config;
     RobotDriveController drive(config);

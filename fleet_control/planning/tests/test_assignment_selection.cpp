@@ -229,16 +229,19 @@ TEST_CASE("Selective refinement matches checking every feasible pair for the sam
     CHECK(result.metrics().timed_searches == 1);
 }
 
-TEST_CASE("A start offset without a verified path back to the network cannot become a zero cost") {
+TEST_CASE("A confirmed stop inside the start radius is eligible for a real timed approach") {
     PlanningRegistry registry;
     auto& map = queued(registry);
     auto next = fixture::reading(11);
-    next.facts.position.x = 0.05;
+    next.facts.position.x = 0.27;
     publish(map, next);
-    const auto result = choose(map);
+    auto settings = fixture::context;
+    settings.start_position_tolerance_m = .30;
+    const auto result = PlanningCoordinator{}.assign(map.begin_assignment(settings, policy).value(), frozen);
     REQUIRE(result.selection().has_value());
-    CHECK(result.selection()->assignments.empty());
-    CHECK(result.selection()->waiting.at(0).reason == mission::WaitReason::TemporarilyBlocked);
+    REQUIRE(result.selection()->assignments.size() == 1);
+    CHECK(result.selection()->assignments.front().approach.time > 0ms);
+    CHECK(result.selection()->assignments.front().candidate.robot_id == "R6");
 }
 
 TEST_CASE("A deadline can return a confirmed independent group while its neighbour waits") {

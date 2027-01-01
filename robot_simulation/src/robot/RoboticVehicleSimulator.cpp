@@ -25,8 +25,8 @@ RoboticVehicleSimulator::RoboticVehicleSimulator(asio::any_io_executor ex, Robot
     : executor(ex),
     config_(config),
     publisher_(ex, channel, State_, topics_, config.publisher),
-    order_manager_(State_, Order_),
-    driver_(config.motion),
+    order_manager_(State_, Order_, config.motion.lin_tol),
+    driver_(config.motion, config.initial_state),
     action_executor_(State_),
     action_manager_(State_, action_executor_, driver_, order_manager_, publisher_),
     simulation_timer_(executor){
@@ -70,9 +70,9 @@ void RoboticVehicleSimulator::init_state(){
     vda5050::MobileRobotPosition position;
     position.localized = true;
     position.map_id = config_.initial_state.map_id;
-    position.x = config_.initial_state.x;
-    position.y = config_.initial_state.y;
-    position.theta = config_.initial_state.theta;
+    position.x = driver_.x();
+    position.y = driver_.y();
+    position.theta = driver_.theta();
 
     State_.power_supply.state_of_charge = config_.initial_state.battery_soc;
     State_.power_supply.battery_voltage = config_.battery.voltage;

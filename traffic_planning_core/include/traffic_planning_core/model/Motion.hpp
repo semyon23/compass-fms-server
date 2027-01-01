@@ -13,6 +13,8 @@
 
 namespace traffic_planning_core {
 
+struct Node;
+
 using Milliseconds = std::chrono::milliseconds;
 
 struct ExecutionId {
@@ -104,6 +106,8 @@ struct ExecutionState {
     std::optional<std::string> rejected_extension_id{}; // Подтверждено, что команда не может исполниться.
     std::map<std::size_t, std::string> station_visits{};
     ExtensionAccess extension_access{ExtensionAccess::Allowed};
+    std::optional<double> start_position_tolerance_m{}; // Для старых заказов действует допуск исполнения.
+    [[nodiscard]] bool at_node(std::size_t visit, const Node& node, Point position) const;
     bool operator==(const ExecutionState&) const = default;
 };
 
