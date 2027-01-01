@@ -2,6 +2,7 @@
 #define FLEETMANAGERSYSTEM_ALARMENGINE_HPP
 
 #pragma once
+#include <functional>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -25,7 +26,7 @@
 // Подавление: нет связи с dispatch — статусы роботов устарели, их тревоги не трогаем, горит одна SERVICE_DOWN.
 class AlarmEngine {
 public:
-    AlarmEngine(asio::io_context& io_context, Services& services, double low_battery_percent);
+    AlarmEngine(asio::io_context& io_context, Services& services, std::function<double(const std::string&)> critical_level);
 
     void start();   // загрузить открытые тревоги из базы, таймер задержек
     void stop();
@@ -71,7 +72,7 @@ private:
 
     asio::io_context& io_context_;
     Services& services_;
-    double low_battery_percent_;
+    std::function<double(const std::string&)> critical_level_;
     bool loaded_ = false;
     bool dispatch_connected_ = false;
     std::map<std::string, std::optional<fms::v1::RobotStatus>> robots_;   // последний статус каждого робота

@@ -58,6 +58,7 @@ public:
 
     bool pause();
     bool resume();
+    bool stop_charging(const std::string& mission_id);
     bool initialize_position(const fms::v1::Pose& pose, const std::string& last_node_id);
     bool post(VdaMessage message);
     asio::awaitable<bool> start_mission(const fms::v1::Mission& mission,fms::v1::MissionStatus& initial_status, MotionGuard guard = {});
@@ -86,6 +87,7 @@ public:
 
 private:
     std::uint64_t observation_epoch_ = 0;
+    std::string last_charging_stop_;
     Observer observer_;
     std::optional<std::chrono::steady_clock::time_point> probe_state_at_;
     std::optional<std::uint32_t> recovery_header_;

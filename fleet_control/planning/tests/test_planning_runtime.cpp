@@ -33,6 +33,31 @@ TEST_CASE("Auto reserves one hardware thread when possible and an explicit pool 
     CHECK_THROWS_AS(worker_count(0, 8), std::invalid_argument);
 }
 
+TEST_CASE("Attaching the editor's registry keeps the same map and drops events after removal") {
+    Control control;
+    auto runtime = control.start();
+    auto& registry = runtime.registry();
+    fails_with(runtime.attach("floor", {}), MapFailure::WrongMap);
+    registry.add(prepare(original)).value();
+    auto* prepared = registry.find("floor");
+    runtime.attach("floor", {}).value();
+    fails_with(runtime.attach("floor", {}), MapFailure::DuplicateMap);
+    bool same = false;
+    REQUIRE(runtime.post("floor", Update{[&](auto& map) { same = &map == prepared; }}));
+    REQUIRE(control.until([&] { return same; }));
+    bool stale = false;
+    REQUIRE(runtime.post("floor", Update{[&](auto&) { stale = true; }}));
+    REQUIRE(registry.remove_empty("floor"));
+    runtime.detach("floor");
+    CHECK_FALSE(runtime.post("floor", Update{park}));
+    register_map(runtime, updated);
+    bool replaced = false;
+    REQUIRE(runtime.post("floor", Update{[&](auto& map) { replaced = map.environment().id == updated; }}));
+    REQUIRE(control.until([&] { return replaced; }));
+    CHECK_FALSE(stale);
+    CHECK(control.errors.empty());
+}
+
 TEST_CASE("Duplicate registration preserves the original loop and unknown maps reject requests") {
     Control control;
     auto runtime = control.start();

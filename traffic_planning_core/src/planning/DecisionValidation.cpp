@@ -113,6 +113,21 @@ bool same_protection(const RobotReservations& prior, const RobotReservations& cu
                               &PlannedReservation::space);
 }
 
+// Во время восстановления Control исключает робота из входных данных. Его прежний
+// резерв остаётся препятствием, пока мы проверяем независимые команды.
+bool protected_outage(const std::string& id, const PlanningResult& previous, const PlanningResult& live) {
+    const auto loss = previous.connection_losses.find(id);
+    const auto current = live.connection_losses.find(id);
+    if (loss == previous.connection_losses.end() || current == live.connection_losses.end() ||
+        loss->second != current->second || previous.unreconciled.contains(id) || live.unreconciled.contains(id))
+        return false;
+
+    const auto prior = previous.reservations.robots.find(id);
+    const auto& held = live.reservations.robots.at(id);
+    return prior != previous.reservations.robots.end() && held.occupancy && !held.occupancy->confirmed &&
+           (!held.route || !held.committed.empty()) && prior->second == held;
+}
+
 Changes changes_since(const Participants& original, const Participants& current,
                       const PlanningResult& previous, const PlanningResult& live) {
     Changes changes;
@@ -121,7 +136,8 @@ Changes changes_since(const Participants& original, const Participants& current,
         if (expired(prior, live.now)) changes.expired.insert(id);
     }
     for (const auto& [id, record] : live.reservations.robots) {
-        if (record.unbounded || !current.contains(id)) changes.incomplete = true;
+        if (record.unbounded || (!current.contains(id) && !protected_outage(id, previous, live)))
+            changes.incomplete = true;
         const auto old = previous.reservations.robots.find(id);
         if (!record.occupancy || !record.occupancy->confirmed || old == previous.reservations.robots.end() ||
             !same_protection(old->second, record)) changes.changed.insert(id);

@@ -29,7 +29,7 @@ MapResult<dispatch::Request> transmit(PreparedRequest& prepared, MapPlanningCont
 }
 
 TEST_CASE("AddMission carries a speed-limited horizon without releasing it") {
-    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    PlanningRegistry registry{release_to_b};
     auto& map = to_c(registry);
     const auto offers = calculate(map);
     auto prepared = PreparedRequest::start(*offers, "R6").value();
@@ -241,7 +241,7 @@ TEST_CASE("The detour starts after B, keeps the issued A-B and reaches the origi
 using dispatch::Handling;
 
 TEST_CASE("Dispatch admission and initial revision zero still require a matching State") {
-    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    PlanningRegistry registry{release_to_b};
     auto& map = to_c(registry);
     const auto offers = calculate(map);
     auto prepared = PreparedRequest::start(*offers, "R6").value();

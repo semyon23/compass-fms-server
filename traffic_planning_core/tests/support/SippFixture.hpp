@@ -34,13 +34,15 @@ struct SippFixture : ReservationFixture {
     auto search(const std::string& goal = "D", Milliseconds deadline = Milliseconds{60000},
                 std::optional<std::size_t> limit = {}) {
         const auto& graph = environment.network();
-        auto space = routing::robot_space(graph, robot(), &environment.profiles().at("fork"),
-                                          execution().position_tolerance_m).value();
+        const StopContext idle;
+        const auto& surroundings = snapshot.executions.empty() ? idle : context();
+        const auto tolerance = snapshot.executions.empty() ? 0. : execution().position_tolerance_m;
+        auto space = routing::robot_space(graph, robot(), &environment.profiles().at("fork"), tolerance).value();
         routing::set_goals(space, goal).value();
         const auto pose = Pose{graph.nodes.at(robot().node_id).point.position, *robot().geometry->heading_rad};
         const auto area = space.stop_area(graph.nodes.at(robot().node_id).point, pose.heading_rad).value();
-        const routing::TimedStart start{robot().node_id, pose, robot().incoming_edge_id, 0, snapshot.now, context(),
-                                        area, execution().position_tolerance_m};
+        const routing::TimedStart start{robot().node_id, pose, robot().incoming_edge_id, 0, snapshot.now, surroundings,
+                                        area, tolerance};
         const reservations::Resources resources(graph, snapshot);
         const reservations::Calendar calendar(obstacles, "R1", snapshot.now);
         routing::SearchBudget budget(limit);

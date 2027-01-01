@@ -95,13 +95,13 @@ bool available(const Space& place, const std::string& robot, const traffic::Plan
     });
 }
 
-std::optional<Space> inspect(const Frame& frame, const std::string& id, const std::string& station,
-                             const std::string& arrival, const Claims& claims) {
+std::optional<Space> reserved_space(const Frame& frame, const std::string& id, const std::string& station,
+                                    const std::string& arrival) {
     const auto& work = *frame.source;
     const auto& graph = work.environment->network();
     const auto& robots = work.inputs.traffic.robots;
     const auto robot = std::ranges::find(robots, id, &traffic::RobotState::robot_id);
-    if (robot == robots.end() || !robot->geometry || !robot->stationary || robot->node_id == arrival ||
+    if (robot == robots.end() || !robot->geometry || !graph.nodes.contains(arrival) ||
         !std::ranges::contains(graph.destinations(station), arrival)) return {};
     const auto& node = graph.nodes.at(arrival);
     const auto profile = work.environment->profiles().find(robot->geometry->profile_id);
@@ -118,19 +118,31 @@ std::optional<Space> inspect(const Frame& frame, const std::string& id, const st
     // В свободном State может быть известен только узел, без идентификатора станции.
     for (const auto& approach : graph.destinations(station))
         place.stop.resources.push_back(traffic::NodeUse{approach});
-    if (graph.obstructs_crossing(node, place.stop.area) || blocks_any(place.stop, claims) ||
-        blocks_exit(place.stop, work.inputs.traffic.required_exits, id)) return {};
-    for (const auto& occupied : frame.occupied)
-        if (intersects(place.stop, occupied)) return {};
-    for (const auto& request : frame.clearances)
-        if (request.blocker == id && intersects(place.stop, request.required)) return {};
+    if (graph.obstructs_crossing(node, place.stop.area)) return {};
     for (const auto index : node.outgoing_transitions) {
         auto exit = departure(graph, *shape, graph.transitions.at(index), *robot->geometry, gap);
-        if (exit && !blocks_any(*exit, claims) && !work.prior->reservations.blocker(id, *exit))
-            place.exits.push_back(std::move(*exit));
+        if (exit) place.exits.push_back(std::move(*exit));
     }
-    if (!available(place, id, *work.prior)) return {};
-    if (!fits(place, claims)) return {};
+    return place;
+}
+
+std::optional<Space> inspect(const Frame& frame, const std::string& id, const std::string& station,
+                             const std::string& arrival, const Claims& claims) {
+    const auto& work = *frame.source;
+    const auto& robots = work.inputs.traffic.robots;
+    const auto robot = std::ranges::find(robots, id, &traffic::RobotState::robot_id);
+    if (robot == robots.end() || !robot->stationary || robot->node_id == arrival) return {};
+    auto place = reserved_space(frame, id, station, arrival);
+    if (!place || blocks_any(place->stop, claims) || blocks_exit(place->stop, work.inputs.traffic.required_exits, id))
+        return {};
+    for (const auto& occupied : frame.occupied)
+        if (intersects(place->stop, occupied)) return {};
+    for (const auto& request : frame.clearances)
+        if (request.blocker == id && intersects(place->stop, request.required)) return {};
+    std::erase_if(place->exits, [&](const auto& exit) {
+        return blocks_any(exit, claims) || work.prior->reservations.blocker(id, exit);
+    });
+    if (!available(*place, id, *work.prior) || !fits(*place, claims)) return {};
     return place;
 }
 

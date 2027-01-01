@@ -1,4 +1,5 @@
 #include "MissionApi.hpp"
+#include "assignment/Requirements.hpp"
 #include "missions/MissionLifecycle.hpp"
 #include "missions/MissionLoads.hpp"
 #include "missions/MissionStore.hpp"
@@ -35,6 +36,8 @@ void check_action(const json& action, const std::string& path, FieldErrors& erro
         return;
     }
     const auto check = mission_lifecycle::check_action(action);
+    if (check.valid() && !fleet_control::planning::requirements::valid_requirements(action))
+        errors[path] = "invalid action parameters or load requirements";
     if (!check.type) errors[path + ".actionType"] = "required: a non-empty string";
     if (!check.blocking) errors[path + ".blockingType"] = "NONE, SOFT, SINGLE or HARD";
     if (!check.parameters) errors[path + ".actionParameters"] = "must be an array of {key: string, value}";
@@ -183,17 +186,6 @@ asio::awaitable<HttpResponse> MissionApi::create_mission(const HttpRequest& req)
 }
 
 asio::awaitable<HttpResponse> MissionApi::submit(const HttpRequest& req, Mission mission) {
-    // До переключения исполнитель не умеет гарантировать расширенные условия подбора.
-    if (!mission.required_equipment.empty())
-        co_return invalid_input(req, {{"requiredEquipment", "active assignment service does not support equipment constraints"}});
-    for (std::size_t i = 0; i < mission.steps.size(); ++i) {
-        const auto& actions = mission.steps[i].actions;
-        for (std::size_t j = 0; j < actions.size(); ++j) {
-            if (actions[j].contains("loadRequirements"))
-                co_return invalid_input(req, {{std::format("steps[{}].actions[{}].loadRequirements", i, j),
-                                               "active assignment service does not support load constraints"}});
-        }
-    }
     if (!mission.requested_robot_id.empty()) {
         dbv1::GetRobotRequest get;
         get.set_robot_id(mission.requested_robot_id);

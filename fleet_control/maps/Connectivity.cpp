@@ -1,6 +1,6 @@
 #include "maps/Connectivity.hpp"
 
-#include "maps/Graph.hpp"
+#include "maps/DraftMap.hpp"
 #include "traffic_planning_core/model/TransportNetwork.hpp"
 
 #include <boost/graph/adjacency_list.hpp>
@@ -87,7 +87,7 @@ std::vector<std::string> connectivity_warnings(const traffic_planning_core::Tran
     return check.warnings();
 }
 
-std::vector<std::string> draft_warnings(const Graph& graph) {
+std::vector<std::string> draft_warnings(const DraftMap& graph) {
     Connectivity check;
     for (const auto& node : graph.nodes) {
         if (node.has_edges) check.node(node.id);

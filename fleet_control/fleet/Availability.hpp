@@ -6,15 +6,6 @@
 #include "maps/MapLocation.hpp"
 #include <string>
 
-struct Graph;
-
-inline constexpr double kOnNodeTolerance = 0.5; // metres
-
-[[nodiscard]] bool stopped_at(const fms::v1::RobotStatus& status, const MapPosition& point);
-
-// Только для оставшихся вызовов прежнего MissionRunner.
-[[nodiscard]] bool stopped_on_node(const fms::v1::RobotStatus& status, const Graph& graph, const std::string& node);
-
 // Может ли робот брать работу и почему нет — контракт UI, раздел 5.1. Чистая функция: тот же вход — тот же ответ.
 // status == nullptr — от робота ещё ничего не было.
 // low_battery_percent — ниже этого заряда незаряжающийся робот не готов (LOW_BATTERY).

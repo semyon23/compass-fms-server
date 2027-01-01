@@ -51,7 +51,6 @@ std::optional<movement::Parts> forecast(const movement::Review& review, const st
     }
     return {};
 }
-}
 
 bool confirmed_stop(const traffic::PlanningResult& result, const std::string& id) {
     const auto record = result.reservations.robots.find(id);

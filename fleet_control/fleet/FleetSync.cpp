@@ -94,7 +94,6 @@ void FleetSync::on_update(const dpv1::RobotStatusUpdate& update) {
     } else {
         return;
     }
-    availability_.set_robot_epoch(update.robot_epoch());
 }
 
 // ==================================================================== сверка с базой

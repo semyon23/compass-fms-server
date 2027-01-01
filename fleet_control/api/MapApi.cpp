@@ -6,10 +6,8 @@
 #include "api/ApiCommon.hpp"
 #include "api_json.hpp"
 #include <format>
-#include "routing/Router.hpp"
 #include "maps/Connectivity.hpp"
 #include "planning/environment/MapAdapter.hpp"
-#include "missions/MissionRunner.hpp"
 
 namespace dbv1 = fms::database::v1;
 using Control = dbv1::ControlStorage::Stub;
@@ -17,15 +15,6 @@ using Registry = dbv1::RobotRegistry::Stub;
 using nlohmann::json;
 
 namespace {
-
-struct EditGuard {
-    MissionRunner* runner;
-    std::string map;
-
-    ~EditGuard() {
-        if (runner) runner->end_map_edit(map);
-    }
-};
 
 HttpResponse map_busy(const HttpRequest& req) {
     return error_response(req, http::status::conflict, "TRAFFIC_ACTIVE",
@@ -69,7 +58,7 @@ HttpResponse maps_loading(const HttpRequest& req) {
     return error_response(req, http::status::service_unavailable, "UNAVAILABLE", "maps are loading, try again later");
 }
 
-std::vector<std::string> map_warnings(const Graph& graph, const json& document, std::uint64_t version) {
+std::vector<std::string> map_warnings(const DraftMap& graph, const json& document, std::uint64_t version) {
     namespace environment = fleet_control::planning::environment;
     const auto candidate = environment::prepare_map({graph.map_id, version, 0}, document);
     if (!candidate) return environment::draft_warnings(graph);
@@ -85,8 +74,8 @@ HttpResponse confirmation_required(const HttpRequest& req, const std::vector<std
 
 }  // namespace
 
-MapApi::MapApi(Services& services, MapStore& maps, Journal& journal, ApiRouter& router, MissionRunner* runner)
-    : services_(services), maps_(maps), journal_(journal), runner_(runner) {
+MapApi::MapApi(Services& services, MapStore& maps, Journal& journal, ApiRouter& router)
+    : services_(services), maps_(maps), journal_(journal) {
     router.add_route(http::verb::post, "/api/fms/maps",
         [this](const HttpRequest& req, const PathParams&) { return create_map(req); });
     router.add_route(http::verb::patch, "/api/fms/maps/{id}",
@@ -135,9 +124,7 @@ asio::awaitable<HttpResponse> MapApi::create_map(const HttpRequest& req) {
     if (!check.errors.empty()) {
         co_return invalid_map(req, check);
     }
-    // Граф и Router — до записи в базу: что не построилось, то и не сохранилось
-    Graph graph = build_graph(map_id, 0, document);
-    routing::Router router(graph, maps_.default_speed());
+    DraftMap graph = read_draft(map_id, 0, document);
     auto warnings = map_warnings(graph, document, 1);
     if (!warnings.empty() && query_param(req, "force") != "true") {
         co_return confirmation_required(req, warnings);
@@ -159,7 +146,7 @@ asio::awaitable<HttpResponse> MapApi::create_map(const HttpRequest& req) {
     }
 
     spdlog::info("[map_api] map {} created: {} nodes, {} edges", map_id, graph.nodes.size(), graph.edges.size());
-    maps_.put(created.map(), std::move(graph), std::move(router), std::move(document));
+    maps_.put(created.map(), std::move(graph), std::move(document));
 
     journal_.add("SYSTEM", {"MAP_SAVED", {{"mapId", map_id}, {"version", created.map().version()},
                                           {"forced", query_param(req, "force") == "true"}}});
@@ -173,8 +160,7 @@ asio::awaitable<HttpResponse> MapApi::create_map(const HttpRequest& req) {
 asio::awaitable<HttpResponse> MapApi::update_map(const HttpRequest& req, std::string map_id) {
 
     auto lease = maps_.edit(map_id);
-    if (!lease || (runner_ && !runner_->try_map_edit(map_id))) co_return map_busy(req);
-    EditGuard unlock{runner_, map_id};
+    if (!lease || (maps_.can_edit && !maps_.can_edit(map_id))) co_return map_busy(req);
 
     if (!maps_.loaded()) {
         co_return maps_loading(req);
@@ -223,8 +209,7 @@ asio::awaitable<HttpResponse> MapApi::update_map(const HttpRequest& req, std::st
     if (!check.errors.empty()) {
         co_return invalid_map(req, check);
     }
-    Graph graph = build_graph(map_id, 0, document);
-    routing::Router router(graph, maps_.default_speed());
+    DraftMap graph = read_draft(map_id, 0, document);
     auto warnings = map_warnings(graph, document, std::uint64_t{expected_version} + 1);
     auto losing = co_await robots_losing_node(map_id, graph);
     auto& [robots_status, robot_warnings] = losing;
@@ -255,7 +240,7 @@ asio::awaitable<HttpResponse> MapApi::update_map(const HttpRequest& req, std::st
         co_return grpc_error(req, status);
     }
 
-    maps_.put(updated.map(), std::move(graph), std::move(router), std::move(document));
+    maps_.put(updated.map(), std::move(graph), std::move(document));
 
     journal_.add("SYSTEM", {"MAP_SAVED", {{"mapId", map_id}, {"version", updated.map().version()},
                                       {"forced", query_param(req, "force") == "true"}}});
@@ -283,8 +268,7 @@ asio::awaitable<HttpResponse> MapApi::conflict_with_current(const HttpRequest& r
 asio::awaitable<HttpResponse> MapApi::delete_map(const HttpRequest& req, std::string map_id) {
 
     auto lease = maps_.edit(map_id);
-    if (!lease || (runner_ && !runner_->try_map_edit(map_id))) co_return map_busy(req);
-    EditGuard unlock{runner_, map_id};
+    if (!lease || (maps_.can_edit && !maps_.can_edit(map_id))) co_return map_busy(req);
 
     if (!maps_.loaded()) {
         co_return maps_loading(req);
@@ -330,7 +314,7 @@ asio::awaitable<HttpResponse> MapApi::delete_map(const HttpRequest& req, std::st
 
 // ==================================================================== последствия сохранения
 
-asio::awaitable<std::pair<grpc::Status, std::vector<std::string>>> MapApi::robots_losing_node(const std::string& map_id, const Graph& graph) {
+asio::awaitable<std::pair<grpc::Status, std::vector<std::string>>> MapApi::robots_losing_node(const std::string& map_id, const DraftMap& graph) {
     dbv1::ListRobotsRequest list;
     dbv1::ListRobotsResponse robots;
     grpc::Status status = co_await services_.call<&Registry::PrepareAsyncListRobots>(*services_.registry, list, robots);

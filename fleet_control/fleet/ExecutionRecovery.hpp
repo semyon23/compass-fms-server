@@ -2,7 +2,9 @@
 
 #include "fleet/DispatchCommands.hpp"
 
+#include <cstdint>
 #include <span>
+#include <string>
 
 namespace fleet_control::planning::dispatch {
 
@@ -11,6 +13,9 @@ struct RecoveryRecords {
     const fms::dispatch::v1::GetRecoveryInventoryResponse& inventory;
     std::span<const fms::database::v1::StoredControlCommand> commands;
 };
+
+[[nodiscard]] bool confirms_active(const fms::dispatch::v1::GetRecoveryInventoryResponse& inventory,
+                                   const std::string& robot, const std::string& mission, std::uint32_t attempt);
 
 [[nodiscard]] fms::v1::GetExecutionCheckpointRequest checkpoint_request(const std::string& mission_id);
 

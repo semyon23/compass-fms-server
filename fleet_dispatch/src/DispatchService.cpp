@@ -1,5 +1,6 @@
 
 #include "../include/DispatchService.hpp"
+#include "../include/ChargingStop.hpp"
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include "spdlog/spdlog.h"
@@ -27,6 +28,7 @@ using CancelMissionRPC      = agrpc::ServerRPC<&AsyncService::RequestCancelMissi
 using ExtendMissionRPC      = agrpc::ServerRPC<&AsyncService::RequestExtendMission>;
 using PauseRobotRPC         = agrpc::ServerRPC<&AsyncService::RequestPauseRobot>;
 using ResumeRobotRPC        = agrpc::ServerRPC<&AsyncService::RequestResumeRobot>;
+using StopChargingRPC        = agrpc::ServerRPC<&AsyncService::RequestStopCharging>;
 using InitializePositionRPC = agrpc::ServerRPC<&AsyncService::RequestInitializePosition>;
 
 using GetMissionRPC         = agrpc::ServerRPC<&AsyncService::RequestGetMission>;
@@ -142,6 +144,15 @@ void DispatchService::start() {
         [this](ResumeRobotRPC& rpc, ResumeRobotRPC::Request& request) -> asio::awaitable<void> {
             ResumeRobotRPC::Response response;
             grpc::Status status = co_await resume_robot(request, response);
+            co_await rpc.finish(response, status);
+        },
+        on_handler_done);
+
+    agrpc::register_awaitable_rpc_handler<StopChargingRPC>(
+        grpc_context_, service_,
+        [this](StopChargingRPC& rpc, StopChargingRPC::Request& request) -> asio::awaitable<void> {
+            StopChargingRPC::Response response;
+            grpc::Status status = co_await stop_charging(request, response);
             co_await rpc.finish(response, status);
         },
         on_handler_done);
@@ -592,6 +603,19 @@ asio::awaitable<grpc::Status> DispatchService::pause_robot(const dv1::PauseRobot
     if (!session->pause()) {
         co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "mqtt queue is full, try again"};
     }
+    co_return grpc::Status::OK;
+}
+
+asio::awaitable<grpc::Status> DispatchService::stop_charging(const dv1::StopChargingRequest& request,
+                                                              dv1::StopChargingResponse&) {
+    if (auto gate = startup_gate(true, request.robot_id()); !gate.ok()) co_return gate;
+    grpc::Status error;
+    auto* session = find_online_robot(request.robot_id(), error);
+    if (!session) co_return error;
+    if (!charging::matches(request, session->status(), fleet_registry_.instance_id(), session->observation_epoch()))
+        co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "charging observation changed"};
+    if (!session->stop_charging(request.mission_id()))
+        co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "cannot request charging stop"};
     co_return grpc::Status::OK;
 }
 

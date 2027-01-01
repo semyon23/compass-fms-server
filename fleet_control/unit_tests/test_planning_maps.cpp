@@ -1,5 +1,6 @@
 #include "maps/Connectivity.hpp"
-#include "maps/Graph.hpp"
+#include "maps/DraftMap.hpp"
+#include "unit_tests/warehouse.hpp"
 #include "maps/MapAccess.hpp"
 #include "maps/PlanningMaps.hpp"
 #include "planning/tests/MapFixture.hpp"
@@ -42,7 +43,7 @@ TEST_CASE("A one-way trap also cuts off the station beyond it") {
     SECTION("a draft with an incomplete station still warns the editor") {
         body["stations"][0].erase("kind");
         REQUIRE_FALSE(environment::prepare_map({"floor", 2, 2}, body));
-        CHECK(environment::draft_warnings(build_graph("floor", 2, body)) == warnings);
+        CHECK(environment::draft_warnings(read_draft("floor", 2, body)) == warnings);
     }
 }
 
@@ -67,6 +68,32 @@ struct Catalog {
         return *map;
     }
 };
+
+TEST_CASE("A warehouse with alternating aisles keeps both cross aisles in the editor and planning network") {
+    const auto body = generate_warehouse({.aisles = 4, .nodes_per_aisle = 6, .stations = 0});
+    REQUIRE(validate_map(body).errors.empty());
+    const auto draft = read_draft("floor", 1, body);
+    CHECK(draft.nodes.size() == 24);
+    CHECK(environment::draft_warnings(draft).empty());
+    const auto floor = environment::prepare_map({"floor", 1, 1}, body).value();
+    CHECK(floor.network().nodes.size() == draft.nodes.size());
+    CHECK(environment::connectivity_warnings(floor.network()).empty());
+}
+
+TEST_CASE("Draft validation keeps the speed restriction and station entrances without a router") {
+    auto body = editor_body();
+    body["edges"][0]["maxSpeed"] = 0;
+    REQUIRE_FALSE(validate_map(body).errors.empty());
+    body["edges"][0]["maxSpeed"] = 1.;
+    body["stations"] = nlohmann::json::array({
+        {{"id","dock"}, {"kind","loading"}, {"u",11}, {"v",12}, {"interactionNodeIds", {"B","C"}}}
+    });
+    REQUIRE(validate_map(body).errors.empty());
+    const auto draft = read_draft("floor", 2, body);
+    CHECK(draft.arrival_nodes(draft.find_node("dock").value()) ==
+          std::vector<std::uint32_t>{draft.find_node("B").value(), draft.find_node("C").value()});
+    CHECK(draft.arrival_nodes(0) == std::vector<std::uint32_t>{0});
+}
 
 TEST_CASE("The queue uses only the station rules of the prepared environment") {
     Catalog catalog;
@@ -100,7 +127,7 @@ TEST_CASE("Control and the prepared network share rotated coordinates and a worl
     auto body = editor_body();
     body["meta"]["origin"] = {-2., -2., std::numbers::pi / 2.};
     body["waypoints"][1]["theta"] = 0.25;
-    const auto graph = build_graph("floor", 8, body);
+    const auto graph = read_draft("floor", 8, body);
     catalog.maps.save("floor", 8, body);
     CHECK_FALSE(catalog.maps.position("floor", 7, "B"));
     CHECK_FALSE(catalog.maps.position("floor", 8, "unknown"));
@@ -108,9 +135,9 @@ TEST_CASE("Control and the prepared network share rotated coordinates and a worl
     CHECK(std::abs(point.x + 4.) < 1e-9);
     CHECK(std::abs(point.y - 4.) < 1e-9);
     CHECK(point.theta == 0.25);
-    const auto& before_cutover = graph.nodes.at(graph.find_node("B").value());
-    CHECK(point.x == before_cutover.x);
-    CHECK(point.y == before_cutover.y);
+    const auto& draft_node = graph.nodes.at(graph.find_node("B").value());
+    CHECK(point.x == draft_node.x);
+    CHECK(point.y == draft_node.y);
     catalog.maps.suspend("floor");
     CHECK_FALSE(catalog.maps.position("floor", 8, "B"));
 }

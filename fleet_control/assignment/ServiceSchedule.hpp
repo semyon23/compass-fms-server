@@ -17,6 +17,8 @@ struct StopCharging {
 class ServiceSchedule {
 public:
     void configure(const compass_config::Automation& settings, std::uint64_t revision);
+    [[nodiscard]] MapResult<bool> restore(MapPlanningContext& map, snapshots::SnapshotContext context,
+                                          const MissionCatalog& catalog);
     [[nodiscard]] MapResult<Search> prepare(MapPlanningContext& map, snapshots::SnapshotContext context,
                                              const requirements::Stations& rules, const MissionCatalog& catalog);
     [[nodiscard]] MapResult<std::vector<Mission>> reserve(const MapPlanningContext& map, const MissionCatalog& catalog,

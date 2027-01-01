@@ -29,6 +29,7 @@ public:
     PlanningFailure wait_for_failure();
 
     void submit();
+    void receive_status();
     api::RobotStatus sample(snapshots::Milliseconds elapsed = snapshots::Milliseconds{10});
     snapshots::Change publish(const api::RobotStatus& status, runtime::Update after = {});
     dispatch::Request send();
@@ -48,6 +49,7 @@ public:
     std::vector<db::StoredControlCommand> journal;
 
 private:
+    void synchronize(MapPlanningContext& map);
     void wait(const std::function<bool()>& ready);
     runtime::AutomaticPlanning automatic();
     std::vector<dispatch::Selection> select(const dispatch::Offers& offers);

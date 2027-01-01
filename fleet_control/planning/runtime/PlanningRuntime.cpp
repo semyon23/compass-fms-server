@@ -174,14 +174,16 @@ struct PlanningRuntime::Impl {
             auto [error, message] = co_await inbox->async_receive(asio::as_tuple(asio::use_awaitable));
             const auto self = owner.lock();
             if (error || !self || self->stopped) co_return;
-            auto& channel = self->channels.at(id);
+            auto current = self->channels.find(id);
+            if (current == self->channels.end() || current->second.inbox != inbox) co_return;
+            auto& channel = current->second;
             auto& map = *self->registry.find(id);
             try {
                 self->handle(map, channel, pending, std::move(message));
             } catch (...) {
                 self->report(id, std::current_exception());
             }
-            if (self->stopped) co_return;
+            if (self->stopped || !self->channels.contains(id) || self->channels.at(id).inbox != inbox) co_return;
             if (auto& automatic = channel.automatic) {
                 automatic->check(map, self->now().elapsed);
                 automatic->enqueue(map);
@@ -202,16 +204,40 @@ MapResult<> PlanningRuntime::add(traffic_planning_core::PlanningEnvironment envi
                                   std::optional<AutomaticPlanning> automatic) {
     if (impl_->stopped) throw std::logic_error("Planning runtime stopped");
     const auto id = environment.id.map_id;
-    auto channel = make_channel(impl_->control, impl_->interval, std::move(automatic));
     auto added = impl_->registry.add(std::move(environment));
     if (!added) return added;
+    return attach(id, std::move(automatic));
+}
+
+PlanningRegistry& PlanningRuntime::registry() { return impl_->registry; }
+
+asio::any_io_executor PlanningRuntime::executor() { return impl_->pool.get_executor(); }
+
+void PlanningRuntime::notify(const std::string& id) {
+    auto channel = impl_->channels.find(id);
+    if (impl_->stopped || channel == impl_->channels.end() || !channel->second.automatic) return;
+    channel->second.automatic->request();
+    channel->second.inbox->try_send(boost::system::error_code{}, Message{Signal::Check});
+}
+
+void PlanningRuntime::detach(const std::string& id) {
+    if (auto channel = impl_->channels.extract(id)) channel.mapped().close();
+}
+
+MapResult<> PlanningRuntime::attach(const std::string& id, std::optional<AutomaticPlanning> automatic) {
+    if (impl_->stopped) throw std::logic_error("Planning runtime stopped");
+    if (!impl_->registry.find(id)) return std::unexpected(PlanningFailure{MapFailure::WrongMap});
+    if (impl_->channels.contains(id)) return std::unexpected(PlanningFailure{MapFailure::DuplicateMap});
+    auto channel = make_channel(impl_->control, impl_->interval, std::move(automatic));
     auto inbox = channel.inbox;
     impl_->channels.emplace(id, std::move(channel));
     asio::co_spawn(impl_->control, Impl::run(impl_, id, inbox),
-                   [owner = std::weak_ptr{impl_}, id](std::exception_ptr error) {
+                   [owner = std::weak_ptr{impl_}, id, inbox](std::exception_ptr error) {
                        const auto self = owner.lock();
                        if (!error || !self || self->stopped) return;
-                       self->channels.at(id).close();
+                       auto current = self->channels.find(id);
+                       if (current == self->channels.end() || current->second.inbox != inbox) return;
+                       current->second.close();
                        self->report(id, error);
                    });
     return {};

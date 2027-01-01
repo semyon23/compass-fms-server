@@ -106,6 +106,47 @@ TEST_CASE("A restart waits for both sources and a successful review before publi
     CHECK(s.published.size() == 1);
 }
 
+TEST_CASE("Losing the mission stream invalidates discovery and its late reply") {
+    RecoveryHarness s;
+    s.begin();
+    s.cycle.disconnect(s.map);
+    s.reads.front()(s.snapshot());
+    s.state();
+    CHECK_FALSE(s.map.inventory_ready());
+    CHECK_FALSE(s.cycle.inventory());
+    CHECK(s.published.empty());
+    s.begin(Cause::StreamLost);
+    s.reads.back()(s.snapshot());
+    REQUIRE(s.map.inventory_ready());
+    REQUIRE(s.cycle.inventory());
+    CHECK(s.cycle.inventory()->revision() == s.trip.inventory.revision());
+}
+
+TEST_CASE("Recovery assessment counts transport time against the Dispatch inventory lifetime") {
+    RecoveryHarness s;
+    s.begin();
+    s.trip.settings.clock.elapsed += 2500ms;
+    s.reads.front()(s.snapshot());
+    REQUIRE(s.cycle.inventory());
+    s.trip.settings.clock.elapsed += 500ms;
+    CHECK_FALSE(s.cycle.inventory());
+}
+
+TEST_CASE("Recovery assessment requires an unrestricted execution with the same attempt") {
+    RecoveryHarness s;
+    auto& inventory = s.trip.inventory;
+    REQUIRE(dispatch::confirms_active(inventory, "R6", "M", 0));
+    CHECK_FALSE(dispatch::confirms_active(inventory, "R6", "M", 1));
+    CHECK_FALSE(dispatch::confirms_active(inventory, "R7", "M", 0));
+    CHECK_FALSE(dispatch::confirms_active(inventory, "R6", "other", 0));
+    SECTION("uncertain") { inventory.mutable_missions(0)->set_uncertain(true); }
+    SECTION("restricted") { inventory.mutable_live_restrictions()->add_robots("R6"); }
+    SECTION("no restrictions record") { inventory.clear_live_restrictions(); }
+    SECTION("robot no longer occupied") { inventory.clear_blocked_robots(); }
+    SECTION("conflicting ownership") { inventory.add_missions()->set_robot_id("R6"); }
+    CHECK_FALSE(dispatch::confirms_active(inventory, "R6", "M", 0));
+}
+
 TEST_CASE("Late read after a new Dispatch session cannot restore the old route") {
     RecoveryHarness s;
     s.begin();

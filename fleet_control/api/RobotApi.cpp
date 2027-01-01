@@ -1,5 +1,6 @@
 #include "RobotApi.hpp"
 #include "maps/MapStore.hpp"
+#include "missions/MissionStore.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -36,12 +37,14 @@ void read_labels(const json& body, google::protobuf::Map<std::string, std::strin
 
 }  // namespace
 
-RobotApi::RobotApi(Services& services, FleetSync& sync, AvailabilityTracker& availability, MapStore& maps, Journal& journal, ApiRouter& router)
+RobotApi::RobotApi(Services& services, FleetSync& sync, AvailabilityTracker& availability, MapStore& maps,
+                   MissionStore& missions, Journal& journal, ApiRouter& router)
     : services_(services),
       sync_(sync),
       availability_(availability),
       maps_(maps),
-      journal_(journal){
+      missions_(missions),
+      journal_(journal) {
 
     router.add_route(http::verb::post, "/api/fms/robots",
         [this](const HttpRequest& req, const PathParams&) { return create_robot(req); });
@@ -163,7 +166,11 @@ asio::awaitable<HttpResponse> RobotApi::delete_robot(const HttpRequest& req, std
         co_return grpc_error(req, status);
     }
 
-    // Занят ли робот — пока по статусу от dispatch (миссий control ещё нет)
+    // force не может обойти журнал назначенной Control миссии.
+    auto access = missions_.operator_access(robot_id);
+    if (!access)
+        co_return error_response(req, http::status::conflict, "ROBOT_BUSY",
+                                 "robot unavailable for deletion, finish or cancel its Control mission first");
     const std::string& mission_id = current.robot().status().mission_id();
     bool force = query_param(req, "force") == "true";
     if (!mission_id.empty() && !force) {
@@ -260,6 +267,10 @@ asio::awaitable<HttpResponse> RobotApi::set_position(const HttpRequest& req, std
         co_return invalid_input(req, {{"nodeId", "no node " + node_id + " on map " + map_id}});
     }
     const auto& node = *location;
+    auto access = missions_.operator_access(robot_id);
+    if (!access)
+        co_return error_response(req, http::status::conflict, "ROBOT_BUSY",
+                                 "robot unavailable for position change");
 
     dbv1::GetRobotRequest get;
     get.set_robot_id(robot_id);

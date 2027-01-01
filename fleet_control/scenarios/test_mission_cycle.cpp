@@ -29,7 +29,7 @@ wire::AddMissionResponse start(PlanningScenario& trip) {
     const auto routes = trip.routes("floor");
     REQUIRE(routes.size() == 1);
     CHECK(routes.front().edges.empty());
-    CHECK(routes.front().planned_edges == std::vector<std::string>{"ab", "bc"});
+    CHECK(routes.front().planned_edges == std::vector<std::string>{"ax", "xb", "bc"});
     CHECK(trip.routes("other").empty());
     trip.update([&](MapPlanningContext& map) {
         REQUIRE(map.binding("R6"));
@@ -37,7 +37,7 @@ wire::AddMissionResponse start(PlanningScenario& trip) {
         const auto& route = map.state().reservations.robots.at("R6").route;
         REQUIRE(route);
         REQUIRE(route->pending);
-        CHECK(route->pending->end_visit == 1);
+        CHECK(route->pending->end_visit == 2);
         auto& first = trip.command(0);
         fails_with(first.request.take(map, first.ticket, {}, trip.now()), MapFailure::JournalRequired);
     });
@@ -48,6 +48,7 @@ wire::AddMissionResponse start(PlanningScenario& trip) {
 }
 
 Handling progress(PlanningScenario& trip, MapPlanningContext& map, Exchange& exchange) {
+    trip.receive_status();
     const auto& live = trip.peer.current();
     return exchange.request.observe(map, exchange.ticket, live.instance_id(), live.status(), trip.now()).value();
 }
@@ -62,6 +63,7 @@ void reach_boundary(PlanningScenario& trip) {
         CHECK(progress(trip, map, first) == Handling::AwaitingState);
         CHECK(map.state().reservations.robots.at("R6").route.value().pending);
     });
+    REQUIRE(trip.submitted()->state == "RUNNING");
     REQUIRE(trip.publish(trip.sample(travel_time)) == Change::Updated);
     REQUIRE(trip.commands() == 2);
     const auto routes = trip.routes("floor");
@@ -71,8 +73,8 @@ void reach_boundary(PlanningScenario& trip) {
     trip.update([](MapPlanningContext& map) {
         const auto& route = map.state().reservations.robots.at("R6").route.value();
         REQUIRE(route.pending);
-        CHECK(route.base_end == 1);
-        CHECK(route.pending->end_visit == 2);
+        CHECK(route.base_end == 2);
+        CHECK(route.pending->end_visit == 3);
         CHECK(map.observation_metrics().waits.active == 1);
     });
 }
@@ -80,7 +82,7 @@ void reach_boundary(PlanningScenario& trip) {
 void extend(PlanningScenario& trip) {
     const auto request = std::get<wire::ExtendMissionRequest>(trip.send());
     CHECK(request.revision() == 1);
-    CHECK(request.released_nodes() == 3);
+    CHECK(request.released_nodes() == 4);
     const auto ack = trip.peer.accept(request);
     trip.update([&](MapPlanningContext& map) {
         auto& next = trip.command(1);
@@ -88,13 +90,13 @@ void extend(PlanningScenario& trip) {
         CHECK(progress(trip, map, next) == Handling::AwaitingRobot);
         trip.peer.confirm_extension();
         CHECK(progress(trip, map, next) == Handling::AwaitingState);
-        CHECK(map.state().reservations.robots.at("R6").route.value().base_end == 1);
+        CHECK(map.state().reservations.robots.at("R6").route.value().base_end == 2);
     });
     REQUIRE(trip.publish(trip.sample()) == Change::Updated);
     trip.update([](MapPlanningContext& map) {
         const auto& route = map.state().reservations.robots.at("R6").route.value();
         CHECK_FALSE(route.pending);
-        CHECK(route.base_end == 2);
+        CHECK(route.base_end == 3);
         CHECK(route.execution.revision == 1);
     });
 }
@@ -172,22 +174,28 @@ TEST_CASE("An early status and repeated replies cannot issue a second start") {
     const auto state = trip.sample();
     trip.publish(state, [&](MapPlanningContext& map) {
         CHECK(progress(trip, map, trip.command(0)) == Handling::Duplicate);
-        CHECK(map.state().reservations.robots.at("R6").route.value().base_end == 1);
+        CHECK(map.state().reservations.robots.at("R6").route.value().base_end == 2);
     });
-    // Следующий гарантированный State возможен только в B, поэтому продление допустимо уже в A.
-    REQUIRE(trip.commands() == 2);
-    REQUIRE(trip.command(1).ticket->command->previous);
-    CHECK(trip.command(1).ticket->command->previous->confirmed_node == "A");
+    REQUIRE(trip.commands() == 1);
     CHECK(trip.publish(state) == Change::Duplicate);
     trip.update([](MapPlanningContext& map) { CHECK(map.observation_metrics().states.duplicates == 1); });
-    CHECK(trip.commands() == 2);
+    CHECK(trip.commands() == 1);
+
+    // После X остаётся одно ребро до B, пора продлевать без остановки.
+    trip.peer.arrive_at_x();
+    trip.publish(trip.sample(travel_time / 2), [&](MapPlanningContext& map) {
+        CHECK(progress(trip, map, trip.command(0)) == Handling::Progress);
+    });
+    REQUIRE(trip.commands() == 2);
+    REQUIRE(trip.command(1).ticket->command->previous);
+    CHECK(trip.command(1).ticket->command->previous->confirmed_node == "X");
     CHECK(trip.journal.size() == 1);
     extend(trip);
     CHECK(trip.journal.at(1).command().kind() == db::CONTROL_COMMAND_KIND_EXTEND_MISSION);
 
     // Заказ уже продлён до C. Проезд B меняет прогресс, но не создаёт ещё одну команду.
     trip.peer.arrive_at_b();
-    trip.publish(trip.sample(travel_time), [&](MapPlanningContext& map) {
+    trip.publish(trip.sample(travel_time / 2), [&](MapPlanningContext& map) {
         auto& current = trip.command(1);
         CHECK(progress(trip, map, current) == Handling::Progress);
         CHECK(progress(trip, map, current) == Handling::Duplicate);
@@ -243,7 +251,7 @@ TEST_CASE("A lost Add reply preserves A-B until a new connection verifies the sa
     trip.peer.reconnect();
     REQUIRE(trip.restore(loss, trip.sample()));
     REQUIRE(trip.commands() == 2);
-    CHECK(trip.command(1).ticket->command->previous_end() == 1);
+    CHECK(trip.command(1).ticket->command->previous_end() == 2);
     extend(trip);
     CHECK(trip.assignments() == 1);
     CHECK(trip.journal.size() == 2);
@@ -265,9 +273,9 @@ TEST_CASE("A fresh Control protects an in-flight extension and restores it witho
         REQUIRE(map.binding("R6"));
         CHECK(map.binding("R6")->mission.mission_id == "M");
         const auto& route = map.state().reservations.robots.at("R6").route.value();
-        CHECK(route.base_end == 1);
+        CHECK(route.base_end == 2);
         REQUIRE(route.pending);
-        CHECK(route.pending->end_visit == 2);
+        CHECK(route.pending->end_visit == 3);
         CHECK(route.pending->command_id == restarted.journal.at(1).command().command_id());
     });
 
@@ -278,7 +286,7 @@ TEST_CASE("A fresh Control protects an in-flight extension and restores it witho
     restarted.update([](MapPlanningContext& map) {
         const auto& route = map.state().reservations.robots.at("R6").route.value();
         CHECK_FALSE(route.pending);
-        CHECK(route.base_end == 2);
+        CHECK(route.base_end == 3);
     });
     CHECK(restarted.assignments() == 0);
     CHECK(restarted.commands() == 0);
@@ -296,7 +304,7 @@ TEST_CASE("Cancellation retains B-C until the terminal checkpoint agrees with a 
         REQUIRE(map.binding("R6"));
         fails_with(map.release_assignment("R6", map.binding("R6")->source), MapFailure::RecoveryRequired);
         CHECK_FALSE(dispatch::closure_request(map, "R6"));
-        CHECK(map.state().reservations.robots.at("R6").route.value().base_end == 2);
+        CHECK(map.state().reservations.robots.at("R6").route.value().base_end == 3);
     });
 
     trip.peer.finish();

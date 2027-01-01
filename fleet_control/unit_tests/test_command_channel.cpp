@@ -219,7 +219,7 @@ TEST_CASE("Disconnect after transmission fences delayed callbacks") {
 }
 
 TEST_CASE("A matching early mission status and fresh State settle a command exactly once") {
-    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    PlanningRegistry registry{release_to_b};
     Exchange io{to_c(registry)};
     io.plan();
     io.writes.at(0).finish(Storage::Open);

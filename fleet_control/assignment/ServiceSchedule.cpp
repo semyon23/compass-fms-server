@@ -75,6 +75,48 @@ void ServiceSchedule::configure(const compass_config::Automation& settings, std:
     ++revision_;
 }
 
+MapResult<bool> ServiceSchedule::restore(MapPlanningContext& map, snapshots::SnapshotContext context,
+                                         const MissionCatalog& catalog) {
+    const auto& env = map.environment().id;
+    std::optional<Frame> frame;
+    std::map<std::string, Reservation> restored;
+    for (const auto* job : catalog.services_on(env.map_id)) {
+        const auto& id = job->requested_robot_id;
+        const auto invalid = std::unexpected(PlanningFailure{MapFailure::RecoveryRequired, id});
+        const auto* seen = map.observation(id);
+        const auto existing = reservations_.find(id);
+        if (existing != reservations_.end()) {
+            if (existing->second.job.id != job->id) return invalid;
+            if (seen && existing->second.session == seen->state.stamp.session && existing->second.environment == env)
+                continue;
+        }
+        if (!seen || !seen->state.robot.motion.geometry || job->steps.size() != 1 || restored.contains(id) ||
+            job->service->map_version != env.map_version || context.clock.elapsed < seen->observed_at ||
+            context.clock.elapsed - seen->observed_at > context.state_timeout) return invalid;
+        const auto* binding = map.binding(id);
+        if (job->state == "QUEUED") {
+            if (!map.service_start_allowed(id, {}, context.clock, context.state_timeout)) return invalid;
+        } else if (job->robot_id != id || !binding || binding->mission.mission_id != job->id) {
+            return invalid;
+        }
+        if (!frame) {
+            auto current = map.service_frame(context, {});
+            if (!current) return std::unexpected(current.error());
+            frame.emplace(std::move(*current));
+        }
+        auto space = reserved_space(*frame, id, job->steps.front().node_id, job->service->approach);
+        if (!space) return invalid;
+        const auto& state = seen->state;
+        restored.emplace(id, Reservation{*job, std::move(*space), state.stamp.session, env,
+            *state.robot.motion.geometry, state.facts.node_id, context.state_timeout, context.clock.elapsed,
+            seen->sequence, false, true, job->state == "RUNNING", state.facts.charging});
+    }
+    if (restored.empty()) return false;
+    for (auto& [id, held] : restored) reservations_.insert_or_assign(id, std::move(held));
+    ++revision_;
+    return true;
+}
+
 MapResult<Search> ServiceSchedule::prepare(MapPlanningContext& map, snapshots::SnapshotContext context,
                                            const requirements::Stations& rules, const MissionCatalog& catalog) {
     const auto& env = map.environment();

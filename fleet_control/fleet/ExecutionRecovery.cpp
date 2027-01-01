@@ -29,15 +29,15 @@ bool identifies(const recovery::Ticket& ticket, const Inventory& inventory, cons
            !std::ranges::contains(inventory.live_restrictions().robots(), id);
 }
 
-bool owns_mission(const Inventory& inventory, const Checkpoint& cp) {
-    const bool active = cp.kind() == Checkpoint::ACTIVE;
-    if (std::ranges::contains(inventory.blocked_robots(), cp.robot_id()) != active) return false;
+bool owns_mission(const Inventory& inventory, const std::string& robot, const std::string& mission,
+                  std::uint32_t attempt, bool active) {
+    if (std::ranges::contains(inventory.blocked_robots(), robot) != active) return false;
     bool found = false;
     for (const auto& entry : inventory.missions()) {
-        if (entry.robot_id() != cp.robot_id() && entry.mission_id() != cp.mission_id()) continue;
-        if (found || entry.uncertain() || entry.robot_id() != cp.robot_id() ||
-            entry.mission_id() != cp.mission_id() || !entry.has_add_attempt() ||
-            entry.add_attempt() != cp.add_attempt()) return false;
+        if (entry.robot_id() != robot && entry.mission_id() != mission) continue;
+        if (found || entry.uncertain() || entry.robot_id() != robot ||
+            entry.mission_id() != mission || !entry.has_add_attempt() ||
+            entry.add_attempt() != attempt) return false;
         found = true;
     }
     return found == active;
@@ -175,6 +175,14 @@ std::optional<Resolution> resolve(const journal::History& history, const Checkpo
 
 } // namespace
 
+bool confirms_active(const Inventory& inventory, const std::string& robot, const std::string& mission,
+                     std::uint32_t attempt) {
+    return inventory.state() == Inventory::READY && inventory.revision() && inventory.has_live_restrictions() &&
+           std::ranges::count(inventory.robots(), robot) == 1 &&
+           !std::ranges::contains(inventory.live_restrictions().robots(), robot) &&
+           owns_mission(inventory, robot, mission, attempt, true);
+}
+
 std::expected<void, Issue>
 synchronize_step(MapPlanningContext& map, const fms::dispatch::v1::GetMissionResponse& current,
                  std::span<const fms::database::v1::StoredControlCommand> records,
@@ -239,7 +247,8 @@ recover_execution(const recovery::Ticket& ticket, const RecoveryRecords& records
                   const mission_planning_core::MissionRequest& job, const Checkpoint& cp,
                   const wire::GetMissionResponse* live) {
     if (!identifies(ticket, records.inventory, state) || ticket->loss.source.environment != environment.id ||
-        cp.robot_id() != ticket->loss.robot_id || !owns_mission(records.inventory, cp))
+        cp.robot_id() != ticket->loss.robot_id ||
+        !owns_mission(records.inventory, cp.robot_id(), cp.mission_id(), cp.add_attempt(), cp.kind() == Checkpoint::ACTIVE))
         return std::unexpected(Issue::IncompleteInventory);
     auto history = journal::replay(environment, job, records.commands);
     if (!history) return std::unexpected(history.error());

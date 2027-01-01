@@ -109,6 +109,67 @@ struct Inputs {
     }
 };
 
+TEST_CASE("Cold start collects geometry before the first State enters the recovery session") {
+    Inputs in;
+    in.load();
+    auto& map = *in.registry.find("floor");
+    map.require_inventory(true);
+    int submitted = 0;
+    in.fleet.submit = [&](snapshots::LiveState sample, PlanningFleet::Applied done) {
+        ++submitted;
+        REQUIRE(sample.stamp.header_id == 10);
+        done(map, "R6", map.observe(std::move(sample), in.now, fixture::context.state_timeout));
+        return true;
+    };
+    in.fleet.on_sample = [](auto& owner, const auto&) { CHECK(owner.recovering("R6")); };
+    in.fleet.registered(spec());
+    in.fleet.status(state());
+    in.reply(0);
+    REQUIRE(submitted == 0);
+    REQUIRE(map.inputs_available());
+    REQUIRE_FALSE(map.observation("R6"));
+    const auto roster = in.fleet.roster("floor");
+    const auto tickets = map.restart(fixture::session.dispatch_instance, roster, in.now.elapsed).value();
+    REQUIRE_FALSE(tickets.at("R6")->previous);
+    in.fleet.map_loaded("floor");
+    CHECK(submitted == 1);
+    CHECK(map.recovering("R6"));
+}
+
+TEST_CASE("A late map callback cannot restore readiness after the robot stream closes") {
+    Inputs in;
+    auto& map = in.ready();
+    PlanningFleet::Applied reply;
+    in.fleet.submit = [&](snapshots::LiveState, PlanningFleet::Applied applied) {
+        reply = std::move(applied);
+        return true;
+    };
+    in.fleet.status(state(11));
+    REQUIRE(reply);
+    in.fleet.open_stream({});
+    reply(map, "R6", MapResult<snapshots::Change>{snapshots::Change::Updated});
+    CHECK_FALSE(map.inputs_available());
+}
+
+TEST_CASE("Recovery receives the original reading while the robot is unavailable for new work") {
+    Inputs in;
+    auto& map = in.ready();
+    REQUIRE(in.fleet.profile("R6"));
+    CHECK(in.fleet.roster("floor") == std::vector<std::string>{"R6"});
+    CHECK(in.fleet.roster("elsewhere").empty());
+    map.interrupt("R6", fixture::session.dispatch_instance, in.now.elapsed, recovery::Cause::Recheck).value();
+    unsigned received{};
+    in.fleet.on_sample = [&](auto& owner, const snapshots::LiveState& sample) {
+        CHECK(&owner == &map);
+        CHECK(sample.stamp.header_id == 11);
+        ++received;
+    };
+    in.fleet.status(state(11));
+    CHECK(received == 1);
+    CHECK(map.inputs_available());
+    CHECK(map.recovering("R6"));
+}
+
 TEST_CASE("A registration, matching live State and passport form one map input regardless of arrival order") {
     Inputs in;
     SECTION("State before registry and map") {
@@ -406,7 +467,6 @@ TEST_CASE("Availability distinguishes a missing node from an unconfirmed map wri
     robot.set_traffic_body_radius(0.6);
     robot.mutable_power()->set_state_of_charge(70.);
     const MapPosition origin{0., 0., {}};
-    REQUIRE(stopped_at(robot, origin));
     CHECK(availability_of(&robot, 15., origin).state() == db::AVAILABILITY_STATE_IDLE);
     const auto reason = [&](const MapLocation& location) {
         const auto result = availability_of(&robot, 15., location);
@@ -418,7 +478,6 @@ TEST_CASE("Availability distinguishes a missing node from an unconfirmed map wri
     CHECK(reason(std::unexpected(LocationIssue::UnknownMap)) == "UNKNOWN_MAP");
     CHECK(reason(std::unexpected(LocationIssue::UnknownNode)) == "NOT_ON_GRAPH");
     robot.mutable_pose()->set_x(2.);
-    CHECK_FALSE(stopped_at(robot, origin));
     CHECK(reason(origin) == "NOT_ON_GRAPH");
 }
 

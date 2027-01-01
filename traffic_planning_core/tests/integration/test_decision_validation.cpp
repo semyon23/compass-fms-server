@@ -198,6 +198,50 @@ TEST_CASE("A plan cannot outlive its evidence or its arrival window", "[validati
     CHECK(checked.deferred.at("R1") == DecisionIssue::Expired);
 }
 
+TEST_CASE("A known outage protects the crossing without freezing a separate road", "[validation][reconnect]") {
+    auto fleet = two_roads();
+    fleet.snapshot.movements.clear();
+    fleet.set_path("R2", "S", {"sn"}, 1);
+    fleet.snapshot.robots.back().geometry->heading_rad = quarter_turn_rad;
+    fleet.accept();
+    fleet.state = fleet.planner.interrupt(fleet.state, {fleet.snapshot.id, fleet.snapshot.now, "R2"}).value();
+    ++fleet.snapshot.id.sequence;
+    fleet.snapshot.executions.pop_back();
+    fleet.snapshot.robots.pop_back();
+    request_move(fleet, "R1", "B");
+    request_move(fleet, "R3", "F");
+    const auto& held = fleet.state.reservations.robots.at("R2");
+    REQUIRE_FALSE(held.unbounded);
+    REQUIRE_FALSE(held.committed.empty());
+    const auto batch = fleet.planner.plan_decisions(input(fleet)).value();
+    ++fleet.snapshot.id.sequence;
+    SECTION("same outage and unchanged protected route") {
+        const auto checked = fleet.planner.validate_decision(*batch, input(fleet)).value();
+        REQUIRE(checked.grants.size() == 1);
+        CHECK(checked.grants.front().robot_id == "R3");
+        REQUIRE(checked.checked_result);
+        CHECK(checked.checked_result->reservations.robots.at("R2") == held);
+    }
+    SECTION("unexplained absence") {
+        fleet.state.connection_losses.clear();
+        const auto checked = fleet.planner.validate_decision(*batch, input(fleet)).value();
+        CHECK(checked.grants.empty());
+        CHECK(checked.deferred.at("R3") == DecisionIssue::Incomplete);
+    }
+    SECTION("a different outage needs a new review") {
+        ++fleet.state.connection_losses.at("R2").snapshot;
+        const auto checked = fleet.planner.validate_decision(*batch, input(fleet)).value();
+        CHECK(checked.grants.empty());
+        CHECK(checked.deferred.at("R3") == DecisionIssue::Incomplete);
+    }
+    SECTION("protection was reduced during review") {
+        fleet.state.reservations.robots.at("R2").committed.clear();
+        const auto checked = fleet.planner.validate_decision(*batch, input(fleet)).value();
+        CHECK(checked.grants.empty());
+        CHECK(checked.deferred.at("R3") == DecisionIssue::Incomplete);
+    }
+}
+
 TEST_CASE("Missing bounds prevent proving that the rest of the map is independent", "[validation]") {
     auto fleet = two_roads();
     const auto batch = fleet.planner.plan_decisions(input(fleet)).value();

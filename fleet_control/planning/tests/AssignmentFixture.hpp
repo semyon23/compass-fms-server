@@ -12,6 +12,9 @@ using namespace maps_test;
 using namespace std::chrono_literals;
 inline const assignment::Policy policy{60s};
 
+// В сценариях Add A–B и Extend B–C робот гарантирует State ещё на первом ребре длиной 4 м.
+inline constexpr traffic::BaseHorizon release_to_b{3., 2., 500ms};
+
 inline mission::MissionRequest request(std::string id, std::string goal, std::optional<std::string> robot = {}) {
     mission::MissionRequest job;
     job.mission_id = std::move(id);

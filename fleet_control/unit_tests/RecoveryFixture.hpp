@@ -20,9 +20,9 @@ using dispatch::PreparedRequest;
 using recovery::Cause;
 
 struct Trip {
-    PlanningRegistry source{traffic::BaseHorizon{3., 2.}};
+    PlanningRegistry source{release_to_b};
     MapPlanningContext& sending = add(source);
-    PlanningRegistry restarted{traffic::BaseHorizon{3., 2.}};
+    PlanningRegistry restarted{release_to_b};
     MapPlanningContext& restored = add(restarted);
     mission::MissionRequest job = request("M", "C");
     snapshots::SnapshotContext settings = fixture::context;

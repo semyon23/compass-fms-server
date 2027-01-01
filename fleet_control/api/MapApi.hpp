@@ -11,24 +11,16 @@
 #include "services/Services.hpp"
 #include "journal/Journal.hpp"
 
-class MissionRunner;
-
 class MapApi {
 public:
-    MapApi(
-    Services& services,
-    MapStore& maps,
-    Journal& journal,
-    ApiRouter& router,
-    MissionRunner* runner = nullptr);
+    MapApi(Services& services, MapStore& maps, Journal& journal, ApiRouter& router);
 
 private:
     asio::awaitable<HttpResponse> create_map(const HttpRequest& req);
     asio::awaitable<HttpResponse> update_map(const HttpRequest& req, std::string map_id);
     asio::awaitable<HttpResponse> delete_map(const HttpRequest& req, std::string map_id);
     asio::awaitable<HttpResponse> conflict_with_current(const HttpRequest& req, const std::string& map_id);
-    asio::awaitable<std::pair<grpc::Status, std::vector<std::string>>> robots_losing_node(const std::string& map_id,const Graph& graph);
-    MissionRunner* runner_;
+    asio::awaitable<std::pair<grpc::Status, std::vector<std::string>>> robots_losing_node(const std::string& map_id,const DraftMap& graph);
     Services& services_;
     MapStore& maps_;
     Journal& journal_;

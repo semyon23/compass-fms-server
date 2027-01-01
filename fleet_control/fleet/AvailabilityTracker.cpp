@@ -32,13 +32,11 @@ std::string describe(const dbv1::RobotAvailability& availability) {
 
 AvailabilityTracker::AvailabilityTracker(asio::io_context& io_context, Services& services, Locate locate,
                                          fleet_control::planning::PlanningFleet& planning,
-                                         double low_battery_percent, double traffic_margin, std::chrono::milliseconds state_timeout)
+                                         std::chrono::milliseconds state_timeout)
     : io_context_(io_context),
       services_(services),
       locate_(std::move(locate)),
       planning_(planning),
-      low_battery_percent_(low_battery_percent),
-      traffic_margin_(traffic_margin),
       state_timeout_(state_timeout),
       wakeup_(io_context, 1),
       retry_timer_(io_context) {}
@@ -67,6 +65,10 @@ void AvailabilityTracker::on_status(const fms::v1::RobotStatus& status) {
     if (robot.status_from_stream && robot.traffic_epoch == traffic_epoch_ && robot.status &&
         fleet_control::planning::snapshots::older_reading(status, *robot.status)) return;
     const std::optional<fms::v1::RobotStatus> before = robot.status;
+    if (before && on_link_loss && robot.traffic_epoch == traffic_epoch_ && robot.status_from_stream &&
+        (status.connection() != fms::v1::CONNECTION_STATE_ONLINE || !status.localized() ||
+         status.observed_order().sample().observation_epoch() != before->observed_order().sample().observation_epoch()))
+        on_link_loss(before->pose().map_id(), status.robot_id());
     robot.status = status;
     robot.status_from_stream = true;
     robot.traffic_epoch = traffic_epoch_;
@@ -108,15 +110,15 @@ void AvailabilityTracker::set_traffic_instance(const std::string& instance) {
     ++roster_revision_;
     planning_.open_stream(instance);
     traffic_instance_ = instance;
-    robot_epoch_ = 0;
     ++traffic_epoch_;
     if (on_traffic_epoch) on_traffic_epoch();
 }
 
 void AvailabilityTracker::set_dispatch_connected(bool connected) {
     if (on_dispatch) on_dispatch(connected);
-    if (dispatch_connected_ != connected && on_traffic_epoch) on_traffic_epoch();
+    const bool changed = dispatch_connected_ != connected;
     dispatch_connected_ = connected;
+    if (changed && on_traffic_epoch) on_traffic_epoch();
 
     if (!connected) {
         traffic_registry_ready_ = false;
@@ -153,25 +155,6 @@ void AvailabilityTracker::remove(const std::string& robot_id) {
     if (on_robot_removed) on_robot_removed(robot_id);
 }
 
-std::vector<AvailabilityTracker::IdleRobot> AvailabilityTracker::idle_robots() const {
-    std::vector<IdleRobot> idle;
-    for (const auto& [robot_id, availability] : current_) {
-        if (availability.state() != dbv1::AVAILABILITY_STATE_IDLE) {
-            continue;
-        }
-        auto robot = robots_.find(robot_id);
-        if (robot == robots_.end() || !live_status(robot_id) || !robot->second.status->has_pose() ||
-            robot->second.status->driving() || !robot->second.status->observed_order().idle()) {
-            continue;   // IDLE без позы не бывает, но не полагаемся
-        }
-        const auto& status = *robot->second.status;
-        idle.push_back({robot_id, status.pose().map_id(), status.last_node_id()});
-    }
-    return idle;
-}
-
-// ==================================================================== расчёт и запись
-
 void AvailabilityTracker::update(const std::string& robot_id) {
     const Robot& robot = robots_[robot_id];
     dbv1::RobotAvailability availability;
@@ -187,7 +170,7 @@ void AvailabilityTracker::update(const std::string& robot_id) {
         const MapLocation position = status && status->has_pose()
             ? locate_(status->pose().map_id(), status->last_node_id())
             : MapLocation{std::unexpected(LocationIssue::UnknownMap)};
-        availability = availability_of(status, low_battery_percent_, position);
+        availability = availability_of(status, planning_.critical_level(robot_id), position);
     }
 
     planning_.availability(robot_id, availability);
@@ -204,9 +187,6 @@ void AvailabilityTracker::update(const std::string& robot_id) {
     current_[robot_id] = availability;
     pending_[robot_id] = availability;
     wakeup_.try_send(boost::system::error_code{});   // false — сигнал уже лежит
-    if (availability.state() == dbv1::AVAILABILITY_STATE_IDLE && on_idle) {
-        on_idle();
-    }
 }
 
 asio::awaitable<void> AvailabilityTracker::write_loop() {
@@ -285,43 +265,4 @@ bool AvailabilityTracker::traffic_inventory_ready() const {
     }
 
     return true;
-}
-
-std::vector<traffic::TrafficOccupant> AvailabilityTracker::traffic_occupants() const {
-    std::vector<traffic::TrafficOccupant> result;
-    result.reserve(robots_.size());
-
-    for (const auto& [id, robot] : robots_) {
-        traffic::TrafficOccupant item;
-        item.robot = id;
-        item.radius.reset();
-
-        if (robot.status && robot.status_from_stream) {
-            const auto& status = *robot.status;
-            const auto* live = live_status(id);
-
-            if (status.has_pose()) {
-                item.map = status.pose().map_id();
-            }
-            if (status.has_traffic_body_radius() && std::isfinite(status.traffic_body_radius()) &&
-                status.traffic_body_radius() > 0) {
-                item.radius = std::max(status.traffic_body_radius(), status.traffic_load_radius()) + traffic_margin_;
-            }
-            // Снимок из БД и позиция для отрисовки не подтверждают выход корпуса из проезда.
-            if (live && live->has_pose() && live->localized() &&
-                std::isfinite(live->pose().x()) && std::isfinite(live->pose().y())) {
-                item.pose.emplace(traffic::ObservedTrafficPose{live->pose().x(), live->pose().y(),
-                    live->observed_order().order_id(), live->observed_order().node_sequence()});
-            }
-
-            item.node = status.last_node_id();
-            const auto point = locate_(item.map, item.node);
-            item.stationary = live && status.observed_order().idle() && point && stopped_at(status, *point);
-            item.has_mission = !status.mission_id().empty();
-        }
-
-        result.push_back(std::move(item));
-    }
-
-    return result;
 }

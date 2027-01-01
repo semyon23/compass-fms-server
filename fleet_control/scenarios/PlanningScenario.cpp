@@ -2,6 +2,7 @@
 
 #include "assignment/PlanningAssignments.hpp"
 #include "fleet/PlanningObservations.hpp"
+#include "missions/DispatchStatus.hpp"
 #include "unit_tests/MissionFixture.hpp"
 
 #include <array>
@@ -18,6 +19,12 @@ namespace {
 
 using namespace std::chrono_literals;
 namespace fixture = maps_test::fixture;
+
+// Узловой State в X позволяет проверить продление до того, как робот достигнет B.
+traffic_planning_core::NetworkDefinition corridor() {
+    return {.nodes = {{"A", {0, 0}}, {"X", {2, 0}}, {"B", {4, 0}}, {"C", {8, 0}}},
+            .edges = {{"ax", "A", "X", {}, 1.}, {"xb", "X", "B", {}, 1.}, {"bc", "B", "C", {}, 1.}}};
+}
 
 compass_config::Control settings() {
     compass_config::Control control;
@@ -62,7 +69,7 @@ PlanningScenario::PlanningScenario()
       runtime_(control_.io, settings().traffic, [this] { return control_.time; },
                [this](std::string_view id, std::exception_ptr error) { control_.errors.emplace_back(id, error); },
                calculations()) {
-    runtime_.add(maps_test::prepare(maps_test::original), automatic()).value();
+    runtime_.add(maps_test::prepare(maps_test::original, corridor()), automatic()).value();
 }
 
 runtime::AutomaticPlanning PlanningScenario::automatic() {
@@ -168,11 +175,27 @@ void PlanningScenario::submit() {
         mission.steps = {{"C"}};
         mission.step_states.resize(1);
         if (!catalog_.accept(std::move(mission))) throw std::logic_error("Duplicate mission");
-        const auto deferred = assignment::synchronize(map, {}, catalog_,
-            [this](const auto& decisions) { return catalog_.bind(decisions); });
-        if (!deferred.empty()) throw std::logic_error("Invalid scenario mission");
+        synchronize(map);
     });
     settle();
+}
+
+void PlanningScenario::synchronize(MapPlanningContext& map) {
+    const auto deferred = assignment::synchronize(map, {}, catalog_,
+        [this](const auto& decisions) { return catalog_.bind(decisions); });
+    if (!deferred.empty()) throw std::logic_error("Invalid scenario mission");
+}
+
+void PlanningScenario::receive_status() {
+    // Продление разрешено только для подтверждённых шага и попытки из Dispatch.
+    const auto& status = peer.current().status();
+    auto* job = catalog_.find(status.mission_id());
+    if (!job) throw std::logic_error("Unknown mission in Dispatch status");
+    auto next = dispatch_status::project(*job, status);
+    if (!next) throw std::logic_error("Invalid Dispatch status");
+    if (next->finished()) return; // Финал требует сверки контрольной точки.
+    *job = std::move(*next);
+    catalog_.publish(*job, control_.time.wall.time_since_epoch().count(), "dispatch status", 0);
 }
 
 dispatch::Request PlanningScenario::send() {
@@ -226,7 +249,9 @@ recovery::Ticket PlanningScenario::restart_after(PlanningScenario& previous) {
     update([&](MapPlanningContext& map) {
         const std::array roster{std::string{"R6"}};
         ticket = map.restart(peer.current().instance_id(), roster, now()).value().at("R6");
-        map.set_queue({{job_}, {}});
+        if (!previous.submitted() || !catalog_.accept(*previous.submitted()))
+            throw std::logic_error("Missing mission on restart");
+        synchronize(map);
     });
     settle();
     return ticket;
@@ -241,6 +266,7 @@ MapResult<> PlanningScenario::restore(const recovery::Ticket& ticket, const api:
         auto proof = dispatch::recover_execution(ticket, {inventory, journal}, read(status), map.environment(),
                                                   job_, saved, live).value();
         outcome = map.stage_recovery(ticket, std::move(proof), control_.time, fixture::context.state_timeout);
+        if (outcome && live) receive_status();
     });
     settle();
     return outcome;

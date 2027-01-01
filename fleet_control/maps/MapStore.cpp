@@ -11,10 +11,10 @@ using Control = dbv1::ControlStorage::Stub;
 
 constexpr auto kRetryDelay = std::chrono::seconds(2);
 
-MapStore::MapStore(asio::io_context& io_context, Services& services, double default_speed,
+MapStore::MapStore(asio::io_context& io_context, Services& services,
                    fleet_control::planning::PlanningMaps& planning)
     : io_context_(io_context), services_(services), planning_(planning),
-      retry_timer_(io_context), default_speed_(default_speed) {}
+      retry_timer_(io_context) {}
 
 void MapStore::start() {
     asio::co_spawn(io_context_, load(), [](std::exception_ptr error) {
@@ -63,29 +63,13 @@ std::optional<StopIssue> MapStore::check_mission(const std::string& map, std::sp
     return StopIssue{StopIssue::Reason::Unavailable};
 }
 
-const Graph* MapStore::find(const std::string& map_id) const {
+const DraftMap* MapStore::find(const std::string& map_id) const {
     if (uncertain(map_id)) return nullptr;
     auto it = maps_.find(map_id);
     return it == maps_.end() ? nullptr : &it->second.graph;
 }
 
-routing::Router* MapStore::router(const std::string& map_id) {
-    if (uncertain(map_id)) return nullptr;
-    auto it = maps_.find(map_id);
-    return it == maps_.end() ? nullptr : &it->second.router;
-}
-
-const traffic::TimedDetourPlanner* MapStore::timed_detour(const std::string& map_id) {
-    if (uncertain(map_id)) return nullptr;
-    const auto it = maps_.find(map_id);
-    if (it == maps_.end()) return nullptr;
-    auto& map = it->second;
-    // Планировщик относится к одной версии карты и удаляется вместе с ней.
-    if (!map.detour) map.detour.emplace(map.graph, default_speed_);
-    return &*map.detour;
-}
-
-void MapStore::put(const dbv1::MapRecord& record, Graph graph, routing::Router router, nlohmann::json document) {
+void MapStore::put(const dbv1::MapRecord& record, DraftMap graph, nlohmann::json document) {
     const auto id = graph.map_id;
     graph.version = record.version();
     if (const auto it = maps_.find(id); it != maps_.end()) {
@@ -94,7 +78,7 @@ void MapStore::put(const dbv1::MapRecord& record, Graph graph, routing::Router r
             planning_.remove(id);
     }
     planning_.save(id, graph.version, std::move(document));
-    maps_.insert_or_assign(id, Map{record.created_at(), std::move(graph), std::move(router), {}});
+    maps_.insert_or_assign(id, Map{record.created_at(), std::move(graph)});
     access_.reconciled(id);
     if (on_map_loaded) on_map_loaded(id);
     if (on_change) on_change();
@@ -179,7 +163,6 @@ void MapStore::add_record(const dbv1::MapRecord& map) {
                      check.errors.front());
         return;
     }
-    auto graph = build_graph(map.map_id(), map.version(), body);
-    routing::Router router(graph, default_speed_);
-    put(map, std::move(graph), std::move(router), std::move(body));
+    auto graph = read_draft(map.map_id(), map.version(), body);
+    put(map, std::move(graph), std::move(body));
 }

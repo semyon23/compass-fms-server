@@ -81,6 +81,9 @@ service FleetDispatch {
   rpc PauseRobot(PauseRobotRequest) returns (PauseRobotResponse);
   rpc ResumeRobot(ResumeRobotRequest) returns (ResumeRobotResponse);
 
+  // Только для проверенного State на зарядной станции. Ответ подтверждает постановку в MQTT.
+  rpc StopCharging(StopChargingRequest) returns (StopChargingResponse);
+
   // VDA initializePosition: задать роботу позу и узел графа. Для подключения робота к графу
   // (оператор поставил робота на узел) и после смены карты. Робот откажет, если у него активный order.
   // Ответ — когда команда отправлена роботу (status пока не заполняется). Результат — в стриме
@@ -198,6 +201,17 @@ message ResumeRobotRequest {
   string robot_id = 1;
 }
 message ResumeRobotResponse {}
+
+message StopChargingRequest {
+  string robot_id = 1;
+  string mission_id = 2;
+  string expected_instance_id = 3;
+  string map_id = 4;
+  string node_id = 5;
+  uint64 observation_epoch = 6;
+  optional uint32 header_id = 7;
+}
+message StopChargingResponse {}
 
 message InitializePositionRequest {
   string robot_id = 1;

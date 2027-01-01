@@ -18,9 +18,7 @@
 #include "api/RobotApi.hpp"
 #include "api/RouteApi.hpp"
 #include "api/AlarmApi.hpp"
-#include "assignment/MissionAssigner.hpp"
-#include "assignment/PlanningAssignments.hpp"
-#include "planning/runtime/PlanningRuntime.hpp"
+#include "control/PlanningControl.hpp"
 #include "service_startup.hpp"
 #include "fleet/FleetSync.hpp"
 #include "fleet/FetchProfile.hpp"
@@ -28,7 +26,6 @@
 #include "http_server.hpp"
 #include "maps/MapStore.hpp"
 #include "missions/MissionStore.hpp"
-#include "missions/MissionRunner.hpp"
 #include "services/Services.hpp"
 #include "spdlog/spdlog.h"
 
@@ -70,43 +67,36 @@ int main(int argc, char** argv) {
         service_startup::configure_logging(config.logging);
         const auto database_address = compass_config::address(config.database);
         const auto dispatch_address = compass_config::address(config.dispatch);
-        const auto legacy = config.service.legacy.value_or(compass_config::LegacyControl{});
 
         asio::io_context io_context{1};
         agrpc::GrpcContext grpc_context;
         auto grpc_work = asio::make_work_guard(grpc_context);
 
         Services services{grpc_context, database_address, dispatch_address};
-        // Наполняем контексты карт. Запуск планировщика и отправка команд здесь ещё отключены.
         const auto report = [](const std::string& id, const std::string& issue) {
             spdlog::warn("[planning_inputs] {}: {}", id, issue);
         };
-        planning::PlanningRegistry registry{planning::runtime::base_horizon(config.service.traffic)};
-        planning::PlanningMaps environments{registry, report};
+        planning::runtime::PlanningRuntime runtime{io_context, config.service.traffic, sample_clocks,
+            [](std::string_view id, std::exception_ptr error) {
+                try { std::rethrow_exception(error); }
+                catch (const std::exception& e) { spdlog::error("[planning] {}: {}", id, e.what()); }
+                catch (...) { spdlog::error("[planning] unknown error on {}", id); }
+            }};
+        planning::PlanningMaps environments{runtime.registry(), report};
         planning::PlanningFleet fleet{environments, config.service.monitoring.state_timeout, sample_clocks,
             [&](planning::ProfileRequest request) {
                 read_passport(io_context, services, fleet, std::move(request));
             }, report};
-        MapStore maps{io_context, services, legacy.default_speed_mps, environments};
+        MapStore maps{io_context, services, environments};
         maps.on_map_loaded = [&](const std::string& id) { fleet.map_loaded(id); };
         MissionStore missions{io_context, services};
-        const auto refresh_assignments = [&](const std::string& id) {
-            auto* owner = environments.context(id);
-            if (!owner || !missions.loaded()) return;
-            const auto* stations = environments.stations(owner->assignment_environment().id);
-            if (!stations) return;
-            const auto deferred = planning::assignment::synchronize(*owner, *stations, missions.catalog(),
-                [&missions](const auto& decisions) { return missions.bind(decisions); });
-            for (const auto& [job, reason] : deferred) report(job, reason);
-        };
-        environments.on_prepared = refresh_assignments;
-        missions.on_assignment_change = refresh_assignments;
         AvailabilityTracker availability{io_context, services,
             [&maps](const auto& map, const auto& node) { return maps.locate(map, node); },
-            fleet, legacy.low_battery_percent, legacy.traffic_margin_m, config.service.monitoring.state_timeout};
+            fleet, config.service.monitoring.state_timeout};
         Journal journal{io_context, services};
-        AlarmEngine alarm_engine{io_context, services, legacy.low_battery_percent};
-
+        AlarmEngine alarm_engine{io_context, services, [&fleet](const auto& id) { return fleet.critical_level(id); }};
+        planning::PlanningControl control{{io_context, services, runtime, environments, fleet, maps, missions,
+                                           availability, alarm_engine, config, sample_clocks, args.trace_missions}};
 
         availability.on_availability = [&](const std::string& robot_id, const fms::database::v1::RobotAvailability* before,
                                            const fms::database::v1::RobotAvailability& after) {
@@ -118,47 +108,25 @@ int main(int argc, char** argv) {
         availability.on_keep_only = [&](const std::set<std::string>& robot_ids) { alarm_engine.keep_only(robot_ids); };
         availability.on_dispatch = [&](bool connected) { alarm_engine.set_dispatch_connected(connected); };
 
-        MissionRunner runner{io_context, services, missions, maps};
-        runner.configure_trace(args.trace_missions);
-        runner.configure_traffic(availability, alarm_engine);
-
-
-        MissionAssigner assigner{io_context, missions, availability, maps, runner};
-        missions.on_queue_change = [&] { assigner.wake(); };
-        availability.on_idle = [&] { assigner.wake(); };
-        runner.on_checkpoint_jobs_drained = [&] { assigner.wake(); };
-        runner.on_work_point_change = [&] { assigner.wake(); };
         availability.on_status_change = [&](const std::string& robot_id, const fms::v1::RobotStatus* before,
                                             const fms::v1::RobotStatus& after) {
             for (const auto& event : robot_status_events(before, after)) journal.add("ROBOT", event, robot_id);
             alarm_engine.on_robot(robot_id, &after);
-            runner.on_traffic_state(before, after);
-            if (assigner.waiting_for_arrival(robot_id) ||
-                (runner.waiting_for_point_departure() &&
-                 (!before || before->last_node_id() != after.last_node_id() || before->driving() != after.driving())))
-                assigner.wake();
         };
-        maps.on_change = [&] {
-            availability.recompute_all();
-            assigner.wake();
-        };
+        maps.on_change = [&] { availability.recompute_all(); };
 
         FleetSync fleet_sync{io_context, services, availability};
         ApiRouter router;
         HealthApi health_api{services, router};
-        RobotApi robot_api{services, fleet_sync, availability, maps, journal, router};
-        MapApi map_api{services, maps, journal, router, &runner};
+        RobotApi robot_api{services, fleet_sync, availability, maps, missions, journal, router};
+        MapApi map_api{services, maps, journal, router};
         AlarmApi alarm_api{alarm_engine, router};
         MissionApi mission_api{services, missions,
             [&maps](const auto& map, auto stops) { return maps.check_mission(map, stops); },
-            [&runner](const std::string& id) { return runner.cancel(id); }, router};
+            [&control](const std::string& id) { return control.cancel(id); }, router};
         RouteApi route_api{
-            [&runner](const auto& map) { return runner.routes(map); },
-            [&runner](const auto& mission, const auto& robot) {
-                const auto assessment = runner.assess_route(mission, robot);
-                return RouteApi::Assessment{assessment.route.granted, assessment.route.reason,
-                                            assessment.instance, assessment.revision};
-            }, router};
+            [&runtime](const auto& map) { return runtime.routes(map); },
+            [&control](const auto& mission, const auto& robot) { return control.assess(mission, robot); }, router};
         HttpServer http_server{{asio::ip::make_address(http.listen), http.client.port}, io_context, router};
 
         http_server.start();
@@ -166,8 +134,7 @@ int main(int argc, char** argv) {
         fleet_sync.start();
         maps.start();
         missions.start();
-        assigner.start();
-        runner.start();
+        control.start();
         journal.start();
         alarm_engine.start();
 
@@ -175,8 +142,7 @@ int main(int argc, char** argv) {
         signals.async_wait([&](const boost::system::error_code&, int signal) {
             spdlog::info("signal {} received, stopping", signal);
             http_server.stop();
-            assigner.stop();
-            runner.stop();
+            control.stop();
             fleet_sync.stop();
             fleet.open_stream({});
             maps.stop();

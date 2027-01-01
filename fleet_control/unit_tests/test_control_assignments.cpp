@@ -170,9 +170,11 @@ TEST_CASE("Group cost beats assigning the closest robot to the first queued job"
 }
 
 TEST_CASE("The closest robot remains available for a second addressed mission in the same group") {
+    // Слияние в X. Миссии завершаются за перекрёстком, где разрешена остановка.
     traffic::NetworkDefinition roads{
-        .nodes = {{"A", {0, 0}}, {"B", {4, 0}}, {"C", {8, 0}}, {"D", {4, -12}}},
-        .edges = {{"ab", "A", "B", {}, 1.}, {"bc", "B", "C", {}, 1.}, {"db", "D", "B", {}, 1.}}
+        .nodes = {{"A", {0, 0}}, {"X", {4, 0}}, {"B", {8, 0}}, {"C", {12, 0}}, {"D", {4, -12}}},
+        .edges = {{"ax", "A", "X", {}, 1.}, {"dx", "D", "X", {}, 1.},
+                  {"xb", "X", "B", {}, 1.}, {"bc", "B", "C", {}, 1.}}
     };
     PlanningRegistry registry;
     registry.add(prepare(original, roads)).value();

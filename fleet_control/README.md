@@ -12,12 +12,13 @@ Assigns missions to available robots and reserves the nodes and lanes they need.
 
 - Reuse the same client ID for a retry. Control compares the submitted fields before checking the current map and robot registry. An identical request returns the latest document with HTTP 200. Changed content returns 409. A new request returns 201 after storage confirms creation.
 - [Mission stops](maps/MissionStops.cpp) checks permitted destinations and directed connectivity through successive station approaches. A successful check grants no movement rights.
+- An operator must finish or cancel a Control assignment before deleting or repositioning the robot. A pending operator request blocks concurrent assignment to that robot.
 - A queued cancellation is final locally. After dispatch, Control keeps the binding and traffic protection while the cancellation is pending. The Dispatch checkpoint supplies the outcome. A step's optional `attempts` field counts executions of that step. The AddMission journal tracks its own command attempt separately.
 - A malformed active record prevents the mission store from becoming ready. Check the Control log and the database record together. Control retries the full load. An unconfirmed final remains visible to Control until storage confirms it. Direct database readers can still see the previous version during this interval.
 
 ## Planning boundary
 
-The [planning coordinator](planning/include/planning/PlanningCoordinator.hpp) links Control to the public APIs of both planning libraries. Its inputs are immutable snapshots. The running service still uses `MissionAssigner` and `MissionRunner` for live decisions. The coordinator has no connection to Dispatch.
+The [planning coordinator](planning/include/planning/PlanningCoordinator.hpp) links Control to the public APIs of both planning libraries. Its inputs are immutable snapshots. [PlanningControl](control/PlanningControl.cpp) subscribes to mission updates and connects the registry to [one owner per map](control/MapSession.cpp). The owner uses the mission planner for assignments and the traffic planner for routes and base decisions. Only the [command channel](fleet/CommandChannel.cpp) can hand motion and cancellation requests to Dispatch.
 
 - `prepare_candidates` checks that the mission and traffic snapshots share a map, map version and sequence. The result retains the traffic environment revision for later route estimates.
 - `assess_traffic` asks the traffic planner for a schedule without requesting permission to move. Existing reservations remain protected. The caller owns the planning state.
@@ -68,8 +69,7 @@ The [planning registry](planning/include/planning/MapPlanningContext.hpp) keeps 
 ### Assigning work on one map
 
 [PlanningAssignments](assignment/PlanningAssignments.cpp) projects ordinary queued work from the
-[mission catalog](missions/MissionCatalog.cpp) when the queue or prepared map changes. Control keeps
-the live sender unchanged until cutover. The isolated scenarios use the new assignment callbacks.
+[mission catalog](missions/MissionCatalog.cpp) when the queue or prepared map changes. The service and isolated scenarios use the same assignment callbacks.
 Use `assignment::selection` with the validated mission settings, approach window and completion callback.
 The owner accepts the core's proposed group without sorting it again.
 
@@ -80,8 +80,7 @@ The owner accepts the core's proposed group without sorting it again.
   revision, mission identities, requested robots and current bindings before committing the group.
   A stale group changes no binding or skip counter. Successful updates enter the existing write queue.
   Database writes are asynchronous and individual. They do not form a transaction across missions.
-- The active API rejects new equipment and load constraints while the legacy sender is in use.
-  Keep the UI capability disabled until the complete request and execution path enforces these constraints.
+- The API checks equipment and load requirements before saving the mission. Assignment uses the same parser for actions and the robot passport for capabilities.
 
 1. The owner checks `needs_assignment()` after queue or readiness changes. Call `begin_assignment` with the snapshot settings and an [assignment policy](planning/include/planning/assignment/Assignment.hpp). Supply a positive approach window. This window limits predicted travel and waiting. The separate 50 ms default limits computation across both planners.
 2. On the worker, call [PlanningCoordinator::assign](planning/assignment/Selection.cpp) with the returned task. The mission planner filters candidates and chooses pairs. The [route evaluator](../traffic_planning_core/include/traffic_planning_core/RouteEvaluation.hpp) shares reservations and reverse distances within this calculation. SIPP checks selected approaches against current traffic. Each check preserves the target station and its permitted entrance. A route estimate cannot grant a base.
@@ -102,7 +101,7 @@ The owner accepts the core's proposed group without sorting it again.
 - After acceptance, keep the same Dispatch ticket for progress within that order revision. The [owner](planning/maps/CommandFeedback.cpp) checks the visit and the current State in either arrival order. A newer State can update occupancy within the accepted base. A disagreement prevents extension. A repeated report never installs the route again.
 - Read [movement_status](planning/movement/Status.cpp) on the owner or call `PlanningRuntime::routes` with an optional map ID. A proposed start has an origin and a planned route. A pending extension or detour leaves the previously accepted boundary and tail visible. Reading this view does not trigger a search.
 - The optional `published` callback receives a current review before command selection. [MovementWarnings](alarms/MovementWarnings.cpp) combines waits across maps. A cyclic wait or a confirmed idle blocker can raise an alarm after ten seconds at the same node. Remove a map explicitly when retiring it.
-- The service still connects the route and recovery endpoints to the existing runner. The [isolated scenarios](scenarios/test_mission_cycle.cpp) exercise the new movement cycle with simulated Dispatch.
+- The route and recovery endpoints read the published map status. They neither start a search nor authorize an order. Recovery assessment requires a current, released route for the assigned robot.
 
 ### Reviewing base extensions
 
@@ -125,7 +124,7 @@ The owner accepts the core's proposed group without sorting it again.
 2. Run [prepare_start](fleet/DispatchMission.cpp) on a worker with the assigned mission, passport and load observation from the same snapshot. The [itinerary](planning/assignment/Itinerary.cpp) checks future approaches and load changes. Only the first route uses a live grant. Each later route releases its origin only. The owner checks the prepared offer again before installation.
 3. For an update, supply a verified `GetMissionResponse` and the expected AddMission attempt. Check the Dispatch instance, step attempt, confirmed revision, observation, route and released count. An extension increases the absolute count including the origin. If a new edge limit differs from the transmitted horizon, defer the extension. A reroute requires a confirmed stop at the released boundary. [Tail validation](../proto/move_tail.cpp) preserves the stitch node, destination and eligible load actions.
 4. Return only prepared robot and command IDs from the selector. The owner calls `install_commands` once for the selection. The core applies all selected reservations together as `Installed`. Other proposals remain `NotIssued`. The next review retains the pending path without assuming progress. An invalid selection leaves the prior state unchanged.
-5. Build the [journal record](fleet/CommandJournal.cpp) with `PreparedRequest::journal(ticket)`. Submit the record to `ControlCommandJournal::stage` and await `persist` outside the map owner. Keep the ticket, exact request and acknowledgement. Before transport, call `PreparedRequest::take` on the owner with the stored record. An absent, changed or resolved record cannot authorize handoff. The owner checks identity, freshness, protection and the Add attempt again. Each ticket permits one handoff.
+5. Build the [journal record](fleet/CommandJournal.cpp) with `PreparedRequest::journal(ticket)`. The [transport adapter](services/PlanningRpc.cpp) persists the record in Database before sending the request. Keep the ticket, exact request and acknowledgement. Before transport, call `PreparedRequest::take` on the owner with the stored record. An absent, changed or resolved record cannot authorize handoff. The owner checks identity, freshness, protection and the Add attempt again. Each ticket permits one handoff.
 6. Rebuild Control and Dispatch together with [the shared schema](../proto/fms_types.proto). The route carries speed limits, intermediate polyline points, corridor dimensions, orientation, equipment constraints and position tolerances. An older Dispatch can ignore these additional fields.
 
 ### Changing the active step
@@ -155,7 +154,7 @@ Keep the prepared request and its exact ticket on the map owner. Deliver transpo
 6. Call `stage_recovery` on the owner with the original ticket. The next review checks the candidate on a private copy without issuing commands. The owner accepts the result only while it is current. The automatic schedule immediately requests a normal review. Manual callers must perform this review when `needs_review()` is true.
 7. For confirmed completion or cancellation, verify the stopped State and the stationary footprint before closing the route. Persist the final mission first. Then use `closure_request` with the verified checkpoint version and command IDs. Release the binding after storage confirms closure. A failure or an uncertain checkpoint requires further reconciliation.
 
-These adapters prepare requests and apply verified responses. The service switch and network calls remain separate integration work.
+[RecoveryCycle](fleet/RecoveryCycle.cpp) verifies the command journal, the Dispatch inventory, the checkpoint and a live State. Rebuild Dispatch and Control with the same protobuf definitions. Apply Database migration 015 before using the service. Missing evidence keeps the affected rights protected.
 
 ### Running independent maps
 
@@ -175,7 +174,7 @@ Supply `AutomaticPlanning` to `add` for an event-driven map. Use the same snapsh
 3. Review traffic or a staged replacement before selecting missions. Enable selection by supplying a mission policy, a selector and a completion handler. A successful binding requests another traffic review. An unfinished selection with a saved checkpoint can resume at a control check.
 4. The per-map timer uses the earliest future robot deadline, observation expiry or periodic check. The YAML setting `planning_review_interval_ms` defaults to 200 ms. The aggregate core deadline also includes a heartbeat. Use individual motion and plan deadlines to distinguish these causes. A check alone neither starts a full search nor cancels work. Deadlines at the snapshot time have already been considered. Expiry preserves existing rights until the owner can reconcile them.
 
-The running service still uses its existing dispatch path. RPC delivery, per-robot outcome handling and durable recovery remain separate integration steps.
+[Automation](control/Automation.cpp) submits parking, charging and clearance jobs through the same catalog. Enable them individually in the site configuration. The charging stop RPC verifies the robot, session, location and State header again in Dispatch. Only a later State confirms the charging outcome. The station remains occupied until the robot clears it.
 
 ### Measuring the planning cycle
 
@@ -184,7 +183,7 @@ Call [PlanningRuntime::measurements](planning/include/planning/runtime/PlanningR
 - `observations.states` classifies messages delivered to the map. For each changed State, `state_to_decision` runs from arrival in Control to acceptance of the next current traffic result. A batch contributes one sample per change, including the time spent waiting for older work. Refreshes, duplicates, rejected messages and out-of-order messages have separate counters. An obsolete result leaves changes pending. Map replacement moves pending changes to `superseded`.
 - `workload` separates traffic, decision validation, map replacement and assignment. `pool_wait` runs from submission to worker start. `worker_time` covers the entire job on the worker. For traffic, `core_time` covers the decision or validation call inside that job. Assignment uses the existing selection time including route estimates. These intervals overlap. Use `std::chrono::duration_cast` to display steady-clock durations. A custom `worker_clock` must support concurrent calls. A clock failure skips the affected measurement.
 - `search` includes the work of obsolete traffic reviews. `extension_checks` counts robots with a confirmed execution whose boundary was reconsidered. A group reports `branch_limit_reached` when PBS runs out of branches with work left. A limit in the individual route search has a separate meaning.
-- `proposals` counts new rights proposed by current reviews. `remaining_m` records the distance left on the previous base at each proposed extension, including a changed continuation. `outdated_proposals`, `revalidated` and `deferred` are separate. Dispatch has yet to confirm any command from this path.
+- `proposals` counts new rights proposed by current reviews. `remaining_m` records the distance left on the previous base at each proposed extension, including a changed continuation. `outdated_proposals`, `revalidated` and `deferred` are separate. Count confirmed movement separately from proposals.
 - `observations.waits` starts a stop when a fresh State and confirmed progress agree on a robot waiting at its base boundary. A later observation with a confirmed longer base ends the interval. Expiry, loss of verification, an operation, charging or an interruption breaks the interval. Only completed intervals contribute to `until_extension`. Wait and State latencies use milliseconds.
 
 The [load scenarios](planning/tests/test_planning_load.cpp) use independent routes for 10, 20, 50 and 100 robots. The [timing scenarios](planning/tests/test_planning_metrics.cpp) use controlled clocks. They check accounting and event order. Measure throughput and response times separately with FMS and robot simulators.
@@ -222,7 +221,7 @@ Start [fleet_database](../fleet_database/README.md) and [fleet_dispatch](../flee
 ./cmake-build-debug/fleet_control/fleet_control --config deploy/fms_config.yaml
 ```
 
-Prepare the [site settings](../deploy/README.md) first. Add `--check-config` to validate them offline. The optional `fleet_control.legacy` section holds the old controller's battery threshold, margin and speed. Use `--trace-missions ID1,ID2` for a test replay.
+Prepare the [site settings](../deploy/README.md) first. Add `--check-config` to validate them offline. Control reads battery limits from the robot passport and the minimum gap from the traffic settings. Use `--trace-missions ID1,ID2` for a test replay.
 
 Check the connections from another terminal with the configured HTTP port.
 

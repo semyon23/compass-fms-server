@@ -54,8 +54,7 @@ std::expected<Change, Problem> ObservationHistory::accept(LiveState state, Clock
     if (latest_) {
         const auto& previous = latest_->state.stamp;
         if (stamp.header_id == previous.header_id) return Change::Duplicate;
-        if (stamp.header_id < previous.header_id || stamp.received_at < previous.received_at)
-            return Change::OutOfOrder;
+        if (stamp.header_id < previous.header_id) return Change::OutOfOrder;
     }
     if (!state.valid_reading()) return std::unexpected(Problem{Issue::InvalidState, robot_id_});
     if (max_age <= Milliseconds::zero() || stamp.received_at < WallTime{} || arrival.wall < stamp.received_at ||
@@ -64,7 +63,8 @@ std::expected<Change, Problem> ObservationHistory::accept(LiveState state, Clock
 
     // Вычитаем задержку доставки один раз. При повторном расчёте исходное время неизменно.
     const auto observed_at = arrival.elapsed - (arrival.wall - stamp.received_at);
-    if (latest_ && observed_at < latest_->observed_at) return Change::OutOfOrder;
+    if (latest_ && (stamp.received_at < latest_->state.stamp.received_at || observed_at < latest_->observed_at))
+        return Change::OutOfOrder;
     const bool refresh = latest_ && arrival.elapsed - latest_->observed_at <= max_age &&
                          !state.facts.extension_requested && same_facts(latest_->state, state);
     latest_ = Observation{std::move(state), ++sequence_, observed_at};

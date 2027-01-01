@@ -28,6 +28,7 @@ private:
     asio::awaitable<grpc::Status> get_mission(const dv1::GetMissionRequest& request, dv1::GetMissionResponse& response);
     asio::awaitable<grpc::Status> pause_robot(const dv1::PauseRobotRequest& request, dv1::PauseRobotResponse& response);
     asio::awaitable<grpc::Status> resume_robot(const dv1::ResumeRobotRequest& request, dv1::ResumeRobotResponse& response);
+    asio::awaitable<grpc::Status> stop_charging(const dv1::StopChargingRequest& request, dv1::StopChargingResponse& response);
     asio::awaitable<grpc::Status> initialize_position(const dv1::InitializePositionRequest& request, dv1::InitializePositionResponse& response);
 
     RobotSession* find_online_robot(const std::string& robot_id, grpc::Status& status);

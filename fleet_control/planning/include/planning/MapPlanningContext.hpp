@@ -122,6 +122,11 @@ public:
     void set_inputs_available(bool available);
     // До получения полного списка обязательств могут быть неизвестны даже номера роботов.
     void require_inventory(bool required);
+    [[nodiscard]] bool inventory_ready() const { return !inventory_missing_; }
+    [[nodiscard]] std::uint32_t add_attempt(const std::string& id) const {
+        const auto it = robots_.find(id);
+        return it == robots_.end() ? 0 : it->second.add_attempt.value_or(0);
+    }
     [[nodiscard]] MapResult<> publish_environment(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] bool needs_review() const { return dirty_ || traffic_pending_; }
     [[nodiscard]] bool needs_assignment() const {

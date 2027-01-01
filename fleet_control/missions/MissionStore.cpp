@@ -87,7 +87,6 @@ asio::awaitable<grpc::Status> MissionStore::create(Mission mission, MissingAfter
     }
     creations_.finish(id);
     if (status.ok() && on_assignment_change) on_assignment_change(map);
-    if (status.ok() && on_queue_change) on_queue_change();
     co_return status;
 }
 
@@ -110,7 +109,6 @@ asio::awaitable<void> MissionStore::reconcile_creation(Mission mission, MissingA
                 if (!stopped_ && mission_json(document) == mission_json(mission)) {
                     const bool accepted = catalog_.accept(std::move(document));
                     if (accepted && on_assignment_change) on_assignment_change(mission.map_id);
-                    if (accepted && on_queue_change) on_queue_change();
                 }
             } catch (const std::exception& e) {
                 spdlog::error("[mission_store] cannot reconcile {}: {}", mission.id, e.what());
@@ -154,8 +152,16 @@ asio::awaitable<std::pair<grpc::Status, std::optional<Mission>>> MissionStore::g
     }
 }
 
+std::optional<MapAccess::Lease> MissionStore::operator_access(const std::string& robot) {
+    if (!loaded_ || stopped_ || catalog_.busy_robots().contains(robot)) return {};
+    return robot_access_.edit(robot);
+}
+
 bool MissionStore::bind(const MissionCatalog::Decisions& decisions) {
-    if (!loaded_ || stopped_ || !catalog_.bind(decisions)) return false;
+    if (!loaded_ || stopped_ || (map_writable && !map_writable(decisions.map))) return false;
+    for (const auto& pair : decisions.assignments)
+        if (robot_access_.editing(pair.robot)) return false;
+    if (!catalog_.bind(decisions)) return false;
     wakeup_.try_send(boost::system::error_code{});
     // Назначенный доставщик мог разблокировать Pick. Дождаться установки всех привязок карты.
     if (on_assignment_change) {
@@ -177,7 +183,6 @@ nlohmann::json MissionStore::changed(Mission& mission, const std::string& why,
     const auto document = mission_json(*catalog_.latest(id));
     wakeup_.try_send(boost::system::error_code{});
     if (revision != catalog_.revision(map) && on_assignment_change) on_assignment_change(map);
-    if (finished && on_queue_change) on_queue_change();
     return document;
 }
 
@@ -205,7 +210,6 @@ asio::awaitable<void> MissionStore::load() {
                 for (const auto* job : catalog_.active()) maps.insert(job->map_id);
                 for (const auto& map : maps) on_assignment_change(map);
             }
-            if (on_queue_change) on_queue_change();
             co_return;
         }
         if (last_error != error) {

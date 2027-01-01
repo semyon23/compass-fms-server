@@ -339,6 +339,15 @@ TEST_CASE("A restored service document blocks automatic replacement until recove
     service::ServiceSchedule restarted;
     restarted.configure(s.settings, 1);
     fails_with(restarted.prepare(s.map(), s.context, {}, s.catalog), MapFailure::RecoveryRequired);
+    s.map().require_inventory(true);
+    REQUIRE_FALSE(restarted.restore(s.map(), s.context, s.catalog));
+    s.map().require_inventory(false);
+    s.assess();
+    REQUIRE(restarted.restore(s.map(), s.context, s.catalog).value());
+    CHECK_FALSE(restarted.restore(s.map(), s.context, s.catalog).value());
+    auto restored = restarted.prepare(s.map(), s.context, {}, s.catalog).value();
+    CHECK(restored.input().claims.contains("R6"));
+    CHECK(restored.run(policy, frozen).value().proposals.empty());
 }
 
 TEST_CASE("Work can displace an unissued parking trip without changing a handed-off command") {

@@ -24,7 +24,7 @@ snapshots::AssignmentAccess access_for(const db::RobotAvailability& value) {
         return {Ready, {}, {mission::MissionType::Work, mission::MissionType::ClearPath,
                             mission::MissionType::Parking, mission::MissionType::Charging}};
     case db::AVAILABILITY_STATE_NOT_READY:
-        // Этот единственный отказ старого трекера не запрещает поездку к зарядной станции.
+        // Этот единственный отказ не запрещает поездку к зарядной станции.
         if (value.reasons_size() == 1 && value.reasons(0).code() == "LOW_BATTERY")
             return {Ready, "LOW_BATTERY", {mission::MissionType::Charging}};
         return {Unavailable, value.reasons_size() ? value.reasons(0).code() : "NOT_READY", {}};
@@ -70,6 +70,7 @@ void PlanningFleet::refresh_registry() {
 }
 
 void PlanningFleet::wait(const std::string& id, Member& member) {
+    member.submitted = 0;
     if (!member.map_id.empty()) maps_.wait_for(member.map_id, id);
     else if (unlocated_.insert(id).second) refresh_registry();
 }
@@ -136,7 +137,7 @@ void PlanningFleet::availability(const std::string& id, const db::RobotAvailabil
     member.access = access_for(value);
     if (!member.live || !member.profile || member.map_id.empty()) return;
     if (auto* context = maps_.context(member.map_id)) {
-        if (context->observation(id) && !context->set_access(id, member.access)) wait(id, member);
+        if (!context->recovering(id) && context->observation(id) && !context->set_access(id, member.access)) wait(id, member);
     }
 }
 
@@ -195,7 +196,32 @@ void PlanningFleet::profile_received(const ProfileRequest& request, ProfileResul
         return;
     }
     member.profile = std::move(*result);
+    if (on_profile) on_profile(id);
     update(id, member);
+}
+
+const robot::RobotProfile* PlanningFleet::profile(const std::string& id) const {
+    const auto it = members_.find(id);
+    if (it == members_.end() || it->second.excluded || !it->second.profile) return nullptr;
+    return &*it->second.profile;
+}
+
+double PlanningFleet::critical_level(const std::string& id) const {
+    const auto* data = profile(id);
+    return data ? data->charging.critical_percent.value_or(0.) : 0.;
+}
+
+std::vector<std::string> PlanningFleet::roster(const std::string& map) const {
+    std::vector<std::string> robots;
+    for (const auto& [id, member] : members_)
+        if (member.map_id == map && !member.excluded) robots.push_back(id);
+    return robots;
+}
+
+void PlanningFleet::restore_access(MapPlanningContext& map, const std::string& id) {
+    auto it = members_.find(id);
+    if (it != members_.end() && !map.recovering(id) && map.observation(id) &&
+        !map.set_access(id, it->second.access)) wait(id, it->second);
 }
 
 void PlanningFleet::map_loaded(const std::string& id) {
@@ -230,13 +256,48 @@ void PlanningFleet::update(const std::string& id, Member& member) {
     }
     auto* context = maps_.with_profile(member.map_id, id, member.profile->geometry);
     if (!context) return wait(id, member);
-    const auto accepted = context->observe(std::move(*state), now_(), timeout_);
-    if (!accepted || *accepted == snapshots::Change::OutOfOrder ||
-        (member.awaiting_fresh && *accepted == snapshots::Change::Duplicate)) return wait(id, member);
-    if (!context->set_access(id, member.access)) return wait(id, member);
+    // Сначала соберём паспорта и полный список. До restart у карты нет сессии Dispatch.
+    // Первый State пройдёт через канал после установки защиты, с исходной отметкой времени.
+    if (submit && context->dispatch_instance().empty() && !context->inventory_ready()) {
+        maps_.received(member.map_id, id);
+        return;
+    }
+    const auto token = member.submitted = ++request_sequence_;
+    if (!submit) {
+        const auto result = context->observe(*state, now_(), timeout_);
+        return accepted(*context, *state, result, token);
+    }
+    auto finish = [this, sample = *state, token](MapPlanningContext& map, const std::string&,
+                                                 const MapResult<snapshots::Change>& result) {
+        accepted(map, sample, result, token);
+    };
+    if (!submit(std::move(*state), std::move(finish))) wait(id, member);
+}
+
+void PlanningFleet::accepted(MapPlanningContext& map, const snapshots::LiveState& state,
+                             const MapResult<snapshots::Change>& result, std::uint64_t token) {
+    const auto& id = state.robot.motion.robot_id;
+    const auto it = members_.find(id);
+    if (it == members_.end() || state.stamp.session.dispatch_instance != instance_) return;
+    auto& member = it->second;
+    if (member.excluded || member.needs_reconciliation || member.map_id != state.facts.map_id ||
+        member.submitted == 0) return;
+    // Промежуточный State участвует в сверке, но не открывает карту за более поздний ввод.
+    if (member.submitted != token) {
+        if (on_sample && (map.recovering(id) || result)) on_sample(map, state);
+        return;
+    }
+    if (!map.recovering(id)) {
+        if (!result || *result == snapshots::Change::OutOfOrder ||
+            (member.awaiting_fresh && *result == snapshots::Change::Duplicate)) return wait(id, member);
+        if (!map.set_access(id, member.access)) return wait(id, member);
+    } else if (!on_sample) {
+        return wait(id, member);
+    }
     member.invalid_field.clear();
     member.awaiting_fresh = false;
     maps_.received(member.map_id, id);
+    if (on_sample) on_sample(map, state);
 }
 
 } // namespace fleet_control::planning

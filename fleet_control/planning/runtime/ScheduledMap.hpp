@@ -24,6 +24,7 @@ public:
                                      StateReceived received) const;
     void update(MapPlanningContext& map, Update apply);
     void check(MapPlanningContext& map, Time now);
+    void request() { schedule_.request(); }
     void wake();
     void enqueue(MapPlanningContext& map);
     [[nodiscard]] std::optional<Request> next(MapPlanningContext& map);

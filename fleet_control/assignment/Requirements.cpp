@@ -151,6 +151,18 @@ void append_action(core::MissionStep& step, const json& action) {
 
 } // namespace
 
+bool valid_requirements(const nlohmann::json& action) {
+    try {
+        core::MissionStep step;
+        append_action(step, action);
+        return true;
+    } catch (const std::invalid_argument&) {
+        return false;
+    } catch (const json::exception&) {
+        return false;
+    }
+}
+
 Stations read_stations(const json& document) {
     Stations result;
     if (!document.contains("stations")) return result;

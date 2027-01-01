@@ -50,7 +50,7 @@ const RobotReply accepted{RobotReply::Result::Accepted, 0, "A"};
 const RobotReply rejected{RobotReply::Result::Rejected, 0, "A"};
 
 TEST_CASE("Progress on an accepted order needs matching State and Dispatch before extending at B") {
-    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    PlanningRegistry registry{release_to_b};
     auto& map = add(registry);
     park(map);
     map.set_queue({{request("M", "C")}, {}});

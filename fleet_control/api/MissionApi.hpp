@@ -8,6 +8,7 @@
 #include "maps/MissionStops.hpp"
 #include "services/Services.hpp"
 
+struct Mission;
 class MissionStore;
 
 class MissionApi {

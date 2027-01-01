@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "missions/MissionCatalog.hpp"
+#include "maps/MapAccess.hpp"
 #include "missions/MissionCreations.hpp"
 #include "services/Services.hpp"
 
@@ -32,6 +33,9 @@ public:
     void stop();
     [[nodiscard]] const MissionCatalog& catalog() const { return catalog_; }
     [[nodiscard]] bool bind(const MissionCatalog::Decisions& decisions);
+    // Блокировка сохраняется на время RPC удаления или изменения позиции робота.
+    [[nodiscard]] std::optional<MapAccess::Lease> operator_access(const std::string& robot);
+    std::function<bool(const std::string&)> map_writable;
     bool loaded() const { return loaded_; }
     bool creating(const std::string& id) const { return creations_.pending(id) || reconciling_.contains(id); }
     bool known(const std::string& id) const { return creating(id) || catalog_.latest(id); }
@@ -45,7 +49,6 @@ public:
     asio::awaitable<std::pair<grpc::Status, std::optional<Mission>>> get(std::string id);
 
     Mission* find(const std::string& id) { return catalog_.find(id); }   // только активные; nullptr — нет или уже завершена
-    std::vector<Mission*> queue() { return catalog_.queue(); }          // QUEUED по порядку: приоритет ↓, createdAt ↑, id ↑
 
     // Миссию поменяли (состояние, робот, шаги): updatedAt, события истории (c3), запись в базу через очередь.
     // После завершения ссылка mission недействительна. Итог доступен через get до подтверждения записи.
@@ -53,13 +56,11 @@ public:
                            std::uint64_t dispatch_final_version = 0);
 
     std::vector<Mission*> active() { return catalog_.active(); }   // все незавершённые: для сверки с dispatch
-    std::set<std::string> busy_robots() const { return catalog_.busy_robots(); }   // роботы активных миссий: им новую не давать
-    const MissionVisit* last_visit(const std::string& robot) const { return catalog_.last_visit(robot); }
-    // Очередь могла измениться: новая миссия, миссия закончилась. M-3c: будит распределение
-    std::function<void()> on_queue_change;
+    // Изменился каталог конкретной карты.
     std::function<void(const std::string&)> on_assignment_change;
 
 private:
+    MapAccess robot_access_;
     asio::awaitable<void> load();
     asio::awaitable<void> write_loop();
     asio::awaitable<grpc::Status> save_new(const Mission& mission);

@@ -11,6 +11,9 @@ namespace fleet_control::planning::robot {
 profile_from_record(const fms::database::v1::RobotSpec& robot,
                     const fms::database::v1::GetFactsheetResponse& record);
 
+[[nodiscard]] std::expected<RobotObservation, RobotIssue>
+observation_from_status(const fms::v1::RobotStatus& status);
+
 [[nodiscard]] std::expected<RobotInputs, RobotIssue>
 inputs_from_status(const RobotProfile& profile, const fms::v1::RobotStatus& status);
 

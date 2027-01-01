@@ -430,6 +430,15 @@ bool RobotSession::pause() {
     return !send_instant_action(vda5050::action_type::kStartPause, {}).empty();
 }
 
+bool RobotSession::stop_charging(const std::string& mission_id) {
+    if (mission_id.empty() || stopped_ || !status_.power().charging() || status_.driving() ||
+        std::chrono::steady_clock::now() - last_state_time_ >= timing_.state_timeout) return false;
+    if (last_charging_stop_ == mission_id) return true;
+    if (send_instant_action("stopCharging").empty()) return false;
+    last_charging_stop_ = mission_id;
+    return true;
+}
+
 bool RobotSession::resume() {
     return !send_instant_action(vda5050::action_type::kStopPause, {}).empty();
 }

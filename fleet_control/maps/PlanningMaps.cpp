@@ -65,6 +65,7 @@ void PlanningMaps::remove(const std::string& id) {
     suspend(id);
     auto& floor = floors_.at(id);
     if (floor.waiting.empty() && registry_.remove_empty(id)) {
+        if (on_removed) on_removed(id);
         floors_.erase(id);
         return;
     }

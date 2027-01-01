@@ -11,10 +11,12 @@
 #include "journal/Journal.hpp"
 
 class MapStore;
+class MissionStore;
 
 class RobotApi {
 public:
-    RobotApi(Services& services, FleetSync& sync, AvailabilityTracker& availability, MapStore& maps, Journal& journal, ApiRouter& router);
+    RobotApi(Services& services, FleetSync& sync, AvailabilityTracker& availability, MapStore& maps,
+             MissionStore& missions, Journal& journal, ApiRouter& router);
 
 private:
     asio::awaitable<HttpResponse> create_robot(const HttpRequest& req);
@@ -28,6 +30,7 @@ private:
     FleetSync& sync_;
     AvailabilityTracker& availability_;
     MapStore& maps_;
+    MissionStore& missions_;
     Journal& journal_;
 };
 

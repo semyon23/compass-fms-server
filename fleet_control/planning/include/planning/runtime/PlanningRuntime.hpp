@@ -4,6 +4,7 @@
 #include "planning/MapPlanningContext.hpp"
 #include "planning/metrics/PlanningMetrics.hpp"
 
+#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/io_context.hpp>
 
 #include <cstddef>
@@ -105,6 +106,13 @@ public:
 
     [[nodiscard]] MapResult<> add(traffic_planning_core::PlanningEnvironment environment,
                                   std::optional<AutomaticPlanning> automatic = {});
+    // Адаптеры входных данных работают на том же io_context, что и владелец карты.
+    [[nodiscard]] PlanningRegistry& registry();
+    [[nodiscard]] boost::asio::any_io_executor executor();
+    [[nodiscard]] MapResult<> attach(const std::string& id, std::optional<AutomaticPlanning> automatic);
+    void detach(const std::string& id);
+    void notify(const std::string& id);
+
     // На автоматической карте запросы расчёта формирует только владелец.
     [[nodiscard]] bool post_state(snapshots::LiveState state, StateReceived received);
     [[nodiscard]] bool post(std::string_view map_id, Request request);

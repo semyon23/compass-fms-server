@@ -1,5 +1,6 @@
 #include "fleet/RecoveryCycle.hpp"
 
+#include <chrono>
 #include <utility>
 
 namespace fleet_control::planning::dispatch {
@@ -27,6 +28,8 @@ struct RecoveryCycle::State : std::enable_shared_from_this<State> {
     RecoveryTransport transport;
     CommandChannel commands;
     std::map<std::string, Pending> slots;
+    std::shared_ptr<const Inventory> latest;
+    snapshots::Milliseconds read_started{};
     bool discover{};
     std::uint64_t sequence{};
     bool reading{};
@@ -35,6 +38,7 @@ struct RecoveryCycle::State : std::enable_shared_from_this<State> {
         : owner(std::move(hooks)), transport(std::move(rpc)), commands(std::move(channel)) {}
 
     void invalidate() {
+        latest.reset();
         ++sequence;
         reading = false;
     }
@@ -80,6 +84,20 @@ MapResult<> RecoveryCycle::interrupt(MapPlanningContext& map, const std::string&
     return {};
 }
 
+void RecoveryCycle::disconnect(MapPlanningContext& map) {
+    state_->invalidate();
+    state_->slots.clear();
+    map.require_inventory(true);
+}
+
+const Inventory* RecoveryCycle::inventory() const {
+    // Срок снимка совпадает с RecoveryInventory в Dispatch и начинается до отправки запроса.
+    if (!state_->latest) return nullptr;
+    const auto age = state_->owner.clock().elapsed - state_->read_started;
+    if (age < snapshots::Milliseconds::zero() || age >= std::chrono::seconds(3)) return nullptr;
+    return state_->latest.get();
+}
+
 void RecoveryCycle::refresh(MapPlanningContext& map) {
     if (state_->reading) return;
     std::vector<std::string> held;
@@ -102,6 +120,8 @@ void RecoveryCycle::refresh(MapPlanningContext& map) {
     reviewed(map);
     if (query.robots.empty() && !query.discover) return;
 
+    state_->latest.reset();
+    state_->read_started = state_->owner.clock().elapsed;
     state_->reading = true;
     const auto serial = ++state_->sequence;
     state_->transport.read(std::move(query), [weak = state_->weak_from_this(), serial](SnapshotResult result) {
@@ -144,6 +164,7 @@ void RecoveryCycle::State::receive(MapPlanningContext& map, SnapshotResult snaps
         map.require_inventory(false);
     }
     auto inventory = std::make_shared<const Inventory>(std::move(snapshot->inventory));
+    latest = inventory;
     for (auto& [id, read] : snapshot->robots) {
         const auto found = slots.find(id);
         if (found == slots.end() || !commands.journal_ready(id) || !map.recovering(id)) continue;

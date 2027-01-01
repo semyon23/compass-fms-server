@@ -31,7 +31,7 @@ AutomaticPlanning with_missions(Replies& replies, Assignment& assigned) {
     return options;
 }
 
-void advance(Control& control, snapshots::Milliseconds elapsed) {
+void advance_clock(Control& control, snapshots::Milliseconds elapsed) {
     control.time.elapsed += elapsed;
     control.time.wall += elapsed;
 }
@@ -130,7 +130,7 @@ TEST_CASE("A burst of assigned robots needs only one new base check on an indepe
         CHECK(initial.workload.traffic.succeeded == 2);
         CHECK(initial.workload.proposals.starts == count);
 
-        advance(control, 10ms);
+        advance_clock(control, 10ms);
         for (int i = 0; i < count; ++i) confirm_path(runtime, i);
         REQUIRE(control.until([&] { return replies.size() >= 3; }, 60s));
         REQUIRE(replies.back().has_value());
@@ -138,7 +138,7 @@ TEST_CASE("A burst of assigned robots needs only one new base check on an indepe
         CHECK(before.workload.search.extension_checks == count);
         CHECK(before.workload.proposals.extensions == 0);
 
-        advance(control, 5ms);
+        advance_clock(control, 5ms);
         confirm_path(runtime, 0, Progress::Requested);
         REQUIRE(control.until([&] { return replies.size() >= 4; }, 60s));
         REQUIRE(replies.back().has_value());
@@ -174,7 +174,7 @@ TEST_CASE("The last State before the boundary prompts an extension while the rob
     REQUIRE(replies.back().has_value());
     CHECK(runtime.measurements("floor")->workload.proposals.extensions == 0);
 
-    advance(control, 3s);
+    advance_clock(control, 3s);
     confirm_path(runtime, 0, Progress::AtB);
     REQUIRE(control.until([&] { return replies.size() >= 4; }));
     REQUIRE(replies.back().has_value());
@@ -216,14 +216,14 @@ TEST_CASE("A busy map keeps every arrival until a current decision while a secon
     control.io.poll();
     REQUIRE(gate.started());
 
-    advance(control, 15ms);
+    advance_clock(control, 15ms);
     auto state = fixture::reading();
     state.robot.motion.robot_id = "R2";
     state.robot.assignment->robot_id = "R2";
     state.facts.node_id = "B";
     state.facts.position.x = 4.;
     REQUIRE(runtime.post_state(state, accept));
-    advance(control, 10ms);
+    advance_clock(control, 10ms);
     ++state.stamp.header_id;
     state.facts.node_id = "C";
     state.facts.position.x = 8.;
@@ -241,7 +241,7 @@ TEST_CASE("A busy map keeps every arrival until a current decision while a secon
     CHECK(runtime.measurements("annex")->observations.states.received == 1);
     CHECK(runtime.measurements("annex")->workload.traffic.succeeded == 1);
 
-    advance(control, 35ms);
+    advance_clock(control, 35ms);
     gate.release();
     REQUIRE(control.until([&] { return floor.size() >= 2; }));
     fails_with(floor.front(), MapFailure::OutdatedResult);
@@ -285,10 +285,10 @@ TEST_CASE("A wait beginning and ending between two snapshots is measured exactly
             map.record_move(move).value();
         }));
     };
-    advance(control, 15ms);
+    advance_clock(control, 15ms);
     sample.state.stamp.received_at += 15ms;
     confirm();
-    advance(control, 120ms);
+    advance_clock(control, 120ms);
     ++sample.state.stamp.header_id;
     sample.state.stamp.received_at += 120ms;
     move.issued.base_end = 1;

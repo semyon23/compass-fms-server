@@ -19,6 +19,9 @@ using Stations = std::map<std::string, StationRules>;
 
 [[nodiscard]] Stations read_stations(const nlohmann::json& document);
 
+// Проверка ограничений действия до записи новой миссии в каталог.
+[[nodiscard]] bool valid_requirements(const nlohmann::json& action);
+
 // Вызывается для проверенной последовательности остановок. Ошибку получает конкретная миссия.
 [[nodiscard]] mission_planning_core::MissionRequirements
 read_steps(const Mission& job, std::span<const std::vector<std::string>> arrivals, const Stations& stations);

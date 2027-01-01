@@ -51,6 +51,11 @@ public:
         return Lease{entries_, it};
     }
 
+    [[nodiscard]] bool editing(const std::string& id) const {
+        const auto it = entries_->find(id);
+        return it != entries_->end() && it->second.writing;
+    }
+
     [[nodiscard]] bool uncertain(const std::string& id) const {
         const auto it = entries_->find(id);
         return it != entries_->end() && it->second.uncertain;

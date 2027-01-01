@@ -49,7 +49,7 @@ normalizes those keys in memory. An explicit save writes schema 2 with lowercase
 keys and increments the revision. The writer emits a new document and discards
 comments and custom formatting. It rejects mixed spellings and unknown keys.
 Omitting clear_path, auto_parking or auto_charging disables the corresponding
-action. The optional `fleet_control.legacy` block preserves the three settings of the current controller until the planner cutover. The server and simulator have different
+action. The loader still accepts `fleet_control.legacy` in older files. Control ignores its speed, margin and battery settings. The server and simulator have different
 schemas.
 
 On Linux the writer locks the parent directory across the revision check and

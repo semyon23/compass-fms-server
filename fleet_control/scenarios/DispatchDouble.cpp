@@ -24,10 +24,11 @@ wire::AddMissionResponse DispatchDouble::accept(const wire::AddMissionRequest& r
         throw std::logic_error("Unexpected or duplicate AddMission");
 
     const auto& route = job.nodes(0).move();
-    if (route.nodes_size() != 3 || route.edges_size() != 2 || route.released_nodes() != 2 ||
-        route.nodes(0).node_id() != "A" || route.nodes(1).node_id() != "B" || route.nodes(2).node_id() != "C" ||
-        route.edges(0).edge_id() != "ab" || route.edges(1).edge_id() != "bc")
-        throw std::logic_error("Expected A-B-C with only A-B released");
+    if (route.nodes_size() != 4 || route.edges_size() != 3 || route.released_nodes() != 3 ||
+        route.nodes(0).node_id() != "A" || route.nodes(1).node_id() != "X" ||
+        route.nodes(2).node_id() != "B" || route.nodes(3).node_id() != "C" ||
+        route.edges(0).edge_id() != "ax" || route.edges(1).edge_id() != "xb" || route.edges(2).edge_id() != "bc")
+        throw std::logic_error("Expected A-X-B-C with only A-X-B released");
 
     live_.set_instance_id("dispatch-1");
     live_.set_add_attempt(request.attempt());
@@ -61,18 +62,23 @@ wire::AddMissionResponse DispatchDouble::accept(const wire::AddMissionRequest& r
     return reply;
 }
 
-void DispatchDouble::arrive_at_b() {
+void DispatchDouble::arrive(std::uint32_t visit) {
     auto& move = progress();
-    move.set_last_node_index(1);
-    move.set_last_node_id("B");
-    move.set_waiting_for_release(move.released_nodes() == 2);
+    if (visit >= move.released_nodes() || visit < move.last_node_index())
+        throw std::logic_error("Arrival outside the released route");
+    move.set_last_node_index(visit);
+    move.set_last_node_id(live_.mission().nodes(0).move().nodes(visit).node_id());
+    move.set_waiting_for_release(visit + 1 == move.released_nodes() && move.released_nodes() < move.total_nodes());
 }
+
+void DispatchDouble::arrive_at_x() { arrive(1); }
+void DispatchDouble::arrive_at_b() { arrive(2); }
 
 wire::ExtendMissionResponse DispatchDouble::accept(const wire::ExtendMissionRequest& request) {
     auto& move = progress();
-    if (move.released_nodes() != 2 || request.mission_id() != live_.mission().mission_id() ||
+    if (move.released_nodes() != 3 || request.mission_id() != live_.mission().mission_id() ||
         request.move_node_id() != saved_.grant_step() || request.has_replace_tail() ||
-        request.revision() != move.revision() + 1 || request.released_nodes() != 3)
+        request.revision() != move.revision() + 1 || request.released_nodes() != 4)
         throw std::logic_error("Expected one extension from B to C");
 
     live_.mutable_mission()->mutable_nodes(0)->mutable_move()->set_released_nodes(request.released_nodes());
@@ -103,13 +109,14 @@ void DispatchDouble::finish() {
     const bool cancelled = status->state() == api::MISSION_STATE_CANCELING;
     auto& move = progress();
     if (!cancelled) {
-        if (move.released_nodes() != 3 || move.confirmed_revision() != move.revision())
+        if (move.released_nodes() != move.total_nodes() || move.confirmed_revision() != move.revision())
             throw std::logic_error("Robot cannot reach C without a confirmed extension");
-        move.set_last_node_index(2);
-        move.set_last_node_id("C");
+        arrive(3);
     }
     move.set_waiting_for_release(false);
     status->clear_current_node_id();
+    status->mutable_finished_at()->set_seconds(30);
+    *status->mutable_steps(0)->mutable_finished_at() = status->finished_at();
     status->set_state(cancelled ? api::MISSION_STATE_CANCELED : api::MISSION_STATE_COMPLETED);
     status->mutable_steps(0)->set_state(cancelled ? api::STEP_STATE_CANCELED : api::STEP_STATE_COMPLETED);
     save(Checkpoint::CONFIRMED_TERMINAL);
@@ -144,6 +151,7 @@ api::RobotStatus DispatchDouble::sample(std::chrono::milliseconds received_at) {
     *status.mutable_factsheet_received_at() = TimeUtil::MillisecondsToTimestamp(passport_.count());
     *status.mutable_last_state_at() = TimeUtil::MillisecondsToTimestamp(received_at.count());
     status.set_localized(true);
+    status.mutable_power()->set_state_of_charge(80.);
     status.set_loads_observed(true);
     status.set_connection(api::CONNECTION_STATE_ONLINE);
     status.set_operating_mode(api::OPERATING_MODE_AUTOMATIC);
@@ -163,7 +171,8 @@ api::RobotStatus DispatchDouble::sample(std::chrono::milliseconds received_at) {
 
     const auto& move = live_.status().steps(0).move();
     status.set_last_node_id(move.last_node_id());
-    status.mutable_pose()->set_x(4. * move.last_node_index());
+    const auto& route = live_.mission().nodes(0).move();
+    status.mutable_pose()->set_x(route.nodes(move.last_node_index()).x());
     order->set_order_id(saved_.grant_order());
     order->set_node_sequence(2 * move.last_node_index());
     order->set_update_id(move.confirmed_revision());
@@ -174,7 +183,7 @@ api::RobotStatus DispatchDouble::sample(std::chrono::milliseconds received_at) {
     sample->set_new_base_request(move.waiting_for_release());
     if (!move.waiting_for_release()) {
         sample->set_route_pending(true);
-        sample->set_next_edge_id(move.last_node_index() == 0 ? "ab" : "bc");
+        sample->set_next_edge_id(route.edges(move.last_node_index()).edge_id());
         sample->set_next_edge_sequence(order->node_sequence() + 1);
     }
     return status;

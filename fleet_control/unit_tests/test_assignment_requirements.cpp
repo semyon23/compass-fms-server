@@ -9,6 +9,16 @@ namespace {
 
 using nlohmann::json;
 
+TEST_CASE("Submitted actions use the assignment parser before storage") {
+    json pick{{"actionType", "pick"}, {"loadRequirements", {{"massKg", 12.}}}};
+    CHECK(requirements::valid_requirements(pick));
+    pick["loadRequirements"]["massKg"] = -1.;
+    CHECK_FALSE(requirements::valid_requirements(pick));
+    pick["loadRequirements"] = {{"position", "forks"}};
+    pick["actionType"] = "turn";
+    CHECK_FALSE(requirements::valid_requirements(pick));
+}
+
 json dock() {
     return json::parse(R"({"stations":[{
         "id":"dock", "interactionNodeIds":["A"],

@@ -49,8 +49,8 @@ profile_from_record(const fms::database::v1::RobotSpec& robot,
                         record.factsheet_json());
 }
 
-std::expected<RobotInputs, RobotIssue>
-inputs_from_status(const RobotProfile& profile, const fms::v1::RobotStatus& status) {
+std::expected<RobotObservation, RobotIssue>
+observation_from_status(const fms::v1::RobotStatus& status) {
     const auto at = factsheet_revision(status.factsheet_received_at());
     if (!status.has_factsheet_received_at() || !at)
         return std::unexpected(RobotIssue{RobotError::MissingFactsheet, status.robot_id(), "factsheet_received_at"});
@@ -63,7 +63,14 @@ inputs_from_status(const RobotProfile& profile, const fms::v1::RobotStatus& stat
         // От предыдущей версии Dispatch могли прийти только ID и тип, без геометрии.
         return std::unexpected(RobotIssue{RobotError::InvalidLoad, status.robot_id(), "loads_observed"});
     }
-    return prepare_robot(profile, observation);
+    return observation;
+}
+
+std::expected<RobotInputs, RobotIssue>
+inputs_from_status(const RobotProfile& profile, const fms::v1::RobotStatus& status) {
+    auto observation = observation_from_status(status);
+    if (!observation) return std::unexpected(observation.error());
+    return prepare_robot(profile, *observation);
 }
 
 } // namespace fleet_control::planning::robot

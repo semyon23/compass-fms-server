@@ -10,7 +10,7 @@ namespace fleet_control::planning::scenarios {
 namespace api = fms::v1;
 namespace wire = fms::dispatch::v1;
 
-// Один робот на маршруте A — B — C. Dispatch получает только сообщения протокола.
+// Один робот на маршруте A — X — B — C. Dispatch получает только сообщения протокола.
 class DispatchDouble {
 public:
     using Checkpoint = api::GetExecutionCheckpointResponse;
@@ -21,6 +21,7 @@ public:
     wire::AddMissionResponse accept(const wire::AddMissionRequest& request);
     wire::ExtendMissionResponse accept(const wire::ExtendMissionRequest& request);
     void accept(const wire::CancelMissionRequest& request);
+    void arrive_at_x();
     void arrive_at_b();
     void confirm_extension();
     void finish();
@@ -33,6 +34,7 @@ public:
 
 private:
     api::MoveProgress& progress();
+    void arrive(std::uint32_t visit);
     void save(Checkpoint::Kind kind);
 
     std::chrono::milliseconds passport_;

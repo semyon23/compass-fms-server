@@ -7,12 +7,10 @@
 namespace dbv1 = fms::database::v1;
 namespace fms1 = fms::v1;
 
-bool stopped_at(const fms1::RobotStatus& status, const MapPosition& point) {
-    return !status.driving() && status.localized() && status.has_pose() &&
-           std::hypot(status.pose().x() - point.x, status.pose().y() - point.y) <= kOnNodeTolerance;
-}
-
 namespace {
+
+// Диагностика расположения для оператора. Допуск движения проверяет ядро.
+constexpr double kOnNodeTolerance = 0.5;
 
 void add_reason(dbv1::RobotAvailability& availability, const char* code, std::string message) {
     auto* reason = availability.add_reasons();

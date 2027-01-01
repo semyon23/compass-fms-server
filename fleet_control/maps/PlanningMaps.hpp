@@ -14,7 +14,7 @@
 
 namespace fleet_control::planning {
 
-// Сохраняет полный документ редактора. Graph прежнего исполнителя теряет форму дорог и зоны.
+// Сохраняет полный документ редактора. Ядро получает форму дорог и зоны без упрощения.
 class PlanningMaps {
 public:
     using Report = std::function<void(const std::string&, const std::string&)>;
@@ -25,6 +25,7 @@ public:
     [[nodiscard]] std::optional<MapPosition> position(const std::string& id, std::uint32_t version,
                                                       const std::string& node) const;
     std::function<void(const std::string&)> on_prepared;
+    std::function<void(const std::string&)> on_removed;
     [[nodiscard]] const nlohmann::json* document(const traffic_planning_core::EnvironmentId& id) const;
     [[nodiscard]] const requirements::Stations* stations(const traffic_planning_core::EnvironmentId& id) const;
     void save(const std::string& id, std::uint32_t version, nlohmann::json document);

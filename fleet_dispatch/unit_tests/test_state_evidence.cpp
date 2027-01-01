@@ -1,6 +1,39 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "../include/RobotStatusBuilder.hpp"
+#include "../include/ChargingStop.hpp"
+
+TEST_CASE("A charging stop stays bound to one live robot observation", "[charging]") {
+    fms::dispatch::v1::StopChargingRequest request;
+    request.set_robot_id("R6");
+    request.set_mission_id("charge");
+    request.set_expected_instance_id("dispatch");
+    request.set_map_id("floor");
+    request.set_node_id("C");
+    request.set_observation_epoch(2);
+    request.set_header_id(0);
+    fms::v1::RobotStatus state;
+    state.set_robot_id("R6");
+    state.set_connection(fms::v1::CONNECTION_STATE_ONLINE);
+    state.mutable_pose()->set_map_id("floor");
+    state.set_localized(true);
+    state.set_last_node_id("C");
+    state.mutable_power()->set_charging(true);
+    auto* sample = state.mutable_observed_order()->mutable_sample();
+    sample->set_observation_epoch(2);
+    sample->set_header_id(0);
+    REQUIRE(charging::matches(request, state, "dispatch", 2));
+    CHECK_FALSE(charging::matches(request, state, "other", 2));
+    CHECK_FALSE(charging::matches(request, state, "dispatch", 3));
+    SECTION("another job") { state.set_mission_id("work"); }
+    SECTION("no charge") { state.mutable_power()->set_charging(false); }
+    SECTION("different map") { state.mutable_pose()->set_map_id("another"); }
+    SECTION("different node") { state.set_last_node_id("B"); }
+    SECTION("moving") { sample->set_vx(.1); }
+    SECTION("no header") { request.clear_header_id(); }
+    SECTION("newer observation") { sample->set_header_id(1); }
+    CHECK_FALSE(charging::matches(request, state, "dispatch", 2));
+}
 
 TEST_CASE("Verified State evidence belongs to a single Dispatch observation", "[state-evidence]") {
     vda5050::State state;

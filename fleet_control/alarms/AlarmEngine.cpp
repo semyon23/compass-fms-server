@@ -39,8 +39,8 @@ std::string new_alarm_id() {
 
 }  // namespace
 
-AlarmEngine::AlarmEngine(asio::io_context& io_context, Services& services, double low_battery_percent)
-    : io_context_(io_context), services_(services), low_battery_percent_(low_battery_percent),
+AlarmEngine::AlarmEngine(asio::io_context& io_context, Services& services, std::function<double(const std::string&)> critical_level)
+    : io_context_(io_context), services_(services), critical_level_(std::move(critical_level)),
       wakeup_(io_context, 1), tick_timer_(io_context), retry_timer_(io_context) {}
 
 void AlarmEngine::start() {
@@ -168,7 +168,7 @@ void AlarmEngine::evaluate(const std::string& robot_id) {
         return;   // до загрузки — не создать дубль; без dispatch статусы устарели (подавление)
     }
     const auto& status = robots_[robot_id];
-    const auto conditions = robot_alarm_conditions(robot_id, status ? &*status : nullptr, low_battery_percent_);
+    const auto conditions = robot_alarm_conditions(robot_id, status ? &*status : nullptr, critical_level_(robot_id));
 
     std::set<std::string> keys;
     for (const auto& condition : conditions) {
