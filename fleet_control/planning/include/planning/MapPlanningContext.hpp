@@ -145,6 +145,9 @@ public:
     [[nodiscard]] MapResult<dispatch::Tickets> install_commands(const dispatch::Offers& offers,
                                                                 std::span<const dispatch::Selection> selected,
                                                                 snapshots::Milliseconds now);
+    [[nodiscard]] MapResult<> check_command(const dispatch::Ticket& ticket, snapshots::Milliseconds now,
+                                            std::uint32_t add_attempt) const;
+    [[nodiscard]] std::optional<dispatch::Handling> settled_command(const dispatch::Ticket& ticket) const;
     [[nodiscard]] MapResult<> take_command(const dispatch::Ticket& ticket, snapshots::Milliseconds now,
                                            std::uint32_t add_attempt = 0);
     [[nodiscard]] MapResult<dispatch::Handling> report_command(const dispatch::Ticket& ticket,

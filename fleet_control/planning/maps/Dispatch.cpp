@@ -127,20 +127,40 @@ MapPlanningContext::install_commands(const dispatch::Offers& offers, std::span<c
     return tickets;
 }
 
-MapResult<> MapPlanningContext::take_command(const dispatch::Ticket& ticket, Milliseconds now,
-                                              std::uint32_t add_attempt) {
+MapResult<> MapPlanningContext::check_command(const dispatch::Ticket& ticket, Milliseconds now,
+                                               std::uint32_t add_attempt) const {
     if (!ticket || !ticket->command) return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
     const auto& robot = ticket->command->next.id.robot_id;
     const auto entry = robots_.find(robot);
     if (entry == robots_.end() || !entry->second.pending || entry->second.pending->ticket != ticket)
         return std::unexpected(PlanningFailure{MapFailure::InvalidCommand, robot});
-    auto& pending = *entry->second.pending;
+    const auto& pending = *entry->second.pending;
     if (pending.handed_at) return std::unexpected(PlanningFailure{MapFailure::AlreadyHandedOff, robot});
-    if (replacement_ || pending.revision != input_revision_ || now < pending.installed_at ||
+    if (!inputs_available_ || recovering(robot) || replacement_ || pending.revision != input_revision_ ||
+        now < pending.installed_at ||
         now >= pending.expires_at || !protected_by(*state_, *ticket) || !may_move(ticket->command->binding))
         return std::unexpected(PlanningFailure{MapFailure::OutdatedResult, robot});
     if (entry->second.add_attempt && *entry->second.add_attempt != add_attempt)
         return std::unexpected(PlanningFailure{MapFailure::WrongExecution, robot});
+    return {};
+}
+
+std::optional<dispatch::Handling> MapPlanningContext::settled_command(const dispatch::Ticket& ticket) const {
+    if (!ticket || !ticket->command) return {};
+    const auto it = robots_.find(ticket->command->next.id.robot_id);
+    if (it == robots_.end() || !it->second.settled || it->second.settled->ticket != ticket) return {};
+    const auto& report = it->second.settled->report;
+    if (const auto* reply = std::get_if<dispatch::RobotReply>(&report))
+        return reply->result == dispatch::RobotReply::Result::Rejected
+            ? dispatch::Handling::Rejected : dispatch::Handling::Accepted;
+    return dispatch::Handling::CancelledBeforeSend;
+}
+
+MapResult<> MapPlanningContext::take_command(const dispatch::Ticket& ticket, Milliseconds now,
+                                              std::uint32_t add_attempt) {
+    if (auto allowed = check_command(ticket, now, add_attempt); !allowed) return allowed;
+    const auto entry = robots_.find(ticket->command->next.id.robot_id);
+    auto& pending = *entry->second.pending;
     entry->second.add_attempt = add_attempt;
     pending.handed_at = now;
     pending.after_sequence = entry->second.history.latest()->sequence;

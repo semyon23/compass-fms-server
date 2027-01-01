@@ -40,11 +40,15 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_execution_order.cpp
             unit_tests/test_execution_version.cpp
             unit_tests/test_execution_checkpoint.cpp
+            unit_tests/test_unsent_command.cpp
+            src/ControlCommandTable.cpp
     )
 
+    target_compile_definitions(fleet_database_unit PRIVATE FMS_MIGRATIONS_DIR="${FMS_MIGRATIONS_DIR}")
     target_include_directories(fleet_database_unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(fleet_database_unit PRIVATE
             Catch2::Catch2WithMain
+            libpqxx::pqxx
             proto_lib
             nlohmann_json::nlohmann_json
     )

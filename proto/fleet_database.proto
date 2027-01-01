@@ -530,6 +530,7 @@ message ListControlCommandsRequest {
 message StoredControlCommand {
   ControlCommandRecord command = 1;
   bool resolved = 2;
+  bool cancelled_before_send = 3;
 }
 
 message ListControlCommandsResponse {
@@ -553,12 +554,18 @@ message CloseMissionCommandsRequest {
   string robot_id = 2;
   uint32 attempt = 3;
   uint64 dispatch_final_version = 4;
+  // Все записи миссии, кроме снятых до передачи (cancelled_before_send).
   repeated string command_ids = 5;
 }
 message CloseMissionCommandsResponse {}
 
 message ResolveControlCommandRequest {
   string command_id = 1;
+  // Взаимоисключающие режимы. До передачи Control предъявляет исходную запись
+  // целиком и оставляет command_id пустым. Старый сервер отклонит такой запрос.
+  ControlCommandRecord unsent = 2;
 }
 
-message ResolveControlCommandResponse {}
+message ResolveControlCommandResponse {
+  bool cancelled_before_send = 1;
+}

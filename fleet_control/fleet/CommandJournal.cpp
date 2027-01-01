@@ -260,7 +260,8 @@ journal::replay(const traffic::PlanningEnvironment& environment, const mission_p
     std::map<Revision, Entry> grants;
     for (const auto& stored : rows) {
         const auto& row = stored.command();
-        if (stored.resolved() || row.recovery_version() != 1 || row.mission_id() != job.mission_id ||
+        if (stored.resolved() || stored.cancelled_before_send() ||
+            row.recovery_version() != 1 || row.mission_id() != job.mission_id ||
             row.robot_id() != first.robot_id() || row.attempt() != first.attempt() ||
             row.map_id() != environment.id.map_id || row.map_version() != environment.id.map_version ||
             row.command_id().empty() || !history.command_ids.insert(row.command_id()).second) return invalid;

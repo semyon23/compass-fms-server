@@ -163,7 +163,7 @@ MapResult<Request> PreparedRequest::take(MapPlanningContext& map, const Ticket& 
     if (!ticket || ticket->command != draft_ || environment_.get() != &map.environment())
         return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
     const auto record = journal(ticket);
-    if (!record || stored.resolved() || !stored.has_command() ||
+    if (!record || stored.resolved() || stored.cancelled_before_send() || !stored.has_command() ||
         !google::protobuf::util::MessageDifferencer::Equals(*record, stored.command()))
         return std::unexpected(PlanningFailure{MapFailure::JournalRequired, draft_->next.id.robot_id});
     // Сначала копируем сообщение. Ошибка выделения памяти не должна израсходовать право передачи.

@@ -36,6 +36,9 @@ void list_open_control_missions(pqxx::work& tx, const std::string& after,
 
 void close_mission_commands(pqxx::work& tx, const fms::database::v1::CloseMissionCommandsRequest& request);
 
+// Точное совпадение открытой записи или повтор той же отмены до передачи.
+bool cancel_unsent_command(pqxx::work& tx, const fms::database::v1::ControlCommandRecord& command);
+
 // false — нет такого command_id.
 // Повтор завершения записи идемпотентен.
 //

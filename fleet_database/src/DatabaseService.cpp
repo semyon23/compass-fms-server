@@ -1101,7 +1101,26 @@ DatabaseService::list_control_commands(
 asio::awaitable<grpc::Status>
 DatabaseService::resolve_control_command(
     const dbv1::ResolveControlCommandRequest& request,
-    dbv1::ResolveControlCommandResponse&) {
+    dbv1::ResolveControlCommandResponse& response) {
+
+    if (request.has_unsent()) {
+        const auto& row = request.unsent();
+        if (!request.command_id().empty() || !row.command_id().starts_with("planning/2/") ||
+            !control_command_error(row).empty()) {
+            co_return grpc::Status{grpc::StatusCode::INVALID_ARGUMENT, "invalid unsent command"};
+        }
+        bool closed = false;
+        try {
+            co_await database_.run([&](pqxx::work& tx) { closed = cancel_unsent_command(tx, row); });
+        } catch (const std::exception& error) {
+            co_return database_error(error);
+        }
+        if (!closed) {
+            co_return grpc::Status{grpc::StatusCode::FAILED_PRECONDITION, "unsent command mismatch"};
+        }
+        response.set_cancelled_before_send(true);
+        co_return grpc::Status::OK;
+    }
 
     if (request.command_id().empty()) {
         co_return grpc::Status{

@@ -45,6 +45,7 @@ add_library(fleet_control_planning_inputs STATIC
         assignment/PlanningAssignments.cpp
         planning/assignment/Itinerary.cpp
         fleet/DispatchMission.cpp
+        fleet/CommandChannel.cpp
         assignment/Requirements.cpp
         fleet/Availability.cpp
         fleet/PlanningFleet.cpp
@@ -59,6 +60,7 @@ target_link_libraries(fleet_control_planning_inputs
 
 add_executable(fleet_control fc_main.cpp
         services/Services.cpp
+        services/PlanningRpc.cpp
         api/HealthApi.cpp
         api/RobotApi.cpp
         fleet/FleetSync.cpp
@@ -216,6 +218,7 @@ if(FMS_BUILD_TESTS)
             unit_tests/test_assignment_requirements.cpp
             unit_tests/test_planning_observations.cpp
             unit_tests/test_dispatch_commands.cpp
+            unit_tests/test_command_channel.cpp
             unit_tests/test_planning_recovery.cpp
             unit_tests/test_mission_steps.cpp
             unit_tests/test_router.cpp

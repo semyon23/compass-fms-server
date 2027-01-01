@@ -178,7 +178,7 @@ list_control_commands(
     bool include_resolved, const std::string& mission_id) {
 
     const auto rows = tx.exec(
-        "SELECT encode(payload,'hex'), resolved "
+        "SELECT encode(payload,'hex'), resolved, cancelled_before_send "
         "FROM control_commands "
         "WHERE ($1='' OR robot_id=$1) "
         "AND ($2 OR NOT resolved) AND ($3='' OR mission_id=$3) "
@@ -198,6 +198,7 @@ list_control_commands(
         }
 
         item.set_resolved(row[1].as<bool>());
+        item.set_cancelled_before_send(row[2].as<bool>());
         result.push_back(std::move(item));
     }
 
@@ -234,7 +235,8 @@ void close_mission_commands(pqxx::work& tx, const db::CloseMissionCommandsReques
         final[0][4].as<std::uint32_t>() != r.attempt()) {
         throw ControlCommandConflict("terminal checkpoint or control commit changed");
     }
-    const auto rows = tx.exec("SELECT command_id,attempt FROM control_commands WHERE mission_id=$1",
+    const auto rows = tx.exec("SELECT command_id,attempt FROM control_commands "
+                              "WHERE mission_id=$1 AND NOT cancelled_before_send",
                               pqxx::params{r.mission_id()});
     std::set<std::string> ids(r.command_ids().begin(), r.command_ids().end());
     if (ids.empty() || ids.size() != rows.size() || ids.size() != static_cast<size_t>(r.command_ids_size()))
@@ -245,6 +247,16 @@ void close_mission_commands(pqxx::work& tx, const db::CloseMissionCommandsReques
     }
     tx.exec("UPDATE control_commands SET resolved=true,resolved_at=now() "
             "WHERE mission_id=$1 AND NOT resolved", pqxx::params{r.mission_id()});
+}
+
+bool cancel_unsent_command(pqxx::work& tx, const db::ControlCommandRecord& command) {
+    // Обычное закрытие (в том числе после сверки финала) необратимо.
+    return !tx.exec(
+        "UPDATE control_commands SET resolved=true, cancelled_before_send=true, "
+        "resolved_at=COALESCE(resolved_at,now()) "
+        "WHERE command_id=$1 AND payload=decode($2,'hex') "
+        "AND (NOT resolved OR cancelled_before_send) RETURNING command_id",
+        pqxx::params{command.command_id(), hex(command.SerializeAsString())}).empty();
 }
 
 bool resolve_control_command(
