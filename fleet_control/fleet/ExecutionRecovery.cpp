@@ -112,11 +112,13 @@ std::optional<ConfirmedMove> active_move(const journal::History& history, const 
 
 std::optional<Status> terminal(const api::MissionStatus& status, const api::StepStatus& step,
                                const journal::Grant& grant) {
-    if (!status.current_node_id().empty() || step.move().waiting_for_release() ||
+    if (!status.current_node_id().empty() ||
         !step.move().update_rejected().empty() || step.move().revision() != step.move().confirmed_revision()) return {};
-    if (status.state() == api::MISSION_STATE_COMPLETED && std::cmp_equal(grant.step_index + 1, status.steps_size()) &&
+    if (status.state() == api::MISSION_STATE_COMPLETED && !step.move().waiting_for_release() &&
+        std::cmp_equal(grant.step_index + 1, status.steps_size()) &&
         route::completed(grant.effective.nodes(status.steps_size() - 1).move(), step)) return Status::Completed;
-    if (status.state() == api::MISSION_STATE_CANCELED && step.state() == api::STEP_STATE_CANCELED)
+    if (status.state() == api::MISSION_STATE_CANCELED && step.state() == api::STEP_STATE_CANCELED &&
+        (!step.move().waiting_for_release() || step.move().last_node_index() + 1 == step.move().released_nodes()))
         return Status::Cancelled;
     return {};
 }
@@ -143,7 +145,10 @@ std::optional<Resolution> resolve(const journal::History& history, const Checkpo
     if (cp.kind() == Checkpoint::CONFIRMED_TERMINAL) {
         const auto status = terminal(cp.status(), *step, *grant);
         if (live || !current || !status) return {};
-        return Resolution{progress_at(*grant, progress), *status};
+        auto move = progress_at(*grant, progress);
+        // При отмене Dispatch сохраняет прогресс до cancelOrder. Остановку отдельно подтверждает State.
+        if (*status == Status::Cancelled) move.waiting_for_release = false;
+        return Resolution{std::move(move), *status};
     }
     if (history.cancellation || cp.status().state() != api::MISSION_STATE_RUNNING ||
         cp.status().current_node_id() != grant->issued.route.id.step_id || step->state() != api::STEP_STATE_RUNNING)

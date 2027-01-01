@@ -1,6 +1,7 @@
 #include "services/PlanningRpc.hpp"
 
 #include "fleet/DispatchMission.hpp"
+#include "fleet/ExecutionRecovery.hpp"
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
@@ -94,6 +95,24 @@ void transmit(Client client, Request request, std::optional<wire::MotionScope> s
     }, std::move(request));
 }
 
+asio::awaitable<Observation> read_execution(Services& services, wire::GetMissionRequest request) {
+    // Адресный GetMission в Dispatch опирается на краткоживущий снимок активных попыток.
+    // После Add даже неистёкший снимок может ещё не содержать новую миссию.
+    wire::GetRecoveryInventoryRequest query;
+    wire::GetRecoveryInventoryResponse inventory;
+    auto& dispatch = *services.dispatch;
+    auto status = co_await services.call<&Dispatch::PrepareAsyncGetRecoveryInventory>(dispatch, query, inventory);
+    if (!status.ok() || inventory.instance_id() != request.expected_instance_id() ||
+        !request.has_expected_add_attempt() ||
+        !confirms_active(inventory, request.expected_robot_id(), request.mission_id(), request.expected_add_attempt()))
+        co_return std::nullopt;
+
+    wire::GetMissionResponse current;
+    status = co_await services.call<&Dispatch::PrepareAsyncGetMission>(dispatch, request, current);
+    if (!status.ok()) co_return std::nullopt;
+    co_return current;
+}
+
 Preparation build(const Offers& offers, const StartInput& input, std::uint32_t attempt) {
     try {
         return prepare_start(offers, input.mission, input.profile, input.observation, attempt, input.search);
@@ -130,11 +149,9 @@ Transport planning_transport(Services& services, asio::io_context& control,
             transmit(client, std::move(command), std::move(scope), std::move(reply));
         },
         .read = [client](wire::GetMissionRequest request, Reply<Observation> reply) {
-            submit<&Dispatch::PrepareAsyncGetMission, wire::GetMissionResponse>(
-                client, *client.services.dispatch, std::move(request),
-                [reply](grpc::StatusCode code, wire::GetMissionResponse response) {
-                    if (code == grpc::StatusCode::OK) reply(std::move(response));
-                    else reply(std::nullopt);
+            asio::co_spawn(client.control, read_execution(client.services, std::move(request)),
+                [reply](std::exception_ptr error, Observation result) {
+                    reply(error ? std::nullopt : std::move(result));
                 });
         },
         .cancel = [client](wire::CancelMissionRequest request, Reply<bool> reply) {

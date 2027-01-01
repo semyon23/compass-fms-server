@@ -183,11 +183,11 @@ RecoveryOwner recovery_owner(runtime::PlanningRuntime& runtime, std::string map_
                 return {};
             }
         },
-        [&missions](const fms::v1::MissionStatus& status, std::uint64_t version) {
+        [&missions](const fms::v1::MissionStatus& status, std::uint64_t version, const std::string& verified_command) {
             auto* current = missions.find(status.mission_id());
             // Финал уже мог уйти из каталога. Его версию и документ повторно проверяет close_commands.
             if (!current) return version != 0;
-            auto projected = dispatch_status::project(*current, status);
+            auto projected = dispatch_status::project(*current, status, verified_command);
             if (!projected || projected->finished() != (version != 0) ||
                 (!version && projected->state != "RUNNING")) return false;
             *current = std::move(*projected);

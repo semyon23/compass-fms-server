@@ -258,6 +258,51 @@ TEST_CASE("A matching early mission status and fresh State settle a command exac
     CHECK_FALSE(io.map.state().reservations.robots.at("R6").route->pending);
 }
 
+TEST_CASE("A review before the first robot State cannot invalidate an acknowledged Add") {
+    PlanningRegistry registry{release_to_b};
+    Exchange io{to_c(registry)};
+    io.plan();
+    io.writes.at(0).finish(Storage::Open);
+    auto status = admitted().status();
+    auto* progress = status.mutable_steps(0)->mutable_move();
+    progress->set_last_node_id("A");
+    progress->set_released_nodes(2);
+    progress->set_total_nodes(3);
+    io.channel.status("dispatch-1", status);
+    io.sends.at(0).finish(admitted());
+    REQUIRE(io.last(Handling::AwaitingState));
+
+    io.channel.review("R6");
+    CHECK(io.reads.empty());
+    CHECK(io.last(Handling::AwaitingState));
+    CHECK(io.map.state().reservations.robots.at("R6").route->pending);
+    auto state = io.map.observation("R6")->state;
+    state.facts.idle = false;
+    state.facts.mission_id = "M";
+    state.facts.order_id = "M-s0";
+    state.facts.route_pending = true;
+    state.facts.next_edge = snapshots::ReleasedEdge{"ab", 1};
+    io.state(std::move(state));
+    CHECK(io.last(Handling::Accepted));
+    CHECK(io.sends.size() == 1);
+}
+
+TEST_CASE("An unavailable scoped read after Add keeps the route and retries only observation") {
+    PlanningRegistry registry{release_to_b};
+    Exchange io{to_c(registry)};
+    io.plan();
+    io.writes.at(0).finish(Storage::Open);
+    io.sends.at(0).finish(admitted());
+    REQUIRE(io.last(Handling::AwaitingRobot));
+    io.channel.review("R6");
+    io.reads.at(0).finish(std::nullopt);
+    CHECK(io.last(Handling::AwaitingRobot));
+    io.channel.review("R6");
+    CHECK(io.reads.size() == 2);
+    CHECK(io.sends.size() == 1);
+    CHECK(io.map.state().reservations.robots.at("R6").route->pending);
+}
+
 TEST_CASE("A lost Extend response uses a scoped read and never repeats the motion") {
     PlanningRegistry registry{traffic::BaseHorizon{8., 4.}};
     Exchange io{to_c(registry)};
@@ -361,6 +406,16 @@ TEST_CASE("Cancel is journalled and scoped and its acknowledgement cannot releas
         CHECK(io.stops.size() == 1);
         CHECK(io.writes.size() == 1);
     }
+    SECTION("a transient failure before Cancel retries only the scoped read") {
+        io.reads.front().finish(std::nullopt);
+        CHECK_FALSE(io.last(Attention::ReconciliationRequired));
+        CHECK(io.stops.empty());
+        io.channel.review("R6");
+        REQUIRE(io.reads.size() == 2);
+        io.reads.back().finish(live);
+        CHECK(io.stops.size() == 1);
+        CHECK(io.writes.size() == 1);
+    }
     SECTION("attempt changed") {
         live.set_add_attempt(2);
         io.reads.front().finish(live);
@@ -369,6 +424,31 @@ TEST_CASE("Cancel is journalled and scoped and its acknowledgement cannot releas
     }
     CHECK(io.map.state().reservations.robots.at("R6") == before);
     CHECK(io.discards.empty());
+}
+
+TEST_CASE("An unavailable read while preparing an extension waits for review without issuing a new grant") {
+    PlanningRegistry registry{traffic::BaseHorizon{8., 4.}};
+    Exchange io{to_c(registry)};
+    auto live = running(io.map);
+    io.plan();
+    io.reads.at(0).finish(std::nullopt);
+    CHECK(io.events.empty());
+    CHECK(io.writes.empty());
+    CHECK(io.map.state().reservations.robots.at("R6").route->pending);
+    io.channel.review("R6");
+    io.channel.review("R6");
+    REQUIRE(io.reads.size() == 2);
+    SECTION("same execution") {
+        io.reads.back().finish(live);
+        CHECK(io.writes.size() == 1);
+        CHECK(io.sends.empty());
+    }
+    SECTION("permission lost before the retry returned") {
+        io.channel.suspend("R6");
+        io.reads.back().finish(live);
+        CHECK(io.writes.empty());
+        CHECK(io.last(Handling::CancelledBeforeSend));
+    }
 }
 
 TEST_CASE("A stale read of the previous revision cannot start a journal write") {

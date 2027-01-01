@@ -142,7 +142,7 @@ void MapSession::refresh(const std::string& instance) {
     for (const auto& robot : inputs_.fleet.roster(id_)) {
         if (recovery_.pending(robot)) continue;
         commands_.review(robot);
-        if (steps_.contains(robot)) read_step(robot);
+        if (steps_.contains(robot) || map.needs_progress_read(robot)) read_step(robot);
         inputs_.fleet.restore_access(map, robot);
     }
     for (auto* job : inputs_.missions.active())
@@ -177,7 +177,10 @@ void MapSession::sample(MapPlanningContext& map, const snapshots::LiveState& sam
     if (instance_.empty() || sample.stamp.session.dispatch_instance != instance_) return;
     const auto& id = sample.robot.motion.robot_id;
     if (map.recovering(id)) recovery_.observed(map, sample);
-    else commands_.state_received(map, id);
+    else {
+        commands_.state_received(map, id);
+        if (map.needs_progress_read(id)) read_step(id);
+    }
     notify();
 }
 

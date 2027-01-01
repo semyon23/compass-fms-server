@@ -40,6 +40,7 @@ public:
     [[nodiscard]] MapResult<Handling> observe(MapPlanningContext& map, const Ticket& ticket,
         std::string_view instance, const fms::v1::MissionStatus& status, snapshots::Milliseconds now);
     [[nodiscard]] fms::dispatch::v1::GetMissionRequest observation_request() const;
+    [[nodiscard]] bool acknowledged() const { return acknowledged_; }
     [[nodiscard]] MapResult<Handling> reconcile(MapPlanningContext& map, const Ticket& ticket,
         const fms::dispatch::v1::GetMissionResponse& current, snapshots::Milliseconds now);
 

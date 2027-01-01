@@ -14,6 +14,7 @@ struct Slot {
     std::shared_ptr<const Inventory> inventory;
     snapshots::Milliseconds read_at{};
     std::optional<fms::v1::MissionStatus> status;
+    std::string verified_command;
     bool held{};
     bool published{};
     bool closing{};
@@ -244,12 +245,14 @@ void RecoveryCycle::State::verify(MapPlanningContext& map, Slot& slot) {
 
     const auto* execution = std::get_if<recovery::Execution>(&checked->evidence.authority);
     const bool held = execution && execution->held();
+    const auto verified_command = execution && !held ? execution->command_id : std::string{};
     auto result = map.stage_recovery(slot.ticket, std::move(checked->evidence), now, owner.timeout);
     if (!result) {
         deny(RecoveryFault::StaleState);
         return;
     }
     slot.status = std::move(checked->status);
+    slot.verified_command = verified_command;
     slot.held = held;
 }
 
@@ -265,7 +268,7 @@ void RecoveryCycle::State::applied(MapPlanningContext& map, const Pending& slot)
     if (slot->closing || slot->held) return;
     const auto* completion = map.recovered_completion(id);
     if (slot->status && !slot->published) {
-        if (!owner.publish(*slot->status, completion ? completion->checkpoint_version : 0)) {
+        if (!owner.publish(*slot->status, completion ? completion->checkpoint_version : 0, slot->verified_command)) {
             owner.report(id, RecoveryFault::ConflictingAssignment);
             return;
         }

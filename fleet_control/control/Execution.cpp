@@ -167,13 +167,14 @@ void MapSession::read_step(const std::string& robot) {
             const auto self = weak.lock();
             if (!self || generation != self->generation_) return;
             self->reading_.erase(robot);
-            if (!result || !self->steps_.contains(robot) || self->recovery_.pending(robot)) return;
+            if (!result || self->recovery_.pending(robot)) return;
+            auto& map = self->context();
+            if (!self->steps_.contains(robot) && !map.needs_progress_read(robot)) return;
             const auto entry = result->robots.find(robot);
             if (entry == result->robots.end() || entry->second.failure || !entry->second.live) return;
             const auto& read = entry->second;
-            auto& map = self->context();
             auto* job = self->inputs_.missions.find(read.live->status().mission_id());
-            if (!job || job->map_id != self->id_ || job->robot_id != robot) return;
+            if (!job || job->map_id != self->id_ || job->robot_id != robot || job->state == "CANCELING") return;
             auto next = dispatch_status::project(*job, read.live->status());
             if (!next || next->finished() || !dispatch::synchronize_step(map, *read.live, read.commands,
                 self->inputs_.clock().elapsed, self->settings_.state_timeout)) return;

@@ -82,6 +82,14 @@ const snapshots::Observation* MapPlanningContext::observation(const std::string&
     return &*it->second.history.latest();
 }
 
+bool MapPlanningContext::needs_progress_read(const std::string& id) const {
+    const auto it = robots_.find(id);
+    if (it == robots_.end() || recovering(id)) return false;
+    const auto& robot = it->second;
+    // После восстановления у действующего шага нет канала подтверждений исходной выдачи.
+    return robot.verified && !robot.expired && !robot.settled && !robot.recovery_hold && robot.state_ahead();
+}
+
 bool MapPlanningContext::can_change_map(const std::string& id) const {
     if (!inventory_ready() || has_replacement()) return false;
     const auto found = robots_.find(id);

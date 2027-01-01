@@ -26,6 +26,39 @@ TEST_CASE("A restart restores the binding and live visit from the durable Add an
     CHECK_FALSE(map.needs_assignment());
 }
 
+TEST_CASE("An advancing State after recovery needs fresh Dispatch progress before extension") {
+    Trip trip;
+    auto& map = trip.restored;
+    const auto at_b = trip.state;
+    const auto advanced = trip.live;
+    *trip.live.mutable_status() = trip.cp.status();
+    auto& facts = trip.state.facts;
+    facts.node_id = "A";
+    facts.node_sequence = 0;
+    facts.position.x = 0.;
+    facts.extension_requested = false;
+    facts.route_pending = true;
+    facts.next_edge = snapshots::ReleasedEdge{"ab", 1};
+    trip.verify(map, Cause::Restart);
+    map.set_access("R6", fixture::available()).value();
+    CHECK_FALSE(map.needs_progress_read("R6"));
+    trip.settings.clock.wall += 10ms;
+    trip.settings.clock.elapsed += 10ms;
+    auto next = at_b;
+    ++next.stamp.header_id;
+    next.stamp.received_at = trip.settings.clock.wall;
+    REQUIRE(map.observe(next, trip.settings.clock, 500ms));
+    REQUIRE(map.needs_progress_read("R6"));
+    CHECK_FALSE(trip.review_for(map));
+    CHECK_FALSE(dispatch::synchronize_step(map, trip.live, trip.rows, trip.settings.clock.elapsed, 500ms));
+    CHECK(map.needs_progress_read("R6"));
+    REQUIRE(dispatch::synchronize_step(map, advanced, trip.rows, trip.settings.clock.elapsed, 500ms));
+    CHECK_FALSE(map.needs_progress_read("R6"));
+    const auto offers = trip.review_for(map);
+    REQUIRE(offers);
+    CHECK(offers->commands.at("R6")->next.base_end == 2);
+}
+
 TEST_CASE("A lost Add reply is settled on the map only after the core accepts the new State") {
     Trip trip;
     auto& map = trip.sending;
@@ -166,6 +199,44 @@ TEST_CASE("A durable terminal result plus a stopped State closes the route after
     map.release_assignment("R6", map.binding("R6")->source).value();
     CHECK_FALSE(map.binding("R6"));
     CHECK_FALSE(dispatch::closure_request(map, "R6"));
+}
+
+TEST_CASE("A confirmed cancellation at the end of base supersedes a pending release request") {
+    Trip trip;
+    auto& status = *trip.cp.mutable_status();
+    status.clear_current_node_id();
+    status.set_state(api::MISSION_STATE_CANCELED);
+    status.mutable_steps(0)->set_state(api::STEP_STATE_CANCELED);
+    auto& progress = *status.mutable_steps(0)->mutable_move();
+    progress = trip.live.status().steps(0).move();
+    progress.set_base_requested(true);
+    trip.cp.set_kind(Checkpoint::CONFIRMED_TERMINAL);
+    trip.inventory.clear_blocked_robots();
+    trip.inventory.clear_missions();
+    trip.state.facts.idle = true;
+    trip.state.facts.mission_id.clear();
+    trip.state.facts.extension_requested = false;
+    auto& map = trip.restored;
+    const auto ticket = map.interrupt("R6", "dispatch-1", 2010ms, Cause::Restart).value();
+    SECTION("a stopped State confirms the cancelled visit") {
+        auto evidence = trip.recover(map, ticket, false);
+        REQUIRE(evidence);
+        REQUIRE(map.stage_recovery(ticket, std::move(*evidence), trip.settings.clock, 500ms));
+        trip.review_for(map);
+        REQUIRE(map.recovered_completion("R6"));
+        CHECK(map.recovered_completion("R6")->status == recovery::Status::Cancelled);
+    }
+    SECTION("still driving") {
+        trip.state.facts.driving = true;
+        auto evidence = trip.recover(map, ticket, false);
+        REQUIRE(evidence);
+        CHECK_FALSE(map.stage_recovery(ticket, std::move(*evidence), trip.settings.clock, 500ms));
+    }
+    SECTION("inconsistent boundary") {
+        progress.set_last_node_index(0);
+        progress.set_last_node_id("A");
+        CHECK_FALSE(trip.recover(map, ticket, false));
+    }
 }
 
 TEST_CASE("A terminal checkpoint alone cannot clear the robot footprint") {

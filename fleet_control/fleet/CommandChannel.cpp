@@ -19,7 +19,7 @@ namespace db = fms::database::v1;
 
 enum class Phase {
     Preparing, Saving, SaveUncertain, Discarding, DiscardUncertain,
-    Sending, Reading, ReadUnavailable, Monitoring, Held, Settled
+    Sending, Reading, ReadUnavailable, Monitoring, AwaitingState, Held, Settled
 };
 
 struct Operation {
@@ -28,6 +28,7 @@ struct Operation {
     Ticket ticket; // Только для движения.
     Transport::Record record;
     std::optional<PreparedRequest> prepared;
+    std::optional<Offers> deferred_update;
     Phase phase{Phase::Preparing};
     std::uint64_t sequence{};
     bool withdraw{};
@@ -214,7 +215,13 @@ void CommandChannel::State::prepare(const Flight& op, Offers offer) {
         return;
     }
     transport.read(observation(*op), next<Observation>(op,
-        [offer = std::move(offer)](State& self, MapPlanningContext& map, const Flight& flight, Observation current) {
+        [offer = std::move(offer)](State& self, MapPlanningContext& map, const Flight& flight, Observation current) mutable {
+            if (!current && !flight->withdraw && self.owner.lookup(flight->target) == flight->admission &&
+                map.check_command(flight->ticket, self.owner.now(), flight->admission.add_attempt)) {
+                // Немедленный отзыв порождает новый расчёт того же продления в цикле без паузы.
+                flight->deferred_update = std::move(offer);
+                return;
+            }
             if (!current || (flight->admission.recovery && !scoped_extension(*current))) {
                 self.ready(map, flight, std::unexpected(Issue::WrongExecution));
                 return;
@@ -330,7 +337,11 @@ void CommandChannel::State::feedback(const Flight& op, const MapResult<Handling>
         notify(op, Attention::ReconciliationRequired);
         return;
     }
-    if (*result == Handling::Accepted || *result == Handling::Rejected) {
+    if (*result == Handling::AwaitingState && op->phase != Phase::Settled) {
+        // Dispatch уже подтвердил прогресс. До первого State адресное чтение может быть недоступно.
+        op->phase = Phase::AwaitingState;
+        ++op->sequence;
+    } else if (*result == Handling::Accepted || *result == Handling::Rejected) {
         op->phase = Phase::Settled;
         ++op->sequence;
     }
@@ -349,9 +360,16 @@ void CommandChannel::State::read(const Flight& op) {
 }
 
 void CommandChannel::State::observed(MapPlanningContext& map, const Flight& op, const Observation& value) {
-    if (!value || !same_session(*op, owner.lookup(op->target))) {
-        op->phase = op->cancellation() ? Phase::ReadUnavailable : Phase::Monitoring;
+    if (!same_session(*op, owner.lookup(op->target))) {
+        op->phase = Phase::Held;
         notify(op, Attention::ReconciliationRequired);
+        return;
+    }
+    if (!value) {
+        // Повторяем только чтение. Отмена ещё не передана, а результат потерянного RPC требует сверки.
+        op->phase = Phase::ReadUnavailable;
+        if (!op->cancellation() && !op->prepared->acknowledged())
+            notify(op, Attention::ReconciliationRequired);
         return;
     }
     if (op->cancellation()) {
@@ -457,7 +475,11 @@ void CommandChannel::cancel(Destination target, std::uint32_t add_attempt) {
 void CommandChannel::review(const std::string& robot) {
     for (const auto& op : {find_flight(state_->motions, robot), find_flight(state_->stops, robot)}) {
         if (!op) continue;
-        if (op->phase == Phase::SaveUncertain) state_->save(op);
+        if (op->deferred_update) {
+            auto offer = std::move(*op->deferred_update);
+            op->deferred_update.reset();
+            state_->prepare(op, std::move(offer));
+        } else if (op->phase == Phase::SaveUncertain) state_->save(op);
         else if (op->phase == Phase::DiscardUncertain) state_->discard(op);
         else if (!state_->suspended.contains(robot) &&
                  (op->phase == Phase::Monitoring || op->phase == Phase::ReadUnavailable)) state_->read(op);

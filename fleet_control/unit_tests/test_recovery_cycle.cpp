@@ -32,6 +32,7 @@ struct RecoveryHarness {
     std::deque<Reply<SnapshotResult>> reads;
     std::deque<Reply<bool>> closes;
     std::vector<std::uint64_t> published;
+    std::vector<std::string> confirmed;
     std::vector<RecoveryFault> failures;
     std::optional<std::string> assigned{"M"};
     dispatch::CommandChannel channel{{}, {}};
@@ -43,7 +44,11 @@ struct RecoveryHarness {
             [this](const Mission& current, const auto&) -> std::optional<RecoveryInput> {
                 return RecoveryInput{current, trip.job, {}};
             },
-            [this](const auto&, std::uint64_t version) { published.push_back(version); return true; },
+            [this](const auto&, std::uint64_t version, const std::string& command) {
+                published.push_back(version);
+                confirmed.push_back(command);
+                return true;
+            },
             [this](const auto&, RecoveryFault error) { failures.push_back(error); }
         },
         {
@@ -102,6 +107,7 @@ TEST_CASE("A restart waits for both sources and a successful review before publi
     CHECK(s.map.state().observations.at("R6").visit == 1);
     CHECK_FALSE(s.cycle.pending("R6"));
     CHECK(s.published == std::vector<std::uint64_t>{0});
+    CHECK(s.confirmed == std::vector<std::string>{"start"});
     s.cycle.reviewed(s.map);
     CHECK(s.published.size() == 1);
 }

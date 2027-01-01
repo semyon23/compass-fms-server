@@ -13,7 +13,7 @@ struct RecoveryOwner {
     std::function<ExpectedAssignment(const std::string& robot)> assigned;
     std::function<std::optional<RecoveryInput>(const Mission&, const traffic_planning_core::PlanningEnvironment&)> input;
     // Версия ненулевая только для финала. Закрытие сверяется с записью Database независимо от ответа здесь.
-    std::function<bool(const fms::v1::MissionStatus&, std::uint64_t)> publish;
+    std::function<bool(const fms::v1::MissionStatus&, std::uint64_t, const std::string& verified_command)> publish;
     std::function<void(const std::string& robot, RecoveryFault)> report;
 };
 

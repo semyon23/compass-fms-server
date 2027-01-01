@@ -93,6 +93,15 @@ TEST_CASE("Invalid, missing or foreign Dispatch steps leave the previous documen
     CHECK(job.step_states.front().actions.empty());
 }
 
+TEST_CASE("Only a verified matching command clears an uncertain delivery in the mission trace") {
+    auto job = assigned();
+    job.trace.command = {{"commandId", "add-1"}, {"outcome", "ORDER_UNKNOWN"}};
+    const auto status = running();
+    CHECK(dispatch_status::project(job, status)->trace.command.at("outcome") == "ORDER_UNKNOWN");
+    CHECK(dispatch_status::project(job, status, "older")->trace.command.at("outcome") == "ORDER_UNKNOWN");
+    CHECK(dispatch_status::project(job, status, "add-1")->trace.command.at("outcome") == "ORDER_ACCEPTED");
+}
+
 TEST_CASE("A delayed running status cannot reverse cancellation, but a confirmed outcome wins") {
     auto job = assigned();
     REQUIRE(mission_lifecycle::request_cancel(job, 1200) == mission_lifecycle::Cancel::NotifyDispatch);
@@ -106,6 +115,7 @@ TEST_CASE("A delayed running status cannot reverse cancellation, but a confirmed
     status.mutable_finished_at()->set_seconds(3);
     const auto final = dispatch_status::project(pending, status).value();
     CHECK(final.state == "CANCELED");
+    CHECK_FALSE(final.step_states[0].waiting_for_traffic);
     CHECK(final.finished_at_ms == 3000);
     CHECK_FALSE(final.current_step);
     CHECK(dispatch_status::matches_final(final, status));

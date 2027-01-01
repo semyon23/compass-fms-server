@@ -29,7 +29,7 @@ bool read_step(StepState& target, const types::StepStatus& step) {
     target.attempts = step.attempts();
     target.started_at_ms = millis(step.started_at());
     target.finished_at_ms = millis(step.finished_at());
-    target.waiting_for_traffic = step.has_move() && step.move().waiting_for_release();
+    target.waiting_for_traffic = state == "RUNNING" && step.has_move() && step.move().waiting_for_release();
     target.actions = nlohmann::json::array();
     for (const auto& action : step.actions()) {
         if (action.action_id().empty() || action.action_type().empty() ||
@@ -43,7 +43,8 @@ bool read_step(StepState& target, const types::StepStatus& step) {
 
 } // namespace
 
-std::optional<Mission> project(const Mission& current, const types::MissionStatus& status) {
+std::optional<Mission> project(const Mission& current, const types::MissionStatus& status,
+                               std::string_view verified_command) {
     if (current.id != status.mission_id() || current.robot_id.empty() || current.robot_id != status.robot_id() ||
         current.steps.empty() || current.steps.size() != current.step_states.size() ||
         current.steps.size() != static_cast<std::size_t>(status.steps_size()) ||
@@ -74,6 +75,10 @@ std::optional<Mission> project(const Mission& current, const types::MissionStatu
         next.error = MissionError{suffix(types::MissionErrorCode_Name(status.error().code()), "MISSION_ERROR_CODE_"),
                                   status.error().message()};
     }
+    auto& command = next.trace.command;
+    if (!verified_command.empty() && command.is_object() && command.value("commandId", "") == verified_command &&
+        (command.value("outcome", "") == "ORDER_UNKNOWN" || command.value("outcome", "") == "ORDER_SENT"))
+        command["outcome"] = "ORDER_ACCEPTED";
     return next;
 }
 

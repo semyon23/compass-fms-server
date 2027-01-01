@@ -208,6 +208,7 @@ public:
     [[nodiscard]] bool recovering(const std::string& id) const { return recoveries_.contains(id); }
 
     [[nodiscard]] const snapshots::Observation* observation(const std::string& robot_id) const;
+    [[nodiscard]] bool needs_progress_read(const std::string& robot_id) const;
     [[nodiscard]] bool can_change_map(const std::string& id) const;
     [[nodiscard]] bool confirm_departure(const std::string& id);
     [[nodiscard]] bool tracks_robot(const std::string& id) const {
