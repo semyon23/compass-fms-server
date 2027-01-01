@@ -13,13 +13,15 @@
 
 namespace fleet_control::planning::recovery {
 
-enum class Cause { LinkLost, Restart, MissingJournal, Recheck };
+enum class Cause { LinkLost, Restart, MissingJournal, Recheck, StorageLost, StreamLost };
 
 struct Request {
     traffic_planning_core::Interruption loss;
     std::string dispatch_instance;
     std::optional<snapshots::Session> previous;
     Cause cause;
+    // Последний header, уже полученный до повторного сбоя в той же сессии.
+    std::optional<std::uint32_t> last_header{};
 };
 
 // Владелец карты меняет объект при каждом разрыве. Старый ответ не получит новое разрешение.

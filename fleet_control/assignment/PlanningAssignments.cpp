@@ -26,8 +26,10 @@ std::set<std::string> drop_robots(const Mission& job, const MissionCatalog& cata
     return excluded;
 }
 
-core::MissionRequest request(const Mission& job, const traffic_planning_core::TransportNetwork& network,
-                             const requirements::Stations& stations) {
+} // namespace
+
+core::MissionRequest mission_request(const Mission& job, const traffic_planning_core::TransportNetwork& network,
+                                     const requirements::Stations& stations) {
     std::vector<std::string> targets;
     for (const auto& step : job.steps) targets.push_back(step.node_id);
     const auto arrivals = mission_arrivals(network, targets);
@@ -42,6 +44,8 @@ core::MissionRequest request(const Mission& job, const traffic_planning_core::Tr
     result.requirements = requirements::read_steps(job, *arrivals, stations);
     return result;
 }
+
+namespace {
 
 MissionCatalog::Decisions decisions(const Applied& group, snapshots::ClockSample now, std::uint64_t revision) {
     MissionCatalog::Decisions result{group.source.environment.map_id, revision, now.wall.time_since_epoch().count(), {}, {}};
@@ -72,7 +76,7 @@ Projection project(const traffic_planning_core::PlanningEnvironment& environment
     for (const auto* job : catalog.queued_on(environment.id.map_id)) {
         try {
             const auto excluded = drop_robots(*job, catalog);
-            result.queue.missions.push_back(request(*job, environment.network(), stations));
+            result.queue.missions.push_back(mission_request(*job, environment.network(), stations));
             for (const auto& robot : excluded)
                 result.queue.constraints.push_back({job->id, robot, "DROP_SOURCE"});
         } catch (const std::invalid_argument& issue) {

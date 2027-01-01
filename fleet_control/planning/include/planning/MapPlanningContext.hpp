@@ -113,15 +113,19 @@ public:
     [[nodiscard]] const auto& state() const { return *state_; }
     [[nodiscard]] bool running() const { return static_cast<bool>(running_); }
     [[nodiscard]] bool has_replacement() const { return static_cast<bool>(replacement_); }
-    [[nodiscard]] bool can_replace() const { return inputs_available_ && replacement_ && recoveries_.empty(); }
+    [[nodiscard]] bool can_replace() const {
+        return inputs_available_ && !inventory_missing_ && replacement_ && recoveries_.empty();
+    }
     [[nodiscard]] bool inputs_available() const { return inputs_available_; }
     // Реестр, документ карты и наблюдения должны быть согласованы до нового расчёта.
     void set_inputs_available(bool available);
+    // До получения полного списка обязательств могут быть неизвестны даже номера роботов.
+    void require_inventory(bool required);
     [[nodiscard]] MapResult<> publish_environment(traffic_planning_core::PlanningEnvironment prepared);
     [[nodiscard]] bool needs_review() const { return dirty_ || traffic_pending_; }
     [[nodiscard]] bool needs_assignment() const {
-        return inputs_available_ && assignment_pending_ && !queue_.missions.empty() && !replacement_ && !running_ &&
-               !recovery_ready() && state_->unreconciled.empty();
+        return inputs_available_ && !inventory_missing_ && assignment_pending_ && !queue_.missions.empty() &&
+               !replacement_ && !running_ && !recovery_ready() && state_->unreconciled.empty();
     }
     [[nodiscard]] auto review_at() const { return review_at_; }
     [[nodiscard]] std::uint64_t input_revision() const { return input_revision_; }
@@ -135,7 +139,8 @@ public:
     }
 
     [[nodiscard]] bool needs_validation() const {
-        return inputs_available_ && pending_validation_ && !replacement_ && !running_ && !recovery_ready();
+        return inputs_available_ && !inventory_missing_ && pending_validation_ && !replacement_ && !running_ &&
+               !recovery_ready();
     }
     [[nodiscard]] auto validated_movements() const { return validated_; }
     [[nodiscard]] MapResult<Calculation> begin_validation(snapshots::SnapshotContext settings,
@@ -154,7 +159,11 @@ public:
                                                                dispatch::Report report, snapshots::Milliseconds now);
 
     [[nodiscard]] MapResult<recovery::Tickets> restart(const std::string& instance, std::span<const std::string> roster,
-                                                        snapshots::Milliseconds now);
+                                                        snapshots::Milliseconds now,
+                                                        recovery::Cause cause = recovery::Cause::Restart);
+    [[nodiscard]] bool recovered(const recovery::Ticket& ticket) const;
+    [[nodiscard]] bool recovery_staged(const recovery::Ticket& ticket) const;
+    [[nodiscard]] bool can_resume(const recovery::Ticket& ticket) const;
     [[nodiscard]] const std::string& dispatch_instance() const { return dispatch_instance_; }
     [[nodiscard]] MapResult<recovery::Ticket> interrupt(const std::string& robot, std::string instance,
                                                          snapshots::Milliseconds now, recovery::Cause cause);
@@ -244,6 +253,7 @@ private:
     struct Robot {
         snapshots::ObservationHistory history;
         std::optional<PendingCommand> pending{};
+        recovery::Ticket restored_by{};
         std::optional<SettledCommand> settled{};
         snapshots::AssignmentAccess access{};
         std::optional<assignment::Binding> binding{};
@@ -291,6 +301,7 @@ private:
     };
     std::map<std::string, Recovery> recoveries_;
     std::string dispatch_instance_;
+    bool inventory_missing_{};
     [[nodiscard]] MapResult<recovery::Tickets> interrupt_group(const std::set<std::string>& ids,
         const std::string& instance, snapshots::Milliseconds now, recovery::Cause cause);
     [[nodiscard]] std::optional<snapshots::Session> previous_session(const std::string& id) const;
@@ -357,6 +368,7 @@ private:
     [[nodiscard]] MapResult<Calculation> start(Purpose purpose, snapshots::SnapshotContext settings,
                                                dispatch::Mode mode = dispatch::Mode::Observe);
     [[nodiscard]] bool may_move(const assignment::Binding& binding) const {
+        if (inventory_missing_) return false;
         if (!may_move_) return true;
         const auto& robot = robots_.at(binding.assignment.candidate.robot_id);
         return may_move_(binding, robot.move ? assignment::MoveKind::Continue : assignment::MoveKind::Start);

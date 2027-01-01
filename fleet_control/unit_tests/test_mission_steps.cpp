@@ -2,6 +2,7 @@
 #include "fleet/CommandJournal.hpp"
 #include "fleet/DispatchMission.hpp"
 #include "fleet/ExecutionRecovery.hpp"
+#include "fleet/RecoverySnapshot.hpp"
 #include "planning/assignment/Itinerary.hpp"
 #include "planning/tests/AssignmentFixture.hpp"
 
@@ -353,8 +354,15 @@ TEST_CASE("A restart between steps uses the active grant even before the first E
     cp.mutable_status()->mutable_steps(0)->set_state(api::STEP_STATE_FAILED);
     CHECK_FALSE(recover());
     *cp.mutable_status() = trip.live.status();
-    auto evidence = recover().value();
-    restored.stage_recovery(ticket, std::move(evidence), fixture::arrival, 500ms).value();
+    REQUIRE(recover());
+    trip.job.step_states.resize(trip.job.steps.size());
+    const dispatch::RecoveryInput input{trip.job, trip.request_data, {}};
+    dispatch::ExecutionRead read{trip.rows, cp, trip.live, trip.job, {}};
+    auto checked = dispatch::verify_execution(ticket, inventory, read, trip.state, restored.environment(), &input);
+    REQUIRE(checked);
+    REQUIRE(checked->status);
+    CHECK(checked->status->current_node_id() == cp.grant_step());
+    restored.stage_recovery(ticket, std::move(checked->evidence), fixture::arrival, 500ms).value();
     CHECK_FALSE(calculate_steps(restored));
     REQUIRE(restored.binding("R6"));
     CHECK(restored.binding("R6")->step.index == static_cast<std::size_t>(index));

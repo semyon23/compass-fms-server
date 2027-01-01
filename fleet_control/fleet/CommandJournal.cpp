@@ -128,6 +128,20 @@ bool read_path(const traffic::PlanningEnvironment& environment, const assignment
     return route::check_recorded(environment, path, route).has_value();
 }
 
+bool matches_legacy_prefix(const Json& proof, const journal::Grant& grant) {
+    if (!proof.contains("legacy_nodes") && !proof.contains("legacy_edges")) return true;
+    const auto& route = grant.effective.nodes(static_cast<int>(grant.step_index)).move();
+    const auto& nodes = proof.at("legacy_nodes");
+    const auto& edges = proof.at("legacy_edges");
+    if (!nodes.is_array() || !edges.is_array() || nodes.size() != route.released_nodes() ||
+        edges.size() + 1 != nodes.size()) return false;
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes.at(i) != route.nodes(static_cast<int>(i)).node_id() ||
+            (i && edges.at(i - 1) != route.edges(static_cast<int>(i - 1)).edge_id())) return false;
+    }
+    return true;
+}
+
 bool initial(const Record& row, journal::History& history) {
     auto& add = history.accepted;
     if (row.kind() != db::CONTROL_COMMAND_KIND_ADD_MISSION || !row.move_node_id().empty() ||
@@ -303,6 +317,11 @@ journal::replay(const traffic::PlanningEnvironment& environment, const mission_p
                 return invalid;
         } else if (!extend(row, *history.previous, history.latest)) return invalid;
         if (!read_path(environment, history.binding, history.latest)) return invalid;
+        try {
+            if (!matches_legacy_prefix(entry.json, history.latest)) return invalid;
+        } catch (const Json::exception&) {
+            return invalid;
+        }
     }
     return history;
 }

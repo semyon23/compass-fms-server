@@ -17,6 +17,10 @@ struct Projection {
     Deferred deferred;
 };
 
+[[nodiscard]] mission_planning_core::MissionRequest
+mission_request(const Mission& job, const traffic_planning_core::TransportNetwork& network,
+                const requirements::Stations& stations);
+
 [[nodiscard]] Projection project(const traffic_planning_core::PlanningEnvironment& environment,
                                  const requirements::Stations& stations, const MissionCatalog& catalog);
 

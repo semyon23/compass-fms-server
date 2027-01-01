@@ -162,23 +162,60 @@ TEST_CASE("Admission and map freshness are checked again after COMMIT") {
 }
 
 TEST_CASE("Recovery uses an explicit scoped envelope around the original command") {
-    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    PlanningRegistry registry{traffic::BaseHorizon{8., 4.}};
     Exchange io{to_c(registry)};
     io.permit.recovery = dispatch::RecoveryPermit{17, 41};
     io.permit.add_attempt = 5;
+    SECTION("scoped Add with a moving base is deferred") {
+        io.plan(0);
+        CHECK(io.writes.empty());
+        CHECK(io.sends.empty());
+    }
+    SECTION("scoped extension of the existing order") {
+        auto live = running(io.map);
+        live.set_add_attempt(5);
+        io.plan();
+        io.reads.at(0).finish(live);
+        io.writes.at(0).finish(Storage::Open);
+        REQUIRE(io.scopes.at(0));
+        const auto& scope = *io.scopes.front();
+        CHECK(scope.robot_epoch() == 41);
+        CHECK(scope.revision() == 17);
+        CHECK(scope.robot_id() == "R6");
+        CHECK(scope.instance_id() == "dispatch-1");
+        CHECK(scope.add_attempt() == 5);
+        io.sends.at(0).finish(std::monostate{});
+        CHECK(io.sends.size() == 1);
+        REQUIRE(io.reads.size() == 2);
+        CHECK(io.reads.back().request.expected_add_attempt() == 5);
+    }
+}
+
+TEST_CASE("Disconnect while writing a grant only permits closing the unsent record") {
+    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    Exchange io{to_c(registry)};
+    io.plan();
+    io.channel.suspend("R6");
+    CHECK_FALSE(io.channel.journal_ready("R6"));
+    io.writes.at(0).finish(Storage::Open);
+    CHECK(io.sends.empty());
+    io.discards.at(0).finish(true);
+    CHECK(io.channel.journal_ready("R6"));
+    CHECK_FALSE(io.channel.resume(io.map, {}));
+}
+
+TEST_CASE("Disconnect after transmission fences delayed callbacks") {
+    PlanningRegistry registry{traffic::BaseHorizon{3., 2.}};
+    Exchange io{to_c(registry)};
     io.plan();
     io.writes.at(0).finish(Storage::Open);
-    REQUIRE(io.scopes.at(0));
-    const auto& scope = *io.scopes.front();
-    CHECK(scope.robot_epoch() == 41);
-    CHECK(scope.revision() == 17);
-    CHECK(scope.robot_id() == "R6");
-    CHECK(scope.instance_id() == "dispatch-1");
-    CHECK(scope.add_attempt() == 5);
-    io.sends.at(0).finish(std::monostate{});
-    CHECK(io.sends.size() == 1);
-    REQUIRE(io.reads.size() == 1);
-    CHECK(io.reads.front().request.expected_add_attempt() == 5);
+    io.channel.suspend("R6");
+    io.sends.at(0).finish(admitted());
+    io.channel.status("dispatch-1", admitted().status());
+    CHECK(io.events.empty());
+    CHECK(io.map.state().reservations.robots.at("R6").route->pending);
+    CHECK(io.discards.empty());
+    CHECK(io.channel.journal_ready("R6"));
 }
 
 TEST_CASE("A matching early mission status and fresh State settle a command exactly once") {

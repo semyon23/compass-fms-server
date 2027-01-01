@@ -89,6 +89,10 @@ public:
     void cancel(Destination target, std::uint32_t add_attempt);
     // Повторяет только запись, закрытие неотправленного или чтение. Повторной передачи нет.
     void review(const std::string& robot);
+    // Сначала перекрываем выдачу. Уже начатый Put должен закончиться или быть сверён.
+    void suspend(const std::string& robot);
+    [[nodiscard]] bool journal_ready(const std::string& robot) const;
+    [[nodiscard]] bool resume(const MapPlanningContext& map, const recovery::Ticket& ticket);
     // Только после подтверждения CloseMissionCommands. Сама карта здесь не изменяется.
     [[nodiscard]] bool closed(const MapPlanningContext& map,
                               const fms::database::v1::CloseMissionCommandsRequest& acknowledged);

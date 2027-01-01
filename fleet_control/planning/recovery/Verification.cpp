@@ -16,8 +16,14 @@ bool valid_session(const recovery::Request& request, const snapshots::StateStamp
     if (!request.previous || request.previous->dispatch_instance != session.dispatch_instance) return true;
     if (session.observation_epoch != request.previous->observation_epoch)
         return session.observation_epoch > request.previous->observation_epoch;
-    // Только повторная сверка без разрыва допускает ту же сессию Dispatch.
-    return request.cause == recovery::Cause::Recheck && before && stamp.header_id > before->state.stamp.header_id;
+    // Сбой Database или подписки Control не меняет сессию робота в Dispatch.
+    const bool continuous = request.cause == recovery::Cause::Recheck ||
+                            request.cause == recovery::Cause::StorageLost ||
+                            request.cause == recovery::Cause::StreamLost;
+    if (!continuous) return false;
+    if (request.last_header && stamp.header_id <= *request.last_header) return false;
+    if (!before || before->state.stamp.session != session) return request.last_header.has_value();
+    return stamp.header_id > before->state.stamp.header_id;
 }
 
 bool stationary(const snapshots::MotionFacts& facts) {

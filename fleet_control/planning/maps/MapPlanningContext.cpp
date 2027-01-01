@@ -146,7 +146,7 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     if (!dispatch_instance_.empty() && settings.dispatch_instance != dispatch_instance_)
         return std::unexpected(PlanningFailure{snapshots::Issue::WrongSession});
     if ((purpose == Purpose::Assignment && !state_->unreconciled.empty()) ||
-        (purpose != Purpose::Traffic && recovery_ready()))
+        (purpose != Purpose::Traffic && (inventory_missing_ || recovery_ready())))
         return std::unexpected(PlanningFailure{MapFailure::RecoveryRequired});
     const bool replacing = purpose == Purpose::Replacement;
     const auto& target = replacing ? replacement_ : environment_;
@@ -202,11 +202,12 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     work.command_mode = mode;
     work.start_tolerance_m = settings.idle_tolerance_m;
     work.state_timeout = settings.state_timeout;
-    if (horizon_ && state_->unreconciled.empty() && (purpose == Purpose::Traffic || purpose == Purpose::Validation))
+    const bool reconciled = !inventory_missing_ && state_->unreconciled.empty();
+    if (horizon_ && reconciled && (purpose == Purpose::Traffic || purpose == Purpose::Validation))
         work.admission = traffic::AdmissionOptions{.horizon = horizon_, .review_mode = traffic::BaseReviewMode::Selective};
     if (recovery_ready()) {
         if (auto result = prepare_recovery(work); !result) return std::unexpected(result.error());
-    } else if (purpose != Purpose::Assignment && state_->unreconciled.empty()) {
+    } else if (purpose != Purpose::Assignment && reconciled) {
         prepare_movements(work, settings);
     }
     if (replacing) {

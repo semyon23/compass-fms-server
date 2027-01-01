@@ -25,6 +25,7 @@ public:
     [[nodiscard]] std::optional<MapPosition> position(const std::string& id, std::uint32_t version,
                                                       const std::string& node) const;
     std::function<void(const std::string&)> on_prepared;
+    [[nodiscard]] const nlohmann::json* document(const traffic_planning_core::EnvironmentId& id) const;
     [[nodiscard]] const requirements::Stations* stations(const traffic_planning_core::EnvironmentId& id) const;
     void save(const std::string& id, std::uint32_t version, nlohmann::json document);
     void suspend(const std::string& id);

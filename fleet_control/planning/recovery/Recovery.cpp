@@ -24,6 +24,13 @@ bool covers(const traffic::PlanningState& state, const traffic::ExecutionState& 
 
 } // namespace
 
+void MapPlanningContext::require_inventory(bool required) {
+    if (inventory_missing_ == required) return;
+    inventory_missing_ = required;
+    pending_validation_.reset();
+    inputs_changed();
+}
+
 std::optional<snapshots::Session> MapPlanningContext::previous_session(const std::string& id) const {
     if (const auto prior = recoveries_.find(id); prior != recoveries_.end()) {
         if (const auto& newest = prior->second.newest) return newest->session;
@@ -35,13 +42,21 @@ std::optional<snapshots::Session> MapPlanningContext::previous_session(const std
 }
 
 MapResult<recovery::Tickets> MapPlanningContext::restart(const std::string& instance,
-    std::span<const std::string> roster, Milliseconds now) {
+    std::span<const std::string> roster, Milliseconds now, recovery::Cause cause) {
+    if (cause != recovery::Cause::Restart && cause != recovery::Cause::StorageLost &&
+        cause != recovery::Cause::StreamLost)
+        return std::unexpected(PlanningFailure{MapFailure::InvalidCommand});
     // Даже отсутствующий в новом списке робот мог получить команду до перезапуска.
     std::set<std::string> ids{roster.begin(), roster.end()};
     for (const auto& [id, robot] : robots_) ids.insert(id);
     for (const auto& [id, slot] : recoveries_) ids.insert(id);
     for (const auto& [id, rights] : state_->reservations.robots) ids.insert(id);
-    auto tickets = interrupt_group(ids, instance, now, recovery::Cause::Restart);
+    if (ids.empty() && inventory_missing_ && !instance.empty()) {
+        // На пустой по данным Control карте ещё могут быть открытые команды в Database.
+        dispatch_instance_ = instance;
+        return recovery::Tickets{};
+    }
+    auto tickets = interrupt_group(ids, instance, now, cause);
     if (tickets) dispatch_instance_ = instance;
     return tickets;
 }
@@ -72,8 +87,17 @@ MapResult<recovery::Tickets> MapPlanningContext::interrupt_group(const std::set<
             it == robots_.end() || (it->second.move && !covers(*state_, it->second.move->issued));
         const auto reason = missing ? traffic::Reconciliation::MissingHistory : traffic::Reconciliation::Disconnected;
         events.push_back({{environment_->id, ++sequence}, now, id, reason});
-        tickets.emplace(id, std::make_shared<const recovery::Request>(recovery::Request{
-            events.back(), instance, previous_session(id), cause}));
+        recovery::Request request{events.back(), instance, previous_session(id), cause};
+        if (const auto old = recoveries_.find(id); old != recoveries_.end()) {
+            const auto& prior = *old->second.ticket;
+            if (const auto& seen = old->second.newest) request.last_header = seen->header_id;
+            else request.last_header = prior.last_header;
+            // Повторная потеря хранилища не отменяет требование новой сессии после обрыва связи.
+            if ((cause == recovery::Cause::StorageLost || cause == recovery::Cause::StreamLost) &&
+                prior.cause == recovery::Cause::LinkLost && request.previous == prior.previous)
+                request.cause = recovery::Cause::LinkLost;
+        }
+        tickets.emplace(id, std::make_shared<const recovery::Request>(std::move(request)));
     }
     auto next = traffic::TrafficPlanner{}.interrupt(*state_, events);
     if (!next) return std::unexpected(PlanningFailure{next.error()});
@@ -138,6 +162,25 @@ MapResult<> MapPlanningContext::stage_recovery(const recovery::Ticket& ticket, r
     return {};
 }
 
+bool MapPlanningContext::recovered(const recovery::Ticket& ticket) const {
+    if (!ticket) return false;
+    const auto& id = ticket->loss.robot_id;
+    const auto it = robots_.find(id);
+    return it != robots_.end() && !recovering(id) && it->second.restored_by == ticket;
+}
+
+bool MapPlanningContext::recovery_staged(const recovery::Ticket& ticket) const {
+    if (!ticket) return false;
+    const auto it = recoveries_.find(ticket->loss.robot_id);
+    return it != recoveries_.end() && it->second.ticket == ticket && it->second.staged.has_value();
+}
+
+bool MapPlanningContext::can_resume(const recovery::Ticket& ticket) const {
+    if (inventory_missing_ || !recovered(ticket)) return false;
+    const auto& robot = robots_.at(ticket->loss.robot_id);
+    return robot.verified && !robot.expired && !robot.completion && !robot.recovery_hold && !robot.pending;
+}
+
 const recovery::Completion* MapPlanningContext::recovered_completion(const std::string& id) const {
     const auto it = robots_.find(id);
     if (it == robots_.end() || recovering(id) || !it->second.completion) return nullptr;
@@ -177,7 +220,9 @@ MapResult<> MapPlanningContext::prepare_recovery(MapCalculation& work) const {
 
 void MapPlanningContext::finish_recovery(const MapCalculation& work) {
     for (const auto& [id, reply] : work.inputs.traffic.reconnections) {
-        auto& robot = recoveries_.at(id).staged->robot;
+        auto& slot = recoveries_.at(id);
+        auto& robot = slot.staged->robot;
+        robot.restored_by = slot.ticket;
         if (robot.binding) {
             const auto& mission = robot.binding->mission.mission_id;
             std::erase_if(queue_.missions, [&](const auto& job) { return job.mission_id == mission; });

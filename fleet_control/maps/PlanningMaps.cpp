@@ -73,6 +73,10 @@ void PlanningMaps::remove(const std::string& id) {
     report_(id, "removed map still has unresolved obligations");
 }
 
+const nlohmann::json* PlanningMaps::document(const traffic_planning_core::EnvironmentId& id) const {
+    return stations(id) ? &floors_.at(id.map_id).document : nullptr;
+}
+
 const requirements::Stations* PlanningMaps::stations(const traffic_planning_core::EnvironmentId& id) const {
     const auto entry = floors_.find(id.map_id);
     if (entry == floors_.end()) return nullptr;

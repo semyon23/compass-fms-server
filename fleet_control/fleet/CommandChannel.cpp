@@ -5,7 +5,9 @@
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 
+#include <algorithm>
 #include <map>
+#include <set>
 #include <type_traits>
 #include <utility>
 
@@ -73,7 +75,17 @@ bool same_session(const Operation& op, const std::optional<Admission>& current) 
 }
 
 bool valid(const Admission& permit) {
-    return !permit.instance.empty() && (!permit.recovery || permit.recovery->robot_epoch != 0);
+    return !permit.instance.empty() &&
+           (!permit.recovery || (permit.recovery->revision && permit.recovery->robot_epoch));
+}
+
+// Тот же ограниченный формат, который проверяет FleetRegistry::motion_guard.
+bool scoped_extension(const wire::GetMissionResponse& current) {
+    if (current.mission().nodes_size() != 1) return false;
+    const auto& step = current.mission().nodes(0);
+    const auto empty = [](const auto& item) { return item.actions().empty(); };
+    return step.has_move() && step.on_failure() != fms::v1::FAILURE_ACTION_RETRY &&
+           std::ranges::all_of(step.move().nodes(), empty) && std::ranges::all_of(step.move().edges(), empty);
 }
 
 Transport::Record cancellation(const Destination& target, std::uint32_t attempt) {
@@ -108,6 +120,7 @@ struct CommandChannel::State : std::enable_shared_from_this<State> {
     Transport transport;
     Flights motions;
     Flights stops;
+    std::set<std::string> suspended;
 
     State(ChannelOwner hooks, Transport rpc) : owner(std::move(hooks)), transport(std::move(rpc)) {}
 
@@ -160,11 +173,14 @@ std::vector<Selection> CommandChannel::State::select(const Offers& offers, Batch
     const auto& id = offers.environment->id;
     for (const auto& [robot, draft] : offers.commands) {
         const auto prior = find_flight(motions, robot);
-        if (!draft || (prior && prior->phase != Phase::Settled) || stops.contains(robot)) continue;
+        if (!draft || suspended.contains(robot) || (prior && prior->phase != Phase::Settled) || stops.contains(robot)) continue;
         Destination target{id.map_id, static_cast<std::uint32_t>(id.map_version), robot,
                            draft->binding.mission.mission_id};
         const auto permit = owner.lookup(target);
         if (!permit || !valid(*permit) || permit->cancelling || permit->instance != draft->dispatch_instance) continue;
+        // В особом режиме Dispatch разрешает Add только со стартовым узлом.
+        // Первую движущуюся base откладываем до завершения сверки.
+        if (permit->recovery && !draft->previous) continue;
         auto key = new_id();
         Offers single{offers.source, offers.checked_on, offers.environment, {{robot, draft}}};
         batch.emplace(key, Candidate{std::move(target), *permit, std::move(single)});
@@ -197,7 +213,7 @@ void CommandChannel::State::prepare(const Flight& op, Offers offer) {
     }
     transport.read(observation(*op), next<Observation>(op,
         [offer = std::move(offer)](State& self, MapPlanningContext& map, const Flight& flight, Observation current) {
-            if (!current) {
+            if (!current || (flight->admission.recovery && !scoped_extension(*current))) {
                 self.ready(map, flight, std::unexpected(Issue::WrongExecution));
                 return;
             }
@@ -237,6 +253,11 @@ void CommandChannel::State::saved(MapPlanningContext& map, const Flight& op, Sto
         return;
     }
     if (op->cancellation()) {
+        if (suspended.contains(op->target.robot)) {
+            op->phase = Phase::Held;
+            notify(op, Attention::ReconciliationRequired);
+            return;
+        }
         read(op);
         return;
     }
@@ -349,7 +370,7 @@ void CommandChannel::State::cancel(Destination target, std::uint32_t attempt) {
     const auto permit = owner.lookup(target);
     if (target.robot.empty() || target.map.empty() || !target.version || target.mission.empty() ||
         !permit || !permit->cancelling || !valid(*permit) || permit->add_attempt != attempt ||
-        stops.contains(target.robot)) return;
+        stops.contains(target.robot) || suspended.contains(target.robot)) return;
     const auto motion = find_flight(motions, target.robot);
     if (motion && motion->target == target && motion->admission.add_attempt == attempt && !motion->transmitted) {
         motion->withdraw = true;
@@ -406,13 +427,14 @@ runtime::CommandSelection CommandChannel::commands() const {
 
 void CommandChannel::status(std::string instance, fms::v1::MissionStatus update) {
     const auto op = find_flight(state_->motions, update.robot_id());
-    if (!op || !op->transmitted || op->target.mission != update.mission_id() || op->admission.instance != instance)
-        return;
+    if (!op || state_->suspended.contains(update.robot_id()) || !op->transmitted ||
+        op->target.mission != update.mission_id() || op->admission.instance != instance) return;
     const bool posted = state_->owner.post(
         [weak = state_->weak_from_this(), op, instance = std::move(instance),
          update = std::move(update)](MapPlanningContext& map) {
             auto self = weak.lock();
-            if (!self || !self->current(op) || !same_session(*op, self->owner.lookup(op->target))) return;
+            if (!self || self->suspended.contains(op->target.robot) || !self->current(op) ||
+                !same_session(*op, self->owner.lookup(op->target))) return;
             const auto result = op->prepared->observe(map, op->ticket, instance, update, self->owner.now());
             if (result) self->feedback(op, result);
         });
@@ -421,7 +443,7 @@ void CommandChannel::status(std::string instance, fms::v1::MissionStatus update)
 
 void CommandChannel::state_received(MapPlanningContext& map, const std::string& robot) {
     const auto op = find_flight(state_->motions, robot);
-    if (!op || !op->transmitted || op->phase == Phase::Settled) return;
+    if (!op || state_->suspended.contains(robot) || !op->transmitted || op->phase == Phase::Settled) return;
     if (const auto outcome = map.settled_command(op->ticket)) state_->feedback(op, *outcome);
 }
 
@@ -434,8 +456,40 @@ void CommandChannel::review(const std::string& robot) {
         if (!op) continue;
         if (op->phase == Phase::SaveUncertain) state_->save(op);
         else if (op->phase == Phase::DiscardUncertain) state_->discard(op);
-        else if (op->phase == Phase::Monitoring || op->phase == Phase::ReadUnavailable) state_->read(op);
+        else if (!state_->suspended.contains(robot) &&
+                 (op->phase == Phase::Monitoring || op->phase == Phase::ReadUnavailable)) state_->read(op);
     }
+}
+
+void CommandChannel::suspend(const std::string& robot) {
+    state_->suspended.insert(robot);
+    if (auto op = find_flight(state_->motions, robot)) {
+        if (!op->transmitted) op->withdraw = true;
+        else {
+            ++op->sequence;
+            op->phase = Phase::Held;
+        }
+    }
+    const auto stop = find_flight(state_->stops, robot);
+    if (stop && stop->phase != Phase::Saving && stop->phase != Phase::SaveUncertain) {
+        ++stop->sequence;
+        stop->phase = Phase::Held;
+    }
+}
+
+bool CommandChannel::journal_ready(const std::string& robot) const {
+    const auto motion = find_flight(state_->motions, robot);
+    const auto stop = find_flight(state_->stops, robot);
+    return (!motion || motion->transmitted) && (!stop || stop->phase == Phase::Held);
+}
+
+bool CommandChannel::resume(const MapPlanningContext& map, const recovery::Ticket& ticket) {
+    if (!map.can_resume(ticket)) return false;
+    const auto& robot = ticket->loss.robot_id;
+    if (!state_->suspended.contains(robot) || !journal_ready(robot) || state_->stops.contains(robot)) return false;
+    state_->motions.erase(robot);
+    state_->suspended.erase(robot);
+    return true;
 }
 
 bool CommandChannel::closed(const MapPlanningContext& map, const db::CloseMissionCommandsRequest& acknowledged) {
@@ -450,6 +504,7 @@ bool CommandChannel::closed(const MapPlanningContext& map, const db::CloseMissio
     }
     state_->motions.erase(robot);
     state_->stops.erase(robot);
+    state_->suspended.erase(robot);
     return true;
 }
 
