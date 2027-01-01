@@ -53,6 +53,19 @@ TEST_CASE("Only a live State with a matching passport can seed the Control obser
     CHECK(std::get<Problem>(result.error()).issue == expected);
 }
 
+TEST_CASE("State power distinguishes missing, zero, invalid and charging with passport thresholds") {
+    auto status = live_robot();
+    CHECK_FALSE(read_live_state("dispatch", profile(), status).value().facts.charge_percent);
+    status.mutable_power()->set_state_of_charge(0.);
+    status.mutable_power()->set_charging(true);
+    const auto sample = read_live_state("dispatch", profile(), status).value();
+    CHECK(sample.facts.charge_percent == 0.);
+    CHECK(sample.facts.charging);
+    CHECK(sample.facts.charging_limits == profile().charging);
+    status.mutable_power()->set_state_of_charge(101.);
+    CHECK_FALSE(read_live_state("dispatch", profile(), status));
+}
+
 TEST_CASE("The wire sample preserves header zero, reception time and optional velocity components") {
     auto status = live_robot();
     auto* observed = status.mutable_observed_order();

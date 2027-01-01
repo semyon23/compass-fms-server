@@ -54,6 +54,27 @@ std::string string_from(const json& value) {
     return value.is_null() ? std::string{} : value.get<std::string>();
 }
 
+const char* service_name(ServiceKind kind) {
+    switch (kind) {
+    case ServiceKind::ClearPath: return "CLEAR_PATH";
+    case ServiceKind::Parking: return "PARKING";
+    case ServiceKind::Charging: return "CHARGING";
+    }
+    throw std::invalid_argument("invalid service kind");
+}
+
+ServiceOrder read_service(const json& value) {
+    const auto& type = value.at("type");
+    for (const auto kind : {ServiceKind::ClearPath, ServiceKind::Parking, ServiceKind::Charging}) {
+        if (type != service_name(kind)) continue;
+        const auto& version = value.at("mapVersion");
+        if (!version.is_number_unsigned() || version == 0) break;
+        return {kind, value.at("approach").get<std::string>(), value.at("waitingFor").get<std::string>(),
+                version.get<std::uint64_t>()};
+    }
+    throw std::invalid_argument("invalid service order");
+}
+
 }  // namespace
 
 const char* priority_name(uint32_t priority) {
@@ -80,7 +101,7 @@ bool valid_equipment(const std::vector<std::string>& codes) {
 }
 
 bool same_request(const Mission& a, const Mission& b) {
-    if (a.name != b.name || a.map_id != b.map_id || a.priority != b.priority ||
+    if (a.service != b.service || a.name != b.name || a.map_id != b.map_id || a.priority != b.priority ||
         a.required_equipment != b.required_equipment ||
         a.requested_robot_id != b.requested_robot_id || a.yield_from != b.yield_from ||
         a.transit_yield != b.transit_yield || a.steps.size() != b.steps.size()) {
@@ -131,6 +152,9 @@ json mission_json(const Mission& mission) {
         {"updatedAt", iso(mission.updated_at_ms)},
         {"createdBy", nullptr},   // авторизации пока нет
     };
+    if (const auto& trip = mission.service)
+        document["service"] = {{"type", service_name(trip->kind)}, {"approach", trip->approach},
+                               {"waitingFor", trip->waiting_for}, {"mapVersion", trip->map_version}};
     if (!mission.required_equipment.empty()) document["requiredEquipment"] = mission.required_equipment;
     if (mission.confirmed_skips) document["confirmedSkips"] = mission.confirmed_skips;
     if (!mission.yield_from.empty()) document["yieldFrom"] = mission.yield_from;
@@ -145,6 +169,7 @@ Mission mission_from_json(const json& doc) {
     Mission mission;
     mission.id = doc.at("id").get<std::string>();
     mission.name = doc.at("name").get<std::string>();
+    if (doc.contains("service")) mission.service = read_service(doc.at("service"));
     mission.map_id = doc.at("mapId").get<std::string>();
     const auto priority = priority_from_name(doc.at("priority").get<std::string>());
     if (!priority) throw std::invalid_argument("invalid mission priority");

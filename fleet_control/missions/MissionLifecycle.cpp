@@ -91,6 +91,16 @@ bool valid_active(const Mission& mission) {
         !valid_equipment(mission.required_equipment) ||
         mission.finished_at_ms || mission.steps.empty() || mission.step_states.size() != mission.steps.size())
         return false;
+    if (const auto& trip = mission.service) {
+        if (mission.requested_robot_id.empty() || !mission.yield_from.empty() || mission.transit_yield ||
+            trip->approach.empty() || !trip->map_version || mission.steps.size() != 1 ||
+            (trip->kind == ServiceKind::ClearPath) != !trip->waiting_for.empty()) return false;
+        const auto& actions = mission.steps.front().actions;
+        if (trip->kind == ServiceKind::Charging) {
+            if (!actions.is_array() || actions.size() != 1 || !actions.front().contains("actionType") ||
+                actions.front().at("actionType") != "startCharging") return false;
+        } else if (!actions.empty()) return false;
+    }
     if (mission.current_step && (*mission.current_step < 0 ||
         static_cast<std::size_t>(*mission.current_step) >= mission.steps.size())) return false;
     const auto& state = mission.state;

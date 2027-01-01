@@ -37,6 +37,7 @@ struct ChargingLimits {
     std::optional<double> minimum_percent;
     std::optional<double> maximum_percent;
     std::optional<std::chrono::seconds> minimum_time;
+    bool operator==(const ChargingLimits&) const = default;
 };
 
 struct LoadReference {

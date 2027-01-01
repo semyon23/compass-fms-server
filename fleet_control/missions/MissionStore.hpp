@@ -36,9 +36,10 @@ public:
     bool creating(const std::string& id) const { return creations_.pending(id) || reconciling_.contains(id); }
     bool known(const std::string& id) const { return creating(id) || catalog_.latest(id); }
 
-    // Новая миссия. Ответ — когда она записана в базу: оператору нельзя сказать «принято»,
-    // а после перезапуска миссию потерять. Не записалась — её нет и в памяти
-    asio::awaitable<grpc::Status> create(Mission mission);
+    // Успех возвращаем только после записи. При потере ответа отдельно проверяем наличие документа.
+    // Об отсутствии сообщаем только после подтверждения Database.
+    using MissingAfterReconciliation = std::function<void(const Mission&)>;
+    asio::awaitable<grpc::Status> create(Mission mission, MissingAfterReconciliation missing = {});
 
     // Сначала последняя версия Control, включая ещё не подтверждённый итог, затем база. Нет нигде — OK и nullopt
     asio::awaitable<std::pair<grpc::Status, std::optional<Mission>>> get(std::string id);
@@ -63,7 +64,7 @@ private:
     asio::awaitable<void> write_loop();
     asio::awaitable<grpc::Status> save_new(const Mission& mission);
     asio::awaitable<bool> write(const MissionCatalog::Write& change);
-    asio::awaitable<void> reconcile_creation(Mission mission);
+    asio::awaitable<void> reconcile_creation(Mission mission, MissingAfterReconciliation missing);
 
     using Signal = asio::experimental::channel<void(boost::system::error_code)>;
 

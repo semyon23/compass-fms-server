@@ -134,6 +134,16 @@ MapResult<Calculation> MapPlanningContext::begin_replacement(snapshots::Snapshot
     return start(Purpose::Replacement, std::move(settings));
 }
 
+snapshots::RobotFrame MapPlanningContext::Robot::planning_frame(const traffic::PlanningEnvironment& target) const {
+    auto result = frame();
+    if (binding && !binding_stopped && !awaiting_pick_state && binding->expects_pick() && !load) {
+        const auto& shape = *result.observation.state.robot.motion.geometry;
+        const auto profile = target.profiles().find(shape.profile_id);
+        if (profile != target.profiles().end()) result.pending_loads = profile->second.possible_loads;
+    }
+    return result;
+}
+
 MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::SnapshotContext settings,
                                                    dispatch::Mode mode) {
     if (!inputs_available_) return std::unexpected(PlanningFailure{MapFailure::IncompleteInputs});
@@ -152,23 +162,13 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
     const auto& target = replacing ? replacement_ : environment_;
     std::vector<snapshots::RobotFrame> frames;
     frames.reserve(robots_.size() + recoveries_.size());
-    const auto add_frame = [&](const Robot& robot) -> snapshots::RobotFrame& {
-        auto& frame = frames.emplace_back(robot.frame());
-        if (robot.binding && !robot.binding_stopped && !robot.awaiting_pick_state &&
-            robot.binding->expects_pick() && !robot.load) {
-            const auto& shape = *frame.observation.state.robot.motion.geometry;
-            const auto profile = target->profiles().find(shape.profile_id);
-            if (profile != target->profiles().end()) frame.pending_loads = profile->second.possible_loads;
-        }
-        return frame;
-    };
     std::vector<traffic::ExecutionId> retired;
     for (const auto& [id, robot] : robots_) {
         if (recovering(id)) continue;
         if (!robot.verified) return std::unexpected(PlanningFailure{MapFailure::UnverifiedRobot, id});
         if (robot.awaiting_load_state(*state_))
             return std::unexpected(PlanningFailure{MapFailure::AwaitingLoadState, id});
-        auto& frame = add_frame(robot);
+        auto& frame = frames.emplace_back(robot.planning_frame(*target));
         if (robot.retired) retired.push_back(*robot.retired);
         if (replacing && frame.move) frame.move->issued.id.environment = target->id;
     }
@@ -180,7 +180,7 @@ MapResult<Calculation> MapPlanningContext::start(Purpose purpose, snapshots::Sna
             slot.staged.reset();
             continue;
         }
-        add_frame(robot);
+        frames.push_back(robot.planning_frame(*target));
         if (robot.retired) retired.push_back(*robot.retired);
     }
 

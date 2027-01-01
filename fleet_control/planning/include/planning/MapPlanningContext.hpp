@@ -6,6 +6,7 @@
 #include "planning/movement/Review.hpp"
 #include "planning/movement/Status.hpp"
 #include "planning/recovery/Recovery.hpp"
+#include "planning/service/Frame.hpp"
 #include "planning/snapshots/BuildSnapshots.hpp"
 
 #include <cstdint>
@@ -131,6 +132,13 @@ public:
     [[nodiscard]] std::uint64_t input_revision() const { return input_revision_; }
     [[nodiscard]] metrics::Observations observation_metrics() const { return observations_.totals(); }
     [[nodiscard]] bool has_paused_assignment() const { return static_cast<bool>(paused_); }
+    [[nodiscard]] MapResult<service::Frame> service_frame(snapshots::SnapshotContext settings,
+                                                           snapshots::MissionQueue work);
+    [[nodiscard]] bool service_current(const service::Frame& frame, snapshots::Milliseconds now) const;
+    [[nodiscard]] mission_planning_core::RobotSnapshot service_candidate(const std::string& robot) const;
+    [[nodiscard]] bool service_start_allowed(const std::string& robot, const std::string& mission,
+                                              snapshots::ClockSample now, snapshots::Milliseconds timeout) const;
+    [[nodiscard]] bool needs_clearance(const std::string& robot, const std::string& waiting) const;
     [[nodiscard]] bool current(const traffic_planning_core::SnapshotId& source) const;
 
     [[nodiscard]] movement::Status movement_status() const;
@@ -278,6 +286,7 @@ private:
 
         [[nodiscard]] bool state_ahead() const;
         [[nodiscard]] snapshots::RobotFrame frame() const;
+        [[nodiscard]] snapshots::RobotFrame planning_frame(const traffic_planning_core::PlanningEnvironment& target) const;
         [[nodiscard]] std::optional<movement::Hold> movement_hold(const MapCalculation& work,
                                                                   snapshots::Milliseconds timeout) const;
         [[nodiscard]] bool awaiting_load_state(const traffic_planning_core::PlanningState& state) const;

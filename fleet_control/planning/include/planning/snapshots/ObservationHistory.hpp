@@ -54,6 +54,8 @@ struct MotionFacts {
     bool interrupted{};
     bool charging{};
     bool extension_requested{};
+    std::optional<double> charge_percent{};
+    robot::ChargingLimits charging_limits{};
     bool operator==(const MotionFacts&) const = default;
 };
 

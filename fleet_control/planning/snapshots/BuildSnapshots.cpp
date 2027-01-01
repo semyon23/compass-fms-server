@@ -161,6 +161,11 @@ mission::RobotSnapshot assignment_robot(const RobotFrame& frame, bool fresh) {
         if (robot.availability == mission::Availability::Ready) {
             robot.start_node_id = facts.node_id;
             robot.allowed_mission_types = frame.access.allowed;
+            const auto critical = facts.charging_limits.critical_percent;
+            if (critical && (!facts.charge_percent || *facts.charge_percent <= *critical)) {
+                std::erase_if(robot.allowed_mission_types, [](auto type) { return type != mission::MissionType::Charging; });
+                robot.unavailability_reason = facts.charge_percent ? "CRITICAL_BATTERY" : "UNKNOWN_BATTERY";
+            }
         }
     }
     return robot;

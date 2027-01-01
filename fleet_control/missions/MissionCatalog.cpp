@@ -38,6 +38,13 @@ std::vector<const Mission*> MissionCatalog::queued_on(const std::string& map) co
     return jobs;
 }
 
+std::vector<const Mission*> MissionCatalog::services_on(const std::string& map) const {
+    std::vector<const Mission*> jobs;
+    for (const auto& [id, entry] : active_)
+        if (entry.current.map_id == map && entry.current.service) jobs.push_back(&entry.current);
+    return jobs;
+}
+
 bool MissionCatalog::bind(const Decisions& decisions) {
     if (decisions.assignments.empty() || decisions.revision != revision(decisions.map)) return false;
     auto busy = busy_robots();

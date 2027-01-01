@@ -19,6 +19,10 @@ add_library(fleet_control_planning STATIC
     assignment/Application.cpp
     assignment/Step.cpp
     assignment/Cargo.cpp
+    service/Frame.cpp
+    service/Space.cpp
+    service/Demand.cpp
+    service/Planning.cpp
     dispatch/Commands.cpp
     dispatch/Passages.cpp
     movement/Requests.cpp

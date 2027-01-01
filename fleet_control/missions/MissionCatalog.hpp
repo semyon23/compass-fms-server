@@ -38,6 +38,7 @@ public:
 
     [[nodiscard]] std::uint64_t revision(const std::string& map) const;
     [[nodiscard]] std::vector<const Mission*> queued_on(const std::string& map) const;
+    [[nodiscard]] std::vector<const Mission*> services_on(const std::string& map) const;
     [[nodiscard]] bool bind(const Decisions& decisions);
     [[nodiscard]] bool accept(Mission mission);
     [[nodiscard]] Mission* find(const std::string& id);

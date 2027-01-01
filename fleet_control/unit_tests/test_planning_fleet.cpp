@@ -48,6 +48,7 @@ fms::v1::RobotStatus state(std::uint32_t header = 10, std::int64_t passport_ms =
     status.set_operating_mode(fms::v1::OPERATING_MODE_AUTOMATIC);
     status.mutable_safety()->set_emergency_stop(fms::v1::EMERGENCY_STOP_NONE);
     status.set_loads_observed(true);
+    status.mutable_power()->set_state_of_charge(70.);
     status.mutable_pose()->set_map_id("floor");
     status.set_last_node_id("A");
     *status.mutable_last_state_at() = TimeUtil::MillisecondsToTimestamp(20900);
@@ -429,7 +430,12 @@ TEST_CASE("State and assignment access are independent of each other") {
     unavailable.add_reasons()->set_code("LOW_BATTERY");
     in.fleet.availability("R6", unavailable);
     const auto work = map.begin(fixture::context).value();
-    CHECK(work->inputs.assignments.robots.front().unavailability_reason == "LOW_BATTERY");
+    const auto& candidate = work->inputs.assignments.robots.front();
+    CHECK(candidate.unavailability_reason == "LOW_BATTERY");
+    REQUIRE(candidate.allowed_mission_types.size() == 1);
+    CHECK(candidate.allowed_mission_types.front() == mission_planning_core::MissionType::Charging);
+    CHECK(map.observation("R6")->state.facts.charge_percent == 70.);
+    CHECK(map.observation("R6")->state.facts.charging_limits.critical_percent == 10.);
     CHECK(work->inputs.traffic.robots.front().stationary.has_value());
 }
 

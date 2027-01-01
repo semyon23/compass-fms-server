@@ -16,7 +16,7 @@ using Environment = traffic_planning_core::PlanningEnvironment;
 bool same_mission(const Json& saved, const Json& current) {
     for (const auto* key : {"id", "robotId", "mapId", "name", "priority", "requestedRobotId", "steps", "createdAt"})
         if (saved.at(key) != current.at(key)) return false;
-    for (const auto* key : {"requiredEquipment", "yieldFrom", "transitYield"}) {
+    for (const auto* key : {"requiredEquipment", "yieldFrom", "transitYield", "service"}) {
         if (saved.contains(key) != current.contains(key)) return false;
         if (saved.contains(key) && saved.at(key) != current.at(key)) return false;
     }

@@ -1,6 +1,8 @@
 #include "planning/MapPlanningContext.hpp"
+#include "planning/assignment/Selection.hpp"
 
 #include <algorithm>
+#include <concepts>
 #include <optional>
 #include <utility>
 
@@ -51,16 +53,21 @@ public:
         : source_(source), window_(std::move(window)), options_(std::move(options)),
           metrics_(metrics), estimates_(estimates) {}
 
-    assignment::Selection run(mission::AssignmentCheckpoint checkpoint) {
-        const auto& snapshot = source_->inputs.assignments;
+    template<class Snapshot>
+    assignment::Selection run(const Snapshot& snapshot, mission::AssignmentCheckpoint checkpoint) {
         const auto& id = source_->id();
         if (snapshot.id != mission::SnapshotId{id.environment.map_id, id.environment.map_version, id.sequence})
             return std::unexpected(mission::PlanningError::SnapshotMismatch);
 
-        // assign сам фильтрует пары. Первый запрос Initial уже содержит только допустимые подъезды.
+        const auto choose = [&] {
+            if constexpr (std::same_as<Snapshot, mission::SlotSnapshot>)
+                return mission::MissionPlanner{}.allocate_slots(snapshot, estimates_, options_, std::move(checkpoint));
+            else
+                return mission::MissionPlanner{}.assign(snapshot, estimates_, options_, std::move(checkpoint));
+        };
         for (;;) {
             ++metrics_.selections;
-            auto selection = mission::MissionPlanner{}.assign(snapshot, estimates_, options_, std::move(checkpoint));
+            auto selection = choose();
             if (!selection) return std::unexpected(selection.error());
             if (selection->status != mission::AssignmentStatus::NeedsEstimates) return std::move(*selection);
             const auto update = evaluate(*selection);
@@ -149,6 +156,16 @@ private:
 
 } // namespace
 
+assignment::Selection assignment::select(const Calculation& source, const Choices& choices,
+                                          const traffic::RoutingWindow& window,
+                                          const mission::PlanningOptions& options, Progress& progress) {
+    Metrics metrics;
+    SelectionCycle cycle{source, window, options, metrics, progress.estimates};
+    auto result = std::visit([&](const auto& snapshot) { return cycle.run(snapshot, progress.checkpoint); }, choices);
+    if (result && result->checkpoint) progress.checkpoint = result->checkpoint;
+    return result;
+}
+
 const traffic::SnapshotId& assignment::Task::id() const {
     return source_->id();
 }
@@ -170,7 +187,7 @@ assignment::Review PlanningCoordinator::assign(assignment::Work work, assignment
     review.estimates_ = work->previous_.estimates;
     review.metrics_.reused_estimates = review.estimates_.size();
     SelectionCycle cycle{work->source_, window, options, review.metrics_, review.estimates_};
-    review.selection_ = cycle.run(work->previous_.checkpoint);
+    review.selection_ = cycle.run(work->source_->inputs.assignments, work->previous_.checkpoint);
     review.metrics_.elapsed = now() - started;
     return review;
 }

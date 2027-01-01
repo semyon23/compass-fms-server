@@ -110,6 +110,12 @@ read_live_state(std::string dispatch_instance, const robot::RobotProfile& profil
     if (!time) return fail(Issue::InvalidTime);
     auto facts = motion_facts(status);
     if (!facts) return fail(facts.error());
+    facts->charging_limits = profile.charging;
+    if (status.has_power()) {
+        const auto level = status.power().state_of_charge();
+        if (!std::isfinite(level) || level < 0. || level > 100.) return fail(Issue::InvalidState);
+        facts->charge_percent = level;
+    }
     auto inputs = robot::inputs_from_status(profile, status);
     if (!inputs) return std::unexpected(ReadFailure{inputs.error()});
 

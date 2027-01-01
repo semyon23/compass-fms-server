@@ -3,6 +3,7 @@
 #include "maps/MissionStops.hpp"
 #include "missions/MissionLoads.hpp"
 
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -42,6 +43,18 @@ core::MissionRequest mission_request(const Mission& job, const traffic_planning_
     result.queued_at = core::QueueTime{Milliseconds{job.created_at_ms}};
     result.confirmed_skips = job.confirmed_skips;
     result.requirements = requirements::read_steps(job, *arrivals, stations);
+    if (const auto& service = job.service) {
+        if (result.requirements.steps.size() != 1 || !result.requested_robot_id)
+            throw std::invalid_argument("invalid service assignment");
+        switch (service->kind) {
+        case ServiceKind::Parking: result.type = core::MissionType::Parking; break;
+        case ServiceKind::Charging: result.type = core::MissionType::Charging; break;
+        case ServiceKind::ClearPath: result.type = core::MissionType::ClearPath; break;
+        }
+        auto& eligible = result.requirements.steps.front().arrivals;
+        std::erase_if(eligible, [&](const auto& point) { return point.node_id != service->approach; });
+        if (eligible.size() != 1) throw std::invalid_argument("invalid service approach");
+    }
     return result;
 }
 
@@ -70,10 +83,12 @@ runtime::Candidates selected(const Review& review) {
 } // namespace
 
 Projection project(const traffic_planning_core::PlanningEnvironment& environment,
-                   const requirements::Stations& stations, const MissionCatalog& catalog) {
+                   const requirements::Stations& stations, const MissionCatalog& catalog, const ServiceGate& service_gate) {
     Projection result;
     result.queue.busy_robots = catalog.busy_robots();
     for (const auto* job : catalog.queued_on(environment.id.map_id)) {
+        if (job->service && (job->service->map_version != environment.id.map_version ||
+                             !service_gate || !service_gate(*job))) continue;
         try {
             const auto excluded = drop_robots(*job, catalog);
             result.queue.missions.push_back(mission_request(*job, environment.network(), stations));
@@ -87,24 +102,30 @@ Projection project(const traffic_planning_core::PlanningEnvironment& environment
 }
 
 Deferred synchronize(MapPlanningContext& map, const requirements::Stations& stations,
-                     const MissionCatalog& catalog, Commit commit) {
+                     const MissionCatalog& catalog, Commit commit, ServiceGate service_gate) {
     const auto& environment = map.assignment_environment();
-    auto input = project(environment, stations, catalog);
+    auto input = project(environment, stations, catalog, service_gate);
     const auto initial_revision = catalog.revision(environment.id.map_id);
     map.set_queue(std::move(input.queue),
-        [&catalog, commit = std::move(commit), id = environment.id, revision = initial_revision]
+        [&catalog, service_gate, commit = std::move(commit), id = environment.id, revision = initial_revision]
         (const Applied& group, snapshots::ClockSample now) mutable {
+            for (const auto& binding : group.bindings) {
+                if (binding.mission.type == core::MissionType::Work) continue;
+                const auto* job = catalog.latest(binding.mission.mission_id);
+                if (!job || !job->service || !service_gate || !service_gate(*job)) return false;
+            }
             if (group.source.environment != id || !commit || !commit(decisions(group, now, revision))) return false;
             revision = catalog.revision(id.map_id);
             return true;
         },
-        [&catalog](const Binding& binding, MoveKind kind) {
+        [&catalog, service_gate](const Binding& binding, MoveKind kind) {
             const auto& pair = binding.assignment.candidate;
             const auto* job = catalog.latest(pair.mission_id);
             if (!job || job->map_id != binding.source.environment.map_id || job->robot_id != pair.robot_id ||
                 job->created_at_ms != binding.mission.queued_at.time_since_epoch().count()) return false;
             if (kind == MoveKind::Start)
-                return job->state == "ASSIGNED" && !job->current_step && !binding.step.index && binding.step.attempt == 1;
+                return job->state == "ASSIGNED" && !job->current_step && !binding.step.index &&
+                       binding.step.attempt == 1 && (!job->service || (service_gate && service_gate(*job)));
             return job->state == "RUNNING" && job->current_step &&
                    std::cmp_equal(*job->current_step, binding.step.index) && binding.step.index < job->step_states.size() &&
                    job->step_states[binding.step.index].state == "RUNNING" &&

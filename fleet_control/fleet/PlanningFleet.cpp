@@ -20,7 +20,14 @@ bool same_registration(const db::RobotSpec& a, const db::RobotSpec& b) {
 snapshots::AssignmentAccess access_for(const db::RobotAvailability& value) {
     using enum mission::Availability;
     switch (value.state()) {
-    case db::AVAILABILITY_STATE_IDLE: return {Ready, {}, {mission::MissionType::Work}};
+    case db::AVAILABILITY_STATE_IDLE:
+        return {Ready, {}, {mission::MissionType::Work, mission::MissionType::ClearPath,
+                            mission::MissionType::Parking, mission::MissionType::Charging}};
+    case db::AVAILABILITY_STATE_NOT_READY:
+        // Этот единственный отказ старого трекера не запрещает поездку к зарядной станции.
+        if (value.reasons_size() == 1 && value.reasons(0).code() == "LOW_BATTERY")
+            return {Ready, "LOW_BATTERY", {mission::MissionType::Charging}};
+        return {Unavailable, value.reasons_size() ? value.reasons(0).code() : "NOT_READY", {}};
     case db::AVAILABILITY_STATE_BUSY: return {Busy, "BUSY", {}};
     case db::AVAILABILITY_STATE_CHARGING: return {Charging, "CHARGING", {}};
     default:

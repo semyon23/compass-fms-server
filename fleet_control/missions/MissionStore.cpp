@@ -61,7 +61,7 @@ asio::awaitable<grpc::Status> MissionStore::save_new(const Mission& mission) {
     co_return grpc::Status{grpc::StatusCode::CANCELLED, "control stopping"};
 }
 
-asio::awaitable<grpc::Status> MissionStore::create(Mission mission) {
+asio::awaitable<grpc::Status> MissionStore::create(Mission mission, MissingAfterReconciliation missing) {
     const auto id = mission.id;
     const auto map = mission.map_id;
     if (!loaded_ || stopped_) co_return grpc::Status{grpc::StatusCode::UNAVAILABLE, "missions unavailable"};
@@ -77,7 +77,7 @@ asio::awaitable<grpc::Status> MissionStore::create(Mission mission) {
             // HTTP получит ошибку. Не создаём отложенное задание без нового запроса оператора.
             reconciling_.insert(id);
             creations_.finish(id);
-            asio::co_spawn(io_context_, reconcile_creation(std::move(mission)), log_failure);
+            asio::co_spawn(io_context_, reconcile_creation(std::move(mission), std::move(missing)), log_failure);
             co_return status;
         }
         if (status.ok() && !catalog_.accept(std::move(mission)))
@@ -91,15 +91,19 @@ asio::awaitable<grpc::Status> MissionStore::create(Mission mission) {
     co_return status;
 }
 
-asio::awaitable<void> MissionStore::reconcile_creation(Mission mission) {
+asio::awaitable<void> MissionStore::reconcile_creation(Mission mission, MissingAfterReconciliation missing) {
     // Если пропал только ответ, уже записанная заявка должна попасть в очередь без перезапуска.
     dbv1::GetMissionRequest request;
     request.set_mission_id(mission.id);
+    bool absent = false;
     asio::steady_timer retry(io_context_);
     while (!stopped_) {
         dbv1::GetMissionResponse stored;
         const auto status = co_await services_.call<&Control::PrepareAsyncGetMission>(*services_.control, request, stored);
-        if (status.error_code() == grpc::StatusCode::NOT_FOUND) break;
+        if (status.error_code() == grpc::StatusCode::NOT_FOUND) {
+            absent = true;
+            break;
+        }
         if (status.ok()) {
             try {
                 auto document = mission_records::decode(stored.mission());
@@ -117,6 +121,7 @@ asio::awaitable<void> MissionStore::reconcile_creation(Mission mission) {
         co_await retry.async_wait(asio::as_tuple(asio::use_awaitable));
     }
     reconciling_.erase(mission.id);
+    if (absent && !stopped_ && missing && !known(mission.id)) missing(mission);
 }
 
 asio::awaitable<std::pair<grpc::Status, std::optional<Mission>>> MissionStore::get(std::string id) {

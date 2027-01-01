@@ -50,6 +50,16 @@ struct MissionVisit {
     std::optional<TransitYieldContext> transit_yield{};
 };
 
+enum class ServiceKind { ClearPath, Parking, Charging };
+
+struct ServiceOrder {
+    ServiceKind kind;
+    std::string approach;
+    std::string waiting_for;
+    std::uint64_t map_version;
+    bool operator==(const ServiceOrder&) const = default;
+};
+
 struct Mission {
     std::string id;
     std::string name;
@@ -74,6 +84,8 @@ struct Mission {
 
     std::vector<std::string> required_equipment;
     std::size_t confirmed_skips{}; // Меняется только при подтверждённом назначении конкурента.
+
+    std::optional<ServiceOrder> service{};
 
     bool finished() const { return state == "COMPLETED" || state == "FAILED" || state == "CANCELED"; }
 };
